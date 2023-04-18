@@ -8,8 +8,8 @@ from threading import Event
 import time
 from collections import deque
 
-BUFFER_SIZE = 200
-
+CLOCK_BUFFER_SIZE = 200
+FRAME_BUFFER_SIZE = 30
 clock_intervals = deque()
 intervals_sum = 0.0
 frame_counter = 0
@@ -17,9 +17,10 @@ highest_timecode_seen = 0
 clock_counter = 0
 stop_event = Event()
 mtc_values = [0, 0, 0, 0]
-note = 1
+note = 0
 last_clock_time = None
 display_clock_time = False
+check_bpm = False
 clock_message_count = 0
 use_midi_beat_clock = False
 previous_time = time.time()
@@ -84,20 +85,21 @@ def process_midi_messages(input_port, channels):
     for msg in input_port.iter_pending():
         if msg.type == 'clock':
             current_time = time.time()
-            if last_clock_time is not None:
-                clock_interval = current_time - last_clock_time
+            if check_bpm == True:
+                if last_clock_time is not None:
+                    clock_interval = current_time - last_clock_time
 
-                if len(clock_intervals) == BUFFER_SIZE:
-                    # Remove the oldest interval from the sum
-                    intervals_sum -= clock_intervals.popleft()
+                    if len(clock_intervals) == CLOCK_BUFFER_SIZE:
+                        # Remove the oldest interval from the sum
+                        intervals_sum -= clock_intervals.popleft()
 
-                clock_intervals.append(clock_interval)
-                intervals_sum += clock_interval
+                    clock_intervals.append(clock_interval)
+                    intervals_sum += clock_interval
 
-                if len(clock_intervals) == BUFFER_SIZE:
-                    buf_clock_interval = intervals_sum / BUFFER_SIZE
-                    bpm = 60 / (buf_clock_interval * 24)
-                    print(f"BPM: {bpm:.2f}")
+                    if len(clock_intervals) == CLOCK_BUFFER_SIZE:
+                        buf_clock_interval = intervals_sum / CLOCK_BUFFER_SIZE
+                        bpm = 60 / (buf_clock_interval * 24)
+                        print(f"BPM: {bpm:.2f}")
 
             last_clock_time = current_time
             clock_counter += 1  # Increment the clock_counter
@@ -125,7 +127,7 @@ def process_midi_messages(input_port, channels):
                     last_mtc_timecode = update_mtc_timecode(mtc_type * 2 + 1, value >> 4, clock_counter)
         elif msg.type == 'note_off':
             # handle note off message
-            pass
+            note = 0
         elif msg.type == 'note_on':
             note = msg.note
         elif msg.type == 'control_change' and msg.control == 1:
@@ -163,7 +165,7 @@ def process_midi_messages(input_port, channels):
 
 
 def calculate_index(estimate_frame_counter, png_paths, index_mult=2.0, frame_duration=8.6326):
-    frame_duration *= .5
+    frame_duration *= .25
     effective_length = len(png_paths)
     index = int(estimate_frame_counter / (frame_duration / index_mult)) % (effective_length * 2)
     if index >= effective_length:
@@ -181,47 +183,91 @@ def display_png_live(frame, mtc_timecode, estimate_frame_counter, index):
     cv2.imshow(f'MTC Timecode - PID: {os.getpid()}', frame)
 
 
-def display_png_filters(index, png_paths, folder, open_cv_filters=None):
+def display_png_filters(index, png_paths, folder, open_cv_filters=None, use_as_top_mask=True, solid_color_mask=True, bg_mask=12):
+    bg_color = (30, 32, 30)
+    mask_bg_color = (32,245,30)
+
     if 0 <= index < len(png_paths):
         png_file = png_paths[index][folder]
         frame = cv2.imread(png_file, cv2.IMREAD_UNCHANGED)
 
         if frame is not None:
-            # Resize the image
-            frame = cv2.resize(frame, (900, 1200))
+            background = np.zeros_like(frame[..., 0:3], dtype=np.uint8)
+            background[:, :] = bg_color
 
-            # Check for transparency
-            # if frame.shape[2] == 4:
-            #     alpha_channel = frame[:, :, 3]
-            #     _, mask = cv2.threshold(alpha_channel, 128, 255, cv2.THRESH_BINARY)
-            #     frame = cv2.bitwise_and(frame, frame, mask=mask)
-            #     frame = cv2.cvtColonr(frame, cv2.COLOR_BGRA2BGR)
+            if frame.shape[2] == 4:
+                alpha_channel = frame[:, :, 3] / 255.0
+                inv_alpha_channel = 1 - alpha_channel
 
-            # Apply OpenCV filters (dummy code for now)
+                frame = cv2.cvtColor(frame, cv2.COLOR_BGRA2BGR)
+                main_layer = (frame * alpha_channel[..., None]) + (background * inv_alpha_channel[..., None])
+                main_layer = main_layer.astype(np.uint8)
+
+            if use_as_top_mask:
+                background_file = png_paths[index][bg_mask]
+                background_mask = cv2.imread(background_file, cv2.IMREAD_UNCHANGED)
+
+                if background_mask.shape[2] == 4:
+                    mask_alpha_channel = background_mask[:, :, 3] / 255.0
+                    inv_mask_alpha_channel = 1 - mask_alpha_channel
+                else:
+                    mask_alpha_channel = np.ones(main_layer.shape[:2], dtype=np.float32)
+                    inv_mask_alpha_channel = np.zeros(main_layer.shape[:2], dtype=np.float32)
+
+                if solid_color_mask:
+                    floating_mask = np.zeros_like(main_layer, dtype=np.uint8)
+                    floating_mask[:, :] = mask_bg_color
+                else:
+                    floating_mask = cv2.cvtColor(background_mask, cv2.COLOR_BGRA2BGR)
+                    floating_mask = cv2.resize(floating_mask, (frame.shape[1], frame.shape[0]))
+
+                main_layer = (main_layer * inv_mask_alpha_channel[..., None]) + (floating_mask * mask_alpha_channel[..., None])
+                main_layer = main_layer.astype(np.uint8)
+
             if open_cv_filters:
                 pass
 
-            return frame
+            return main_layer
 
 
 def select_midi_input():
     available_ports = mido.get_input_names()
+
+    # Check if there are any available ports
+    if len(available_ports) == 0:
+        print("No MIDI input ports available.")
+        return None
+
+    # Check if there is only one port or all ports have the same name
+    if len(set(available_ports)) == 1:
+        selected_port = available_ports[0]
+        print("Only one input port available, defaulting to:")
+        print(selected_port)
+        return selected_port
+
+    # Prompt user to select a port
     print("Please select a MIDI input port:")
     for i, port in enumerate(available_ports):
         print(f"{i + 1}: {port}")
 
     while True:
         try:
-            selection = int(input("> "))
+            selection = input("> ")
+            if selection == "":
+                selected_port = available_ports[0]
+                print(f"Defaulting to first MIDI input port: {selected_port}")
+                return selected_port
+
+            selection = int(selection)
             if selection not in range(1, len(available_ports) + 1):
                 raise ValueError
-            break
+
+            selected_port = available_ports[selection - 1]
+            print(f"Selected port: {selected_port}")
+            return selected_port
+
         except ValueError:
             print("Invalid selection. Please enter a number corresponding to a port.")
-
-    selected_port = available_ports[selection - 1]
-    print(f"Selected port: {selected_port}")
-    return selected_port
 
 
 def mtc_png_realtime():
@@ -260,13 +306,21 @@ def mtc_png_realtime():
     cv2.destroyAllWindows()
 
 
+import os
+
 def select_csv_file():
     csv_dir = 'generatedPngLists'
     csv_files = [f for f in os.listdir(csv_dir) if f.endswith('.csv')]
 
-    if not csv_files:
+    if len(csv_files) == 0:
         print(f"No .csv files found in directory {csv_dir}")
         return None
+
+    if len(csv_files) == 1:
+        print("Only one .csv file found, defaulting to:")
+        selected_file = os.path.join(csv_dir, csv_files[0])
+        print(selected_file)
+        return selected_file
 
     print("Please select a .csv file to use:")
     for i, f in enumerate(csv_files):
@@ -284,6 +338,7 @@ def select_csv_file():
     selected_file = os.path.join(csv_dir, csv_files[selection - 1])
     print(f"Selected file: {selected_file}")
     return selected_file
+
 
 
 if __name__ == "__main__":
