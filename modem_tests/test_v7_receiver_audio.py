@@ -75,6 +75,31 @@ class PacketGateTests(unittest.TestCase):
         passthrough.queue_capture(0, np.full((4800, 2), .5, np.float32))
         self.assertEqual(passthrough.buffer.available, 4800)
 
+    def test_picture_sync_can_recover_after_hold_reaches_zero(self):
+        passthrough = self._gate()
+        passthrough._gate_delay = 0
+        passthrough._held_end = self.RATE
+        passthrough.picture_shown(0)
+        self.assertEqual(passthrough._gate_delay, self.RATE)
+
+    def test_picture_sync_respects_explicitly_disabled_gate(self):
+        passthrough = self._gate(0)
+        passthrough._held_end = self.RATE
+        passthrough.picture_shown(0)
+        self.assertEqual(passthrough._gate_delay, 0)
+
+    def test_zero_dynamic_hold_keeps_capture_position_current(self):
+        passthrough = self._gate()
+        passthrough._gate_delay = 0
+        passthrough.queue_capture(0, np.full((4800, 2), .5, np.float32))
+        self.assertEqual(passthrough._held_end, 4800)
+        self._played(passthrough)
+        passthrough.queue_capture(4800, np.full((4800, 2), .5, np.float32))
+        self.assertEqual(passthrough._held_end, 9600)
+        self._played(passthrough)
+        passthrough.picture_shown(0)
+        self.assertEqual(passthrough._gate_delay, 9600)
+
 
 class ReceiverChannelRouterTests(unittest.TestCase):
     ADAPTIVE_MONO = 2
@@ -416,6 +441,33 @@ class AudioPassthroughBlockingTests(unittest.TestCase):
                 return True
             time.sleep(.005)
         return predicate()
+
+    def test_missing_write_capacity_api_uses_callback_output(self):
+        opened = []
+
+        class UnsupportedCapacity(_FakeBlockingStream):
+            @property
+            def write_available(self):
+                raise RuntimeError("Can't write to a callback stream", -9976)
+
+        class Devices(_FakeBlockingSoundDevice):
+            @staticmethod
+            def OutputStream(**kwargs):
+                stream = (_FakeOutputStream(**kwargs) if 'callback' in kwargs
+                          else UnsupportedCapacity(**kwargs))
+                opened.append(stream)
+                return stream
+
+        passthrough = AudioPassthrough(48000, sounddevice_module=Devices)
+        try:
+            passthrough.open(7)
+            self.assertIsNone(passthrough.error)
+            self.assertEqual(passthrough.output_mode, 'callback')
+            self.assertEqual(len(opened), 2)
+            self.assertTrue(opened[0].closed)
+            self.assertTrue(opened[1].started)
+        finally:
+            passthrough.close()
 
     def test_blocking_mode_is_the_default_and_opens_without_a_callback(self):
         self.assertEqual(AudioPassthrough.OUTPUT_MODE, 'blocking')

@@ -18,7 +18,13 @@
         [hidden] { display: none !important; }
         #terminal { flex: none; transform-origin: center; background: var(--terminal-bg, #000);
             box-sizing: border-box; will-change: transform; }
-        #terminal .xterm { position: relative; user-select: none; cursor: default; }
+        #terminal .xterm { position: relative; user-select: none; cursor: text; }
+        .ascii-copy-selection { position: fixed; z-index: 15; margin: 0; padding: 0;
+            width: max-content; border: 0; outline: none; transform-origin: top left;
+            font-size: 12px; font-kerning: none; font-variant-ligatures: none;
+            color: transparent; background: transparent; white-space: pre;
+            cursor: text; user-select: text; -webkit-user-select: text; }
+        .ascii-copy-selection::selection { color: transparent; background: #77aaff80; }
         #terminal .xterm-screen { position: relative; border: 0; box-sizing: border-box; z-index: 10; }
         #terminal .xterm, #terminal .xterm-screen, #terminal .xterm-viewport {
             background-color: var(--terminal-bg, #000) !important; }
@@ -67,7 +73,7 @@
     </style>
 </head>
 <body>
-    <div id="terminal-stage" aria-label="ASCII animation. Scroll or pinch to change resolution.">
+    <div id="terminal-stage" aria-label="ASCII animation. Drag to select text, then copy. Escape resumes live. Scroll or pinch to change resolution.">
         <div id="terminal"></div>
     </div>
     <nav id="resolution-controls" aria-label="Resolution zoom" hidden>
@@ -155,6 +161,7 @@
                 fontWeight: 900, fontStroke: 0, lineSpacing: 1.05, background: '#000000'}
         };
     </script>
-    <script src="/ascii/static/ascii_viewer.js?v=continuous-3"></script>
+    <script src="/ascii/static/ascii_text_selection.js?v=copy-1"></script>
+    <script src="/ascii/static/ascii_viewer.js?v=copy-1"></script>
 </body>
 </html>

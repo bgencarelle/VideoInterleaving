@@ -27,6 +27,14 @@ class LatestFrameTests(unittest.TestCase):
 
         self.assertEqual(frames.snapshot().values, 'frame')
 
+    def test_packet_capture_position_stays_with_the_newest_picture(self):
+        frames = LatestFrame()
+        frames.publish('first', 'shapes', capture_end=1000)
+        first = frames.snapshot()
+        frames.publish('newest', 'shapes', capture_end=2000)
+        self.assertEqual(first.capture_end, 1000)
+        self.assertEqual(frames.snapshot().capture_end, 2000)
+
 
 if __name__ == '__main__':
     unittest.main()

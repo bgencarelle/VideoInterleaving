@@ -5,6 +5,7 @@ const vm = require('node:vm');
 const path = require('node:path');
 const grid = require('../static/ascii_resolution.js');
 const appearance = require('../static/ascii_appearance.js');
+const AsciiTextSelection = require('../static/ascii_text_selection.js');
 assert.equal(appearance.transform(appearance.defaults), null);
 assert.equal(appearance.defaults.fontWeight,900);
 assert.equal(appearance.defaults.fontStroke,0);
@@ -103,7 +104,10 @@ class Element {
         this.style = {setProperty(name,value) { this[name] = value; }};
         this.listeners = {}; this.textContent = ''; this.tagName = 'DIV';
         this.hidden = false; this.value = ''; this.dataset = {};
+        this.children = [];
     }
+    set textContent(value) { this.text = value; this.firstChild = {textContent:value}; }
+    get textContent() { return this.text; }
     addEventListener(name, handler) { this.listeners[name] = handler; }
     setPointerCapture() {}
     querySelector() { return {clientWidth: 480, clientHeight: 640}; }
@@ -114,9 +118,11 @@ class Element {
         }
         return this.rowElements;
     }
-    getBoundingClientRect() { return {width: 144, height: 12}; }
-    appendChild() {}
-    remove() {}
+    getBoundingClientRect() { return {left:0, top:0, width: 144, height: 12}; }
+    appendChild(child) { this.children.push(child); child.parent = this; }
+    contains(child) { return child === this || this.children.some(node => node.contains && node.contains(child)); }
+    setAttribute(name, value) { this[name] = value; }
+    remove() { if (this.parent) this.parent.children = this.parent.children.filter(node=>node!==this); }
     focus() {}
     select() {}
 }
@@ -151,7 +157,13 @@ class MockSocket {
     }
     close() { this.readyState = 3; this.onclose(); }
 }
-const window = {AsciiResolution: grid, AsciiAppearance: appearance,
+const nativeSelection = {anchorNode:null,focusNode:null,anchorOffset:0,focusOffset:0,
+    get isCollapsed() { return this.anchorNode===this.focusNode&&this.anchorOffset===this.focusOffset; },
+    removeAllRanges() { this.anchorNode=this.focusNode=null;this.anchorOffset=this.focusOffset=0; },
+    addRange(range) { this.anchorNode=range.startNode;this.focusNode=range.endNode;
+        this.anchorOffset=range.start;this.focusOffset=range.end; }};
+const window = {AsciiResolution: grid, AsciiAppearance: appearance, AsciiTextSelection,
+    getSelection:()=>nativeSelection,
     ASCII_VIEWER_CONFIG: {cols: 50, rows: 32, sourceCols: 90, sourceRows: 60,
         fontRatio: .5, websocketPort: 2424},
     innerWidth: 800, innerHeight: 600, listeners: {},
@@ -160,6 +172,8 @@ const fontLoads = [];
 const document = {body: new Element(), hidden: false, listeners: {},
     getElementById: id => ids[id], createElement: () => new Element(),
     addEventListener(name, handler) { this.listeners[name] = handler; },
+    createRange:()=>({setStart(node,n){this.startNode=node;this.start=n;},
+        setEnd(node,n){this.endNode=node;this.end=n;}}),
     fonts: {load: font => {fontLoads.push(font);return Promise.resolve();}}};
 const inflateCompletions = [];
 let inflations = 0;
@@ -359,12 +373,13 @@ function key(value) { window.listeners.keydown({key:value, target:ids.terminal, 
         open(element){super.open(element);if(MockAtlas.failOpen)throw Error('No canvas');}
         fitViewport(width,height,picture){this.fitted={width,height,picture};this.dpr=1;}
     }
-    async function atlasCase(failOpen=false){
+    async function atlasCase(failOpen=false,withoutSelection=false){
         const elements=Object.fromEntries(controlIds.map(id=>[id,new Element()]));
         elements['settings-json'].hidden=true;
         const localWindow={...window,listeners:{},AsciiAtlasRenderer:MockAtlas,AsciiGridRenderer:MockGrid,
             ASCII_VIEWER_CONFIG:{...window.ASCII_VIEWER_CONFIG,renderer:'atlas'}};
         const localDocument={...document,listeners:{},getElementById:id=>elements[id]};
+        if(withoutSelection)localWindow.AsciiTextSelection=undefined;
         MockAtlas.failOpen=failOpen;
         const count=terminals.length;
         vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../static/ascii_viewer.js'),'utf8'),
@@ -402,6 +417,21 @@ function key(value) { window.listeners.keydown({key:value, target:ids.terminal, 
     canvas.socket.onmessage({data:JSON.stringify({type:'resize',cols:90,rows:60})});
     canvas.socket.onmessage({data:source(90,60,'R')});flush();
     assert.equal(canvas.elements.resolution.textContent,'90×60');
+    // Copy freezes only presentation: mutable incoming buffers keep advancing,
+    // and Escape adopts the newest frame instead of replaying held pictures.
+    canvas.localDocument.listeners.keydown({key:'a',ctrlKey:true,target:canvas.elements.terminal,preventDefault(){}});
+    const beforeCopyDraws=recovered.draws.length;
+    const snapshotText=canvas.elements['terminal-stage'].children.at(-1).textContent;
+    assert.equal(snapshotText.split('\n').length,60);
+    for(const glyph of ['1','2','3'])canvas.socket.onmessage({data:source(90,60,glyph)});
+    flush();assert.equal(recovered.draws.length,beforeCopyDraws);
+    let selectedCopy=null;
+    canvas.localDocument.listeners.copy({clipboardData:{setData(type,text){assert.equal(type,'text/plain');selectedCopy=text;}},preventDefault(){}});
+    assert.equal(selectedCopy,snapshotText);
+    assert(snapshotText.replaceAll('\n','').split('').every(glyph=>glyph==='R'));
+    canvas.localDocument.listeners.keydown({key:'Escape',target:canvas.elements.terminal,preventDefault(){}});
+    flush();assert(recovered.draws.at(-1).frame.glyphs.every(glyph=>glyph==='3'));
+    assert.equal(canvas.elements['terminal-stage'].children.length,0);
     // A suspended old decode must not block the resumed live connection.
     const compressed = glyph => {
         const packed = Buffer.concat([Buffer.from('g'), gzipSync(source(90,60,glyph))]);
@@ -426,5 +456,8 @@ function key(value) { window.listeners.keydown({key:value, target:ids.terminal, 
     assert.equal(unavailable.elements.terminal.dataset.renderer,'grid');
     unavailable.socket.onmessage({data:source(90,60,'Z')});flush();
     assert(terminals.at(-1).draws.at(-1).frame.glyphs.every(glyph=>glyph==='Z'));
+    const noCopyAsset=await atlasCase(false,true);
+    noCopyAsset.socket.onmessage({data:source(90,60,'N')});flush();
+    assert(noCopyAsset.renderer.draws.at(-1).frame.glyphs.every(glyph=>glyph==='N'));
     console.log('ASCII zoom, appearance values/reset/export, background hue, hideControls, latest-only gzip: passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });

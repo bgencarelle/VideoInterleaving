@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <title>Broadcast Stream</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <link rel="stylesheet" href="/static/stream.css">
+  <link rel="stylesheet" href="/static/stream.css?v=mobile-1">
   <style>
     #waiting-room {
       position: fixed; inset: 0;
@@ -37,10 +37,10 @@
     <img id="video" alt="" draggable="false">
   </div>
 
-  <div class="ui" role="toolbar">
-    <button id="fitToggle">Contain</button>
-    <button id="rotateToggle">Rotate</button>
-    <button id="fsToggle">Fullscreen</button>
+  <div class="ui" role="toolbar" aria-label="Playback controls">
+    <button id="fitToggle" type="button">Contain</button>
+    <button id="rotateToggle" type="button">Rotate</button>
+    <button id="fsToggle" type="button">Fullscreen</button>
   </div>
 
   <script src="/static/live_image_stream.js?v=live-clock-1"></script>
@@ -144,25 +144,7 @@
       }
     });
 
-    // --- UI Logic ---
-    const body = document.body;
-    document.getElementById('fitToggle').onclick = () => {
-      body.classList.toggle('cover'); body.classList.toggle('contain');
-      document.getElementById('fitToggle').innerText = body.classList.contains('cover') ? 'Cover' : 'Contain';
-    };
-
-    const ROTS = ['rot0','rot90','rot180','rot270'];
-    document.getElementById('rotateToggle').onclick = () => {
-      let i = ROTS.findIndex(c => body.classList.contains(c));
-      body.classList.remove(...ROTS);
-      body.classList.add(ROTS[(i+1)%4]);
-    };
-
-    document.getElementById('fsToggle').onclick = () => {
-      (!document.fullscreenElement) ? document.documentElement.requestFullscreen() : document.exitFullscreen();
-    };
-
-    if (window.matchMedia('(orientation: portrait)').matches) body.classList.replace('contain','cover');
   </script>
+  <script src="/static/stream_controls.js?v=mobile-1"></script>
 </body>
 </html>

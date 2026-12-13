@@ -4,11 +4,17 @@
 * { box-sizing: border-box; }
 html, body {
   margin: 0;
+  width: 100%;
   height: 100%;
+  overflow: hidden;
   background: #000;
   color: #e6e6e6;
   font-family: system-ui, -apple-system, monospace; /* Monospace looks cooler for this app */
 }
+
+:root { --view-width: 100vw; --view-height: 100vh; }
+@supports (height: 100svh) { :root { --view-height: 100svh; } }
+@supports (height: 100dvh) { :root { --view-height: 100dvh; } }
 
 /* Hide cursor when idle */
 body.no-cursor,
@@ -19,8 +25,8 @@ body.no-cursor * { cursor: none !important; }
 .stage {
   position: fixed;
   inset: 0;
-  display: grid;
-  place-items: center;
+  width: var(--view-width);
+  height: var(--view-height);
   overflow: hidden;
   background: #000;
   z-index: 1;
@@ -66,10 +72,12 @@ body.no-cursor * { cursor: none !important; }
 
 /* --- VIDEO ELEMENT --- */
 #video {
-  width: 100vw;
-  height: 100vh;
-  max-width: 100vw;
-  max-height: 100vh;
+  position: absolute;
+  left: 50%; top: 50%;
+  width: var(--view-width);
+  height: var(--view-height);
+  max-width: none;
+  max-height: none;
   display: block;
   object-fit: contain;
   object-position: center;
@@ -85,26 +93,28 @@ body.contain #video { object-fit: contain; }
 /* --- ROTATION LOGIC --- */
 body.rot0   #video,
 body.rot180 #video {
-  width: 100vw; height: 100vh;
-  transform: rotate(0deg);
+  width: var(--view-width); height: var(--view-height);
+  transform: translate(-50%, -50%) rotate(0deg);
 }
-body.rot180 #video { transform: rotate(180deg); }
+body.rot180 #video { transform: translate(-50%, -50%) rotate(180deg); }
 
 /* Swapped dimensions for 90/270 */
 body.rot90  #video,
 body.rot270 #video {
-  width: 100vh; height: 100vw;
-  max-width: 100vh; max-height: 100vw;
+  width: var(--view-height); height: var(--view-width);
 }
-body.rot90  #video { transform: rotate(90deg); }
-body.rot270 #video { transform: rotate(270deg); }
+body.rot90  #video { transform: translate(-50%, -50%) rotate(90deg); }
+body.rot270 #video { transform: translate(-50%, -50%) rotate(270deg); }
 
 /* --- UI TOOLBAR --- */
 .ui {
   position: fixed;
-  right: 12px;
-  top: 12px;
+  right: max(12px, env(safe-area-inset-right));
+  top: max(12px, env(safe-area-inset-top));
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: calc(100vw - 24px - env(safe-area-inset-left) - env(safe-area-inset-right));
   gap: 8px;
   opacity: 0;
   pointer-events: none;
@@ -112,9 +122,8 @@ body.rot270 #video { transform: rotate(270deg); }
   z-index: 100; /* Always on top */
 }
 
-/* Hovering near top-right reveals UI, or JS can toggle this class */
-body:hover .ui,
-.ui:hover {
+/* Explicit activity state, not body:hover (which sticks after a touch). */
+body.ui-visible .ui {
   opacity: 1;
   pointer-events: auto;
 }
@@ -130,14 +139,13 @@ body:hover .ui,
   backdrop-filter: blur(4px);
   text-transform: uppercase;
   letter-spacing: 0.5px;
+  white-space: nowrap;
 }
 .ui button:hover {
   background: rgba(255,255,255,.15);
   border-color: rgba(255,255,255,.5);
 }
 
-/* Mobile viewport fix */
-@supports (height: 100svh) {
-  body.rot0   #video, body.rot180 #video { height: 100svh; max-height: 100svh; }
-  body.rot90  #video, body.rot270 #video { width: 100svh; max-width: 100svh; }
+@media (pointer: coarse) {
+  .ui button { min-height: 44px; touch-action: manipulation; }
 }

@@ -24,6 +24,8 @@ class DisplayFrame:
     # how far the true value may lie from the decoded one (see
     # animation_modem.v7_dct_display.edge_consistent_plane).
     luma_room: object = None
+    # End of the packet in capture-sample coordinates, for A/V presentation.
+    capture_end: object = None
 
 
 class LatestFrame:
@@ -40,13 +42,14 @@ class LatestFrame:
         with self._lock:
             self._notifier = notifier
 
-    def publish(self, values, shapes, aspect=0, pixel_shapes=None, luma_room=None):
+    def publish(self, values, shapes, aspect=0, pixel_shapes=None, luma_room=None,
+                capture_end=None):
         """Publish a frame reference and discard any older unpublished frame."""
         with self._lock:
             self._generation += 1
             self._frame = DisplayFrame(values, shapes, int(aspect),
                                        self._generation, time.monotonic(),
-                                       pixel_shapes, luma_room)
+                                       pixel_shapes, luma_room, capture_end)
             notifier = self._notifier
         if notifier is not None:
             try:

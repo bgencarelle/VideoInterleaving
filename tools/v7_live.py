@@ -5071,8 +5071,15 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                     display_frames.publish(
                         latest, latest_grids, meter['aspect'],
                         pixel_shapes=result.diag.get('pixel_shapes'),
-                        luma_room=result.diag.get('luma_room'))
+                        luma_room=result.diag.get('luma_room'),
+                        capture_end=capture_position(
+                            absolute_arrival+P.PULSE_FRAME*packet_scale))
                     shown_times.append(time.monotonic())
+                    if args.headless and passthrough is not None:
+                        # Without a viewer, publication is the presentation
+                        # boundary. A window reports its actual buffer swap.
+                        passthrough.picture_shown(capture_position(
+                            absolute_arrival+P.PULSE_FRAME*packet_scale))
                     meter['shown_index'] = result.diag.get('source_index')
                     meter['shown_direction'] = result.diag.get('direction')
                     # Lag: where the live loop is now (this machine's clock and
@@ -5229,6 +5236,10 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
         thread.start()
     decoder_thread.start()
 
+    def picture_presented(frame):
+        if passthrough is not None and frame.capture_end is not None:
+            passthrough.picture_shown(frame.capture_end)
+
     try:
         if args.headless:
             while not stop.wait(.1):
@@ -5242,7 +5253,7 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                 diagnostics_source=display_diagnostics,
                 profile_cpu=args.profile_ui,
                 image_only=getattr(args, 'image_only', False),
-                stop_event=stop)
+                stop_event=stop, on_present=picture_presented)
     except KeyboardInterrupt:
         pass
     finally:

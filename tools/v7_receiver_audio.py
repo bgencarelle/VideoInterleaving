@@ -365,6 +365,9 @@ class AudioPassthrough:
     # Each cut gets a few milliseconds of margin and short fades outside it.
     # V7_AUDIO_GATE_DELAY sets the hold in seconds; 0 turns the gate off.
     GATE_DELAY_SECONDS = 0.6
+    # Once pictures show, the hold follows the measured picture delay
+    # (picture_shown); it moves only when off by more than this.
+    SYNC_STEP_SECONDS = 0.015
     GATE_MARGIN_SECONDS = 0.003
     GATE_FADE_SECONDS = 0.002
 
@@ -458,6 +461,7 @@ class AudioPassthrough:
 
     def _set_gate_rate(self, rate):
         self._gate_delay = int(round(self.gate_seconds*rate))
+        self._sync_target = None
         self._gate_margin = int(round(self.GATE_MARGIN_SECONDS*rate))
         self._gate_fade = max(1, int(round(self.GATE_FADE_SECONDS*rate)))
 
@@ -499,6 +503,7 @@ class AudioPassthrough:
                 # Packet gate: cuts made, and samples a late report could
                 # not cut (nonzero: raise V7_AUDIO_GATE_DELAY).
                 'gate_seconds': self.gate_seconds,
+                'sound_hold_ms': round(1000.0*self._gate_delay/self.input_rate, 1),
                 'gate_cuts': self.gate_cuts,
                 'gate_late_ms': round(1000.0*self.gate_late_samples/self.input_rate, 1),
                 'output_status': dict(self._output_status_counts),
@@ -610,6 +615,21 @@ class AudioPassthrough:
                     samplerate=rate, channels=channels, dtype='float32',
                     device=device, blocksize=self.output_blocksize,
                     latency=latency)
+                try:
+                    stream.write_available
+                except Exception as exc:
+                    # Some hosts implement blocking writes but not the capacity
+                    # query our nonblocking refill loop requires (PortAudio
+                    # reports paCanNotWriteToACallbackStream). Use its callback
+                    # path instead; never leave a dead writer behind.
+                    if len(exc.args) < 2 or exc.args[1] != -9976:
+                        raise
+                    stream.close()
+                    self.output_mode = 'callback'
+                    stream = self.sd.OutputStream(
+                        samplerate=rate, channels=channels, dtype='float32',
+                        device=device, blocksize=self.output_blocksize,
+                        latency=latency, callback=self._callback)
             else:
                 extra = ({} if self.output_latency is None else
                          {'latency': self.output_latency})
@@ -643,6 +663,7 @@ class AudioPassthrough:
             self._fade_in_after_underflow = False
             self._audio_primed = False
             self.stream = stream
+        self._report(None)
         if self.output_mode == 'blocking':
             self._writer_stop = threading.Event()
             self._writer_thread = threading.Thread(
@@ -654,7 +675,6 @@ class AudioPassthrough:
         self._probe_stop = threading.Event()
         threading.Thread(target=self._stall_probe, args=(self._probe_stop,),
                          name='v7-audio-stall-probe', daemon=True).start()
-        self._report(None)
 
     def _blocking_latency(self, device):
         """PortAudio suggested latency giving ~BLOCKING_BUFFER_SECONDS."""
@@ -797,7 +817,7 @@ class AudioPassthrough:
             # Capture blocks set the arrival granularity the servo target must
             # cover (decoded-frame queuing is paced by the decoder instead).
             self._largest_push = max(self._largest_push, len(audio))
-            if self._gate_delay <= 0:
+            if self.gate_seconds <= 0:
                 return self._queue_samples_locked(sample_start, audio)
             sample_start = int(sample_start)
             self._held.append((sample_start, audio))
@@ -824,6 +844,30 @@ class AudioPassthrough:
             if self._released_end is not None and start < self._released_end:
                 # Reported after part of it was played: the hold was short.
                 self.gate_late_samples += max(0, min(end, self._released_end)-start)
+
+    def picture_shown(self, end):
+        """A picture went on screen; its packet ended at capture ``end``.
+
+        Like a VCR: the sound that belongs with this picture starts on the
+        sound leg at ``end`` (the sender moves sound one packet later). The
+        hold is set so that sample reaches the speaker now: the capture
+        distance from ``end`` to here, less what is already queued to play.
+        """
+        latency = self._stream_latency_ms()
+        with self._lock:
+            if self.gate_seconds <= 0 or self._held_end is None:
+                return
+            queued = self.buffer.available+round(
+                (latency or 0.0)*self.input_rate/1000.0)
+            target = max(0, self._held_end-int(end)-queued)
+            if self._sync_target is None:
+                self._sync_target = float(target)
+            else:
+                self._sync_target += .2*(target-self._sync_target)
+            # Move the hold only for a real change: each move is a short
+            # gap (longer hold) or a skip (shorter hold) in the sound.
+            if abs(self._sync_target-self._gate_delay) > self.SYNC_STEP_SECONDS*self.input_rate:
+                self._gate_delay = int(round(self._sync_target))
 
     def _start_drain_locked(self):
         channel = 0 if self.route == 'left' else 1

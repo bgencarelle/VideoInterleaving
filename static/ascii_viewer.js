@@ -59,7 +59,7 @@
     }
     function paint() {
         scheduled = false;
-        if (document.hidden || !term || !frame || writing || painted === revision) return;
+        if (document.hidden || selection.active || !term || !frame || writing || painted === revision) return;
         writing = true;
         const version = revision;
         try {
@@ -93,7 +93,21 @@
     function schedule() {
         if (!document.hidden && !scheduled && !writing) { scheduled = true; requestAnimationFrame(paint); }
     }
+    const selection = window.AsciiTextSelection ? new window.AsciiTextSelection({stage, document, window,
+        getSnapshot() {
+            if (document.hidden || !term || !frame || writing) return null;
+            // Adopt the current frame before copying; snapshotting never runs
+            // per publication, and mutable decode buffers are not retained.
+            paint();
+            if (writing || painted !== revision) return null;
+            return {...window.AsciiTextSelection.snapshot(frame, cols, rows),
+                rect: terminalElement.getBoundingClientRect(), lineSpacing: picture.lineSpacing,
+                fontFamily: FONT_FAMILY, fontWeight: picture.fontWeight};
+        },
+        onResume() { painted = -1; revision++; schedule(); }
+    }) : {active: null, clear() {}, pointerDown() { return false; }, pointerMove() { return false; }, pointerUp() {}};
     function updateResolution(value) {
+        selection.clear();
         if (term) term.clearSelection();
         resolution = grid.clamp(value, 10, maxRows);
         [cols, rows] = grid.dimensions(resolution, defaults[0], defaults[1], maxCols, maxRows);
@@ -123,6 +137,7 @@
         refreshSettingsPreview();
     }
     function applyAppearance() {
+        selection.clear();
         if (term) {
             if (term.options.theme.background !== picture.background) {
                 term.options.theme = {...term.options.theme, background: picture.background, black: '#000000'};
@@ -220,12 +235,14 @@
         return Math.hypot(points[0].x - points[1].x, points[0].y - points[1].y);
     }
     stage.addEventListener('pointerdown', event => {
+        if (selection.pointerDown(event)) return;
         event.preventDefault(); // This is a picture: gestures must not select terminal cells.
         pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
         stage.setPointerCapture(event.pointerId);
         if (pointers.size === 2) pinch = { distance: distance(), resolution };
     });
     stage.addEventListener('pointermove', event => {
+        if (selection.pointerMove(event)) return;
         if (!pointers.has(event.pointerId)) return;
         pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
         if (pointers.size === 2 && pinch && pinch.distance > 0) {
@@ -233,7 +250,10 @@
             if (current > 0) updateResolution(pinch.resolution * pinch.distance / current);
         }
     });
-    function release(event) { pointers.delete(event.pointerId); pinch = null; }
+    function release(event) {
+        selection.pointerUp(event);
+        pointers.delete(event.pointerId); pinch = null;
+    }
     ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(name => stage.addEventListener(name, release));
     window.addEventListener('keydown', event => {
         if (event.altKey || /^(INPUT|TEXTAREA|SELECT)$/.test(event.target.tagName)) return;
@@ -243,8 +263,9 @@
             event.preventDefault(); updateResolution(Math.floor(resolution) + 1);
         } else if (event.key === '0') { event.preventDefault(); resetResolution(); }
     });
-    window.addEventListener('resize', () => { layoutDirty = true; revision++; schedule(); });
-    if (window.visualViewport) window.visualViewport.addEventListener('resize', () => { layoutDirty = true; revision++; schedule(); });
+    function resized() { selection.clear(); layoutDirty = true; revision++; schedule(); }
+    window.addEventListener('resize', resized);
+    if (window.visualViewport) window.visualViewport.addEventListener('resize', resized);
 
     function receiveText(text) {
         if (text[0] === '{') {
@@ -316,6 +337,7 @@
     }
     document.addEventListener('visibilitychange', () => {
         if (document.hidden) {
+            selection.clear();
             clearTimeout(reconnectTimer);
             pendingCompressed = null;
             const previous = ws; ws = null;
@@ -325,6 +347,7 @@
 
     function fallbackRenderer(error) {
         if (!term || !term.fitViewport) return;
+        selection.clear();
         const options=term.options;
         term.dispose();
         term=new window.AsciiGridRenderer(options);

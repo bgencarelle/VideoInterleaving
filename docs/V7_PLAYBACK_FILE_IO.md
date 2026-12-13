@@ -130,3 +130,66 @@ embedded soundtrack export, GUI arguments, and independent source transforms.
   and exported the recovered PNGs through `--save-dir`.
 - Sender and receiver setup canvases were rendered and visually inspected.
   Logs, recordings and canvas images are local artifacts under `tmp/`.
+
+### Mono soundtrack integration and live check (2026-10-19)
+
+The supplied `4439e28c` patch was absent at the local branch point
+`3038ab5d0`: receiver picture-delay tracking and packet-start picture selection
+are now integrated locally. Follow-up fixes keep capture coordinates and hold
+adjustment active when the dynamic hold reaches zero; an explicitly disabled
+gate remains disabled. Receiver playback falls back to callback mode if a
+PortAudio host returns `paCanNotWriteToACallbackStream` for the blocking writer's
+required `write_available` query. Output startup no longer clears a writer's
+error after its thread has started.
+
+Live evidence: actual CLI sender, receiver and native viewer under Xvfb;
+`aspect-mono-500`, robot/count video, 1x, source soundtrack enabled, automatic
+sender blocks, 96-kHz stereo virtual routes. The native PulseAudio PortAudio
+backend was built locally from upstream revision
+`7c45fed9322bd86b5dd0da4547b15d9ac3b9b0ac` and selected with
+`LD_LIBRARY_PATH`; the installed PortAudio library was not replaced. Both the
+modem streams and recovered-audio stream opened at the system-advertised
+96-kHz rate, without application rate overrides. This is software-loopback
+evidence, not physical audio or tape validation, nor manual configuration-GUI
+validation.
+
+The 65-second shared-clock recording contains two complete 30-second loops:
+797 packets sent, 794 saved pictures, zero reported audio drops or output
+underflows. Hold diagnostics changed from the initial 600 ms to measured values
+of 23.6 and 7.7 ms. At source second 8 in each complete loop, speech waveform
+matching and the actual viewer's large-number transition measured
+video-minus-audio offsets of approximately -76 ms and +2 ms. Waveform
+correlations were 0.92 and 0.95; screen sampling resolution is 67 ms. These are
+limited spot checks consistent with approximately packet-scale alignment,
+not a frame-exact guarantee or an exhaustive drift test.
+
+Evidence: `tmp/live_mono_sync_shared_clock_20261019/` (logs, live A/V recording,
+screenshots and `sync_measurement.json`); analysis tool
+`tmp/measure_live_robot_sync.py`. Capture preserves the two inputs' wall-clock
+timestamps against a common origin; audio extraction preserves timestamp gaps.
+Earlier recordings/analyses that independently rebased inputs or concatenated
+audio across timestamp gaps are not accepted as sync-offset measurements.
+Supporting device-free regression checks passed 99 tests in the receiver-audio,
+source-audio and mono-video modules; these do not substitute for the live run.
+
+Remaining: manually review the recording; validate other active profiles and
+normal-launch backend setup. The native backend remains an isolated test build.
+
+Follow-up presentation-boundary check: the original patch's `picture_shown`
+call ran at decoder publication, not at viewer presentation. `DisplayFrame` now
+carries its packet-end capture coordinate, and the GL viewer reports each new
+generation once after `swap_buffers`. Windowed sound-delay feedback uses that
+boundary; headless reception retains publication as its boundary. This keeps
+the mailbox latest-only and does not add a fixed A/V offset.
+
+The 95-second live run in `tmp/live_mono_presented_sync_20261019/` sent 1,165
+packets and saved 1,162 pictures. Receiver audio reported zero drops and zero
+underflows; both input and output were 96 kHz. The hold settled to 11.2 ms from
+its initial 600 ms. Shared-clock, timestamp-preserving measurement at source
+second 8 over three loops gave video-minus-audio -48, +113 and +43 ms (screen
+sampling 67 ms; wire picture period about 82 ms). There is no monotonic drift
+in these spot checks, but they do not establish frame-exact sync or a tighter
+offset bound. The waveform correlation on the first loop was 0.79, versus
+0.98/0.96 thereafter. Display/viewer/audio supporting checks passed 79 tests.
+Modem changes remain local pending review; only ASCII changes were pushed as
+`d833570d6`.

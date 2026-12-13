@@ -244,3 +244,85 @@ luminance and data all return 200, native images decode, no page errors, and
 screenshots are inspected. The remote server is unchanged and audio is never
 started. Artifacts: `tmp/deployed_scope_prefix_20261020/`,
 `tmp/deployed_scope_prefix_check.log`, `tmp/check_deployed_scope_prefix.cjs`.
+
+## ASCII-web text selection/copy (2026-10-20)
+
+Owner request: copy ASCII-web text like terminal selection, without changing
+continuous delivery. Mouse/pen dragging selects a stable snapshot of the
+displayed, locally zoomed grid. Ctrl/Cmd+C copies plain characters, including
+spaces and row breaks; Ctrl/Cmd+A selects the entire snapshot. Escape, a click
+that clears selection, zoom, resize or hiding the tab releases the snapshot
+and adopts the latest decoded picture. Selecting all while already selecting
+expands the same snapshot, rather than changing the picture underneath it.
+
+The helper creates one transparent selectable text element only during copy;
+RGB rendering stays underneath it. Snapshot text/UTF-16 boundaries are built
+once per selection using the renderer's center-cell mapping, not on every
+publication. Incoming data and existing decode buffers keep advancing while
+local presentation is held. No ACK, flow/resize request, server pause, font
+change, additional live renderer or source/pacing change is introduced. Touch
+pinch zoom is preserved; native mobile long-press selection is not implemented
+by this change. If the optional copy helper fails to load, live playback still
+works without the enhancement. Context loss clears selection before fallback.
+
+Checks: 64 focused Python tests and 16 Node entries pass. Pure/controller tests
+cover Unicode offsets, whitespace, forward/reverse selection, cancellation,
+editable controls and copy snapshots surviving mutable incoming buffers. The
+viewer test verifies frozen presentation, continued receipt and direct adoption
+of the newest picture on clear, with no extra WebSocket messages.
+
+Actual main.py ASCII-web plus Chromium verifies real clipboard contents and
+selection on Canvas, DOM grid and forced software WebGL, including select-all,
+reverse re-selection, zoomed-grid copy, Escape/outside clear, resize, tab resume
+and real WebGL context-loss fallback. Incoming pictures continue during the
+held selection; only encoding negotiation is sent. Screenshots were inspected.
+This is software-browser evidence, not Safari/macOS/mobile or hardware-GPU
+validation. Browser copy is plaintext; RGB/ANSI styling is not exported.
+
+Matched idle checks against preceding push `2b3bbdf3d`, repeated in reversed
+order, show approximately 15 fps receipt/display in both, with ~75-ms p95
+picture-change gaps at 25-ms sampling. Browser CPU readings overlap across
+orders (baseline 26.6/27.0%, feature 28.1/26.3% of one core); these short windows
+do not establish a general CPU/memory bound or hardware scanout timing.
+
+Evidence: `tmp/ascii_copy_20261020/`, `tmp/ascii_copy_browser_final.log`,
+`tmp/ascii_copy_compare_20261020/`,
+`tmp/ascii_copy_compare_reverse_20261020/`, `tmp/ascii_copy_python.log`.
+Runners: `tmp/check_ascii_copy.cjs` and `tmp/compare_last_push.cjs`.
+Scope, modem, plain ASCII TCP, FIFO/fullscreen/pacing and server code are
+unchanged by this feature.
+
+## Main web viewer: mobile layout and toolbar (2026-10-20)
+
+Owner report: the main gencarelle.fun page was broken on mobile and its toolbar
+remained displayed. Read-only browser reproduction found three presentation
+faults: body-wide `:hover` kept controls visible after touch, portrait forced
+cover/cropping despite the Contain label, and grid intrinsic sizing shifted
+90/270-degree rotations off center (227 CSS pixels at 390x844 / 844x390).
+
+The main page now defaults to contain in every orientation; cover remains an
+explicit choice. Absolutely centered rotation uses shared viewport dimensions
+with dynamic viewport-height support. Toolbar visibility is explicit, hidden
+initially, tap/mouse-revealed and idle-hidden after 2.5 seconds. Keyboard focus
+remains usable; pointer-focused buttons cannot pin visibility. Controls have
+mobile touch targets and safe-area offsets. Unsupported fullscreen is hidden;
+standard/prefixed fullscreen failures are caught rather than throwing. UI code
+is separate from existing stream/lifecycle code; no buffering, encoder, audio,
+clock, server, scope or ASCII-copy changes are part of this mobile correction.
+
+Browser verification uses the actual public stream with local HTML/CSS/control
+script substitution only; no remote files or services are changed. Chromium
+mobile emulation at 390x844, 844x390, 320x568 (fullscreen deliberately unavailable)
+and desktop 1280x720 passes default fit, all four centered rotations, no document
+overflow, touch reveal/idle hide after button focus, keyboard focus, orientation
+resize and visibility resume, with no page errors. Before/after screenshots
+were inspected. This is not physical iPhone/Safari/browser-chrome validation.
+Unit tests pin these layout/visibility policies, fit/rotation actions and
+unsupported/denied fullscreen behavior. The existing streaming lifecycle tests
+continue to run independently from control logic. Final focused checks pass
+64 Python tests and 21 Node entries (including the unpushed ASCII-copy tests).
+The browser also verifies that image updates continue while controls change.
+
+Artifacts: `tmp/main_mobile_20261020/{before.json,after.json,*.png}`,
+`tmp/main_mobile_probe.log`, `tmp/main_mobile_fix_check.log`.
+Runners: `tmp/probe_main_mobile.cjs`, `tmp/check_main_mobile_fix.cjs`.

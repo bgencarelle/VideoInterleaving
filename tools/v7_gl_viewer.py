@@ -995,7 +995,7 @@ def run(frame_source, status_source, aspect_ratios, fullscreen=False,
         show_diagnostics=True, diagnostics_source=None,
         profile_cpu=False, display_mode=None, image_only=False,
         stop_event=None, dct_reconstruction=None, edge_mode=None,
-        edge_strength=None, chroma_mode=None):
+        edge_strength=None, chroma_mode=None, on_present=None):
     """Display new frames on a vsynced GL window, sleeping between events.
 
     Untouched, it draws as the receiver GUI does (the RECOMMENDED_* display:
@@ -1069,6 +1069,7 @@ def run(frame_source, status_source, aspect_ratios, fullscreen=False,
         is_fullscreen = bool(fullscreen)
         show_details = bool(show_diagnostics) and not image_only
         last_frame_generation = None
+        last_presented_generation = None
         last_float_generation = None
         last_float_mode = None
         last_viewport = None
@@ -1487,6 +1488,10 @@ def run(frame_source, status_source, aspect_ratios, fullscreen=False,
                     overlay_array.render(mode=moderngl.TRIANGLES, vertices=3)
                     context.disable(moderngl.BLEND)
                 glfw.swap_buffers(window)
+                if (frame is not None and on_present is not None and
+                        frame.generation != last_presented_generation):
+                    last_presented_generation = frame.generation
+                    on_present(frame)
                 dirty = False
 
             if profile_cpu:
