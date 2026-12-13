@@ -124,6 +124,23 @@
             margin-right: 1em;
             cursor: pointer;
         }
+
+        /* Mobile browsers count the hidden address bar in 100vh. */
+        @supports (height: 100svh) {
+            #scope-img { height: 100svh; }
+        }
+
+        /* Touch screens: readable text and finger-sized controls. 16px keeps
+           iPhone Safari from zooming the page when a menu is tapped. */
+        @media (pointer: coarse), (max-width: 760px) {
+            body { padding: .5em; }
+            .scope-meta, .warn { font-size: 1em; }
+            .scope-meta label { display: inline-flex; align-items: center;
+                gap: .35em; min-height: 44px; }
+            .scope-meta input[type=checkbox] { width: 1.4em; height: 1.4em; margin: 0; }
+            .scope-meta select, .dim-controls select, .dim-controls button,
+            .preset-btn { min-height: 44px; font-size: 16px; }
+        }
     </style>
 </head>
 <body>

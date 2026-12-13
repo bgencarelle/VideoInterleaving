@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <title>Broadcast Stream</title>
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
-  <link rel="stylesheet" href="/static/stream.css">
+  <link rel="stylesheet" href="/static/stream.css?v=mobile-1">
   <style>
     #waiting-room {
       position: fixed; inset: 0;
@@ -158,11 +158,35 @@
       body.classList.add(ROTS[(i+1)%4]);
     };
 
-    document.getElementById('fsToggle').onclick = () => {
-      (!document.fullscreenElement) ? document.documentElement.requestFullscreen() : document.exitFullscreen();
+    // iPhone Safari offers no fullscreen for pages (only for <video>), and
+    // older Safari only the webkit-prefixed calls: hide the button where it
+    // cannot work instead of leaving one that does nothing.
+    const root = document.documentElement;
+    const fsButton = document.getElementById('fsToggle');
+    const requestFs = root.requestFullscreen || root.webkitRequestFullscreen;
+    const exitFs = document.exitFullscreen || document.webkitExitFullscreen;
+    const fsElement = () => document.fullscreenElement || document.webkitFullscreenElement;
+    if (!requestFs || !(document.fullscreenEnabled || document.webkitFullscreenEnabled)) {
+      fsButton.hidden = true;
+    }
+    fsButton.onclick = () => {
+      if (!fsElement()) requestFs.call(root);
+      else exitFs.call(document);
     };
 
-    if (window.matchMedia('(orientation: portrait)').matches) body.classList.replace('contain','cover');
+    // Touch: a tap anywhere shows the buttons for a few seconds.
+    let uiTimer = null;
+    document.addEventListener('pointerdown', (event) => {
+      if (event.pointerType === 'mouse') return;
+      body.classList.add('ui-shown');
+      clearTimeout(uiTimer);
+      uiTimer = setTimeout(() => body.classList.remove('ui-shown'), 3000);
+    });
+
+    if (window.matchMedia('(orientation: portrait)').matches) {
+      body.classList.replace('contain','cover');
+      document.getElementById('fitToggle').innerText = 'Cover';
+    }
   </script>
 </body>
 </html>

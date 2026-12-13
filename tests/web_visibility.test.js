@@ -21,7 +21,7 @@ function browser() {
         });
         return elements.get(id);
     };
-    const document = {hidden:false,listeners:{},body:{classList:classes()},
+    const document = {hidden:false,listeners:{},body:{classList:classes()},documentElement:{},
         getElementById:element,addEventListener(name,fn){this.listeners[name]=fn;}};
     const context = vm.createContext({document,console:{log(){}},Date,Float32Array,Math,
         LiveImageStream: class {

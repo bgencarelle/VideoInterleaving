@@ -69,6 +69,7 @@ HTML_TEMPLATE = """
 <html>
 <head>
   <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Interleaving Project Live Playback Monitor</title>
   <style>
     body { background:#111; color:#0f0; font-family:monospace; padding:2em; }
@@ -147,6 +148,17 @@ HTML_TEMPLATE = """
       color: #0f0;
       font-weight: bold;
       margin: 0.5em 0;
+    }
+    /* Phones: less margin, long values wrap, finger-sized controls (16px
+       keeps iPhone Safari from zooming when a field is tapped). */
+    @media (pointer: coarse), (max-width: 760px) {
+      body { padding: .75em; }
+      h1 { font-size: 1.3em; }
+      #monitor_data div { overflow-wrap: anywhere; line-height: 1.5; }
+      .dim-controls { flex-wrap: wrap; }
+      .dim-controls input, .dim-controls button, .preset-btn {
+        min-height: 44px; font-size: 16px;
+      }
     }
   </style>
 </head>

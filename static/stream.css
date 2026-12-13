@@ -112,9 +112,17 @@ body.rot270 #video { transform: rotate(270deg); }
   z-index: 100; /* Always on top */
 }
 
-/* Hovering near top-right reveals UI, or JS can toggle this class */
-body:hover .ui,
-.ui:hover {
+/* A mouse reveals the UI by hovering; a touch screen has no hover (and a tap
+   would leave :hover stuck on), so a tap shows it for a few seconds instead
+   (body.ui-shown, set by the page script). */
+@media (hover: hover) {
+  body:hover .ui,
+  .ui:hover {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+body.ui-shown .ui {
   opacity: 1;
   pointer-events: auto;
 }
@@ -140,4 +148,16 @@ body:hover .ui,
 @supports (height: 100svh) {
   body.rot0   #video, body.rot180 #video { height: 100svh; max-height: 100svh; }
   body.rot90  #video, body.rot270 #video { width: 100svh; max-width: 100svh; }
+}
+/* Touch screens: finger-sized buttons, clear of rounded corners and notches */
+@media (pointer: coarse) {
+  .ui {
+    top: max(12px, env(safe-area-inset-top));
+    right: max(12px, env(safe-area-inset-right));
+  }
+  .ui button {
+    min-height: 44px;
+    padding: 10px 14px;
+    font-size: 14px;
+  }
 }
