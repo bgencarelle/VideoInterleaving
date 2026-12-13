@@ -303,7 +303,7 @@ def run_display(clock_source=CLOCK_MODE):
         if content_ips and content_ips > 0 and target_fps:
             target_fps = min(target_fps, content_ips)
         monitor.set_context(
-            mode=('ascii' if is_ascii else 'web' if is_web else
+            mode=(('console' if getattr(settings, 'ASCII_CONSOLE', False) else 'ascii') if is_ascii else 'web' if is_web else
                   'local frames' if is_local_frame_source else 'local'),
             target_fps=target_fps)
 

@@ -10,7 +10,7 @@ import shutil
 
 # 1. Import Settings FIRST so we can patch them
 import settings
-from server_config import ServerConfig, get_config, MODE_WEB, MODE_LOCAL, MODE_ASCII, MODE_ASCIIWEB, MODE_SCOPE
+from server_config import ServerConfig, get_config, MODE_WEB, MODE_LOCAL, MODE_ASCII, MODE_ASCIIWEB, MODE_SCOPE, MODE_ASCIICONSOLE
 
 # --- CONSTANTS ---
 # [CHANGE] Updated reserved ports to the new 24xx range
@@ -89,8 +89,8 @@ def configure_runtime():
 
     parser.add_argument(
         "--mode",
-        choices=["web", "ascii", "asciiweb", "local", "asciilocal", "scope", "scopelocal",
-                 "modem"],
+        choices=["web", "ascii", "asciiweb", "asciiconsole", "local", "asciilocal", "scope",
+                 "scopelocal", "modem"],
         default="local",
         help="Operating Mode (default: local)"
     )
@@ -505,6 +505,12 @@ def configure_runtime():
     settings.LOCAL_ASCII = args.mode == "asciilocal"
     if settings.LOCAL_ASCII:
         args.mode = "local"
+    # asciiconsole is ascii mode drawn on this machine's own terminal (a
+    # kiosk's text console) instead of served over telnet. From here on it
+    # runs as ascii; ASCII_CONSOLE marks the difference.
+    settings.ASCII_CONSOLE = args.mode == "asciiconsole"
+    if settings.ASCII_CONSOLE:
+        args.mode = "ascii"
     # scopelocal is scope mode (XY on the sound card) with its native trace
     # preview fullscreen and image-only, so the screen shows what the scope
     # draws. Pictures are decoded at runtime unless --scope-source bake or
@@ -755,6 +761,8 @@ def configure_runtime():
         primary_port = None  # Not used in local mode
     elif args.mode == "scope":
         primary_port = None  # Not used in scope mode
+    elif args.mode == "ascii" and settings.ASCII_CONSOLE:
+        primary_port = "console"  # no telnet port; names its cache and log
     elif args.mode == "ascii":
         primary_port = args.port or 2323
     elif args.mode == "asciiweb":
@@ -1127,6 +1135,17 @@ def configure_runtime():
         else:
             print(f">> XY LIBRARIES: {getattr(settings, 'XY_DIR', 'images_xy')}")
 
+    elif args.mode == "ascii" and settings.ASCII_CONSOLE:
+        settings.ASCII_CLIENT_SIZING = True
+        print(f">> MODE: ASCII (this terminal) [{source_name}]")
+        settings.ASCII_MODE = True
+        settings.SERVER_MODE = False
+        config.set_mode(MODE_ASCIICONSOLE, primary_port=args.port)
+        ports = config.get_ports()
+        print(f">> PORTS: Monitor={ports.monitor}")
+        require_ports(ports.get_all_ports())
+        settings.WEB_PORT = ports.monitor
+
     elif args.mode == "ascii":
         validate_ascii_port(primary_port)
         settings.ASCII_CLIENT_SIZING = True
@@ -1245,6 +1264,7 @@ class Tee:
 _original_stdout = sys.stdout
 _original_stderr = sys.stderr
 _log_file = None
+_console_fd = None   # asciiconsole: the terminal the picture is drawn on
 
 # Check if running under systemd (stdout/stderr already redirected)
 # In this case, we should be more careful about additional redirection
@@ -1257,6 +1277,13 @@ try:
         os.makedirs(log_dir, exist_ok=True)
 
     _log_file = open(log_filename, "w", buffering=1, encoding='utf-8')
+
+    # asciiconsole draws on this terminal: keep it for the picture, and send
+    # everything that would otherwise print there to the logs instead.
+    if getattr(settings, 'ASCII_CONSOLE', False):
+        import ascii_console
+        _console_fd = ascii_console.claim_terminal(log_filename)
+        sys.stdout = sys.stderr = open(os.devnull, 'w')
 
     # Always use Tee to capture all output to both terminal and log file
     # This works whether stdout/stderr are redirected or not
@@ -1326,7 +1353,14 @@ def main(clock=CLOCK_MODE):
     # 2. Launch Servers
     mode = cli_args.mode
 
-    if mode == "ascii":
+    _console_stop = None
+    if mode == "ascii" and settings.ASCII_CONSOLE:
+        import ascii_console
+        import web_service
+        web_service.start_server(monitor=True, stream=False)
+        _console_stop = ascii_console.start(_console_fd)
+
+    elif mode == "ascii":
         import ascii_server
         import ascii_stats_server
         threading.Thread(target=ascii_server.start_server, daemon=True, name="ASCII-Telnet").start()
@@ -1386,6 +1420,8 @@ def main(clock=CLOCK_MODE):
         print(f"\n[MAIN] CRASH DETAILS: {e}")
         traceback.print_exc()
     finally:
+        if _console_stop is not None:
+            _console_stop()              # give the terminal back first
         print("[MAIN] Exiting...")
         # Restore display resolution only for modes that can use the window
         # manager. Scope must stay independent of graphics libraries.

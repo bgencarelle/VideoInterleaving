@@ -13,6 +13,7 @@ modem).
 | `web` | Video in a web browser | `http://localhost:8080/` |
 | `ascii` | Video made of text, over Telnet | `nc localhost 2323` |
 | `asciiweb` | Video made of text, in a web browser | `http://localhost:1980/ascii` |
+| `asciiconsole` | Video made of text, on this machine's own terminal or text console (kiosks, old machines) | The terminal it runs in; status page at `http://localhost:2326/`; kiosk setup: `sudo scripts/setup_vi_kiosk_console.sh` |
 | `scope` | Pictures drawn on an oscilloscope | Your audio output, wired to the scope |
 | `modem` | Pictures sent as sound | Your audio output, wired to a receiver |
 
@@ -100,6 +101,9 @@ Run these from the repository folder:
 
 # Text video in a web browser (open http://localhost:1980/ascii)
 .venv/bin/python main.py --mode asciiweb --dir images
+
+# Text video right here in this terminal (keys 1-4 sizes, 0 fit, Ctrl-C quits)
+.venv/bin/python main.py --mode asciiconsole --dir images
 ```
 
 Useful options:

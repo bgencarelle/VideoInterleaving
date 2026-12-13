@@ -15,6 +15,7 @@ MODE_LOCAL = "local"
 MODE_ASCII = "ascii"
 MODE_ASCIIWEB = "asciiweb"
 MODE_SCOPE = "scope"
+MODE_ASCIICONSOLE = "asciiconsole"
 
 
 @dataclass
@@ -56,6 +57,7 @@ class ServerConfig:
     DEFAULT_ASCII_TELNET_PORT = 2323
     DEFAULT_ASCII_WEBSOCKET_PORT = 2424
     DEFAULT_LOCAL_PORT = 8888
+    DEFAULT_ASCIICONSOLE_MONITOR_PORT = 2326
     DEFAULT_ASCIIWEB_MONITOR_PORT = 1980
     DEFAULT_SCOPE_MONITOR_PORT = 8890
 
@@ -118,6 +120,11 @@ class ServerConfig:
                 monitor=monitor,
                 ascii_websocket=websocket_port
             )
+        elif mode == MODE_ASCIICONSOLE:
+            # The picture goes to this machine's own terminal; the only port
+            # is the web monitor (--port overrides it).
+            monitor = primary_port or self.DEFAULT_ASCIICONSOLE_MONITOR_PORT
+            self._current_config = PortConfig(monitor=monitor)
         elif mode == MODE_SCOPE:
             # Scope mode serves no streams; the monitor port is reserved for
             # consistency and future lightweight_monitor use.
