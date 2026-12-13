@@ -87,6 +87,7 @@ ASCII_COLOR_BLUR = 0  # Optional tint smoothing; 0 preserves source colours.
 # Independent of SERVER_CAPTURE_RATE: ascii frames are a few KB of text, so
 # the telnet/websocket rate is not the bandwidth problem the JPEG stream is.
 ASCII_FPS = 15
+ASCII_TELNET_UNDRAWN = 3  # Telnet: frames a viewer's terminal may have undrawn before we skip ahead; slow machines get fewer, current frames instead of a backlog. 0 = send every frame regardless.
 ASCII_WIDTH = 60 # keep aspect ratio 3:2
 ASCII_HEIGHT = 40
 ASCII_WEB_MAX_SIZE = (120, 80)  # Live web master; terminal scales remain separate.

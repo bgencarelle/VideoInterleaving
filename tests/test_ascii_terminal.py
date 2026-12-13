@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from ascii_terminal import WindowSize, TerminalPictures, SCALES, SYNC_BEGIN, SYNC_END, LEAVE
+from ascii_terminal import WindowSize, TerminalPictures, SCALES, SYNC_BEGIN, SYNC_END, LEAVE, NEGOTIATE
 import ascii_converter
 import settings
 
@@ -132,6 +132,47 @@ class TerminalTests(unittest.TestCase):
                 text = ascii_converter.to_ascii(np.full((1,1,3),rgb,np.uint8),
                                                 width=1,height=1,sampled=True)
             self.assertIn(f'\x1b[38;5;{expected}m',text)
+
+    def test_character_mode_offer_is_accepted_without_refusing(self):
+        self.assertIn(b'\xff\xfb\x01', NEGOTIATE)   # WILL ECHO
+        self.assertIn(b'\xff\xfb\x03', NEGOTIATE)   # WILL SGA
+        window = WindowSize()
+        self.assertFalse(window.character_mode)
+        # Accepting what we offered needs no reply (a WONT would undo it).
+        self.assertEqual(window.feed(b'\xff\xfd\x01\xff\xfd\x03'), b'')
+        self.assertTrue(window.character_mode)
+        window.feed(b'\xff\xfe\x01')                 # DONT ECHO
+        self.assertFalse(window.character_mode)
+        # Other requests are still refused.
+        self.assertEqual(window.feed(b'\xff\xfd\x18'), b'\xff\xfc\x18')
+
+    def test_cursor_reports_count_as_drawn_and_are_not_size_keys(self):
+        window = WindowSize()
+        window.feed(b'\x1b[24;80R\x1b[1;1R')
+        self.assertEqual(window.size, (60, 24))      # digits 2, 4, 1 ignored
+        self.assertEqual(window.take_drawn(), 2)
+        self.assertEqual(window.take_drawn(), 0)
+        # Split across reads, and alongside a real size key.
+        for byte in b'\x1b[40;1':
+            window.feed(bytes([byte]))
+        window.feed(b'20R3')
+        self.assertEqual(window.take_drawn(), 1)
+        self.assertEqual(window.size, SCALES[2])
+        # Function keys and arrows are neither reports nor size keys.
+        window.feed(b'\x1b[15~\x1b[A\x1bOB')
+        self.assertEqual((window.take_drawn(), window.size), (0, SCALES[2]))
+        # Oversize sequences are bounded.
+        window.feed(b'\x1b[' + b'9' * 1000 + b'R')
+        self.assertLessEqual(len(window.csi), 16)
+
+    def test_interrupt_closes(self):
+        for keys in (b'\x03', b'\x04', b'\xff\xf4'):
+            window = WindowSize()
+            window.feed(keys)
+            self.assertTrue(window.closed, keys)
+        window = WindowSize()
+        window.feed(b'1\r\n')
+        self.assertFalse(window.closed)
 
     def test_fragmented_negotiation_and_escaped_iac(self):
         window = WindowSize()

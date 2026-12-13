@@ -4,7 +4,8 @@ import sys
 import threading
 import select
 import time
-from ascii_terminal import WindowSize, pictures, NEGOTIATE, ENTER, LEAVE
+from collections import deque
+from ascii_terminal import WindowSize, pictures, NEGOTIATE, ENTER, LEAVE, DRAWN_QUERY
 import settings
 from shared_state import exchange_ascii, ascii_client_count
 from server_config import get_config
@@ -14,6 +15,13 @@ HOST = getattr(settings, 'ASCII_HOST', '127.0.0.1')
 MAX_CLIENTS = getattr(settings, 'MAX_VIEWERS', 20)
 
 _sem = threading.Semaphore(MAX_CLIENTS)
+
+# A terminal that never answers its first "drawn?" query within this long
+# is not one that can (or the client swallows the answer): send unpaced.
+FIRST_ANSWER_S = 3.0
+# One that has answered before but has been silent this long (window hidden,
+# output paused): send the current frame anyway, so the stream never stalls.
+STALL_S = 5.0
 
 # Pre-encoded ANSI bytes to save CPU during the loop
 ANSI_CLEAR = b"\033[?25l\033[2J"
@@ -78,6 +86,16 @@ class AsciiHandler(socketserver.BaseRequestHandler):
             if getattr(settings, 'ASCII_DELTA_UPDATES', False):
                 from ascii_delta import TerminalDelta
                 delta = TerminalDelta()
+            # Pacing: ask after each frame whether the terminal has drawn it
+            # and keep at most `undrawn` frames unanswered. Old machines
+            # whose terminals draw slowly then get fewer, current frames
+            # instead of seconds of backlog. Only in character mode (else the
+            # answers would show on screen), and only for terminals that
+            # answer; everything else is sent as before.
+            undrawn = max(0, int(getattr(settings, 'ASCII_TELNET_UNDRAWN', 3) or 0))
+            pacing = undrawn > 0
+            answered = False
+            asked = deque()      # send times of unanswered queries
 
             while True:
                 # The producer publishes on the ASCII_FPS ticker. Wait for
@@ -94,6 +112,11 @@ class AsciiHandler(socketserver.BaseRequestHandler):
                     if input_bytes > 8192:
                         break
                     reply = window.feed(incoming)
+                    if window.closed:
+                        break
+                    for _ in range(min(window.take_drawn(), len(asked))):
+                        asked.popleft()
+                        answered = True
                     if window.reported != reported_size:
                         reported_size = window.reported
                         print(f'[ASCII] Window {self.client_address}: reported={reported_size}, output={window.size}')
@@ -104,6 +127,16 @@ class AsciiHandler(socketserver.BaseRequestHandler):
                     fallback_logged = True
                     if reported_size is None:
                         print(f'[ASCII] Window {self.client_address}: no NAWS size received; fallback={window.size}')
+                if asked:
+                    waited = now - asked[0]
+                    if not answered and waited >= FIRST_ANSWER_S:
+                        pacing = False
+                        asked.clear()
+                        print(f'[ASCII] {self.client_address}: terminal does not report drawing; sending unpaced')
+                    elif len(asked) >= undrawn:
+                        if waited < STALL_S:
+                            continue      # still drawing: skip ahead later
+                        asked.clear()
                 if window.size != applied_size and now - last_resize >= 0.5:
                     applied_size = window.size
                     last_resize = now
@@ -118,6 +151,9 @@ class AsciiHandler(socketserver.BaseRequestHandler):
                 try:
                     if delta is not None:
                         payload = delta.encode(payload, applied_size)
+                    if pacing and window.character_mode:
+                        payload += DRAWN_QUERY
+                        asked.append(now)
                     self.request.sendall(payload)
 
                 except (BrokenPipeError, ConnectionResetError):
