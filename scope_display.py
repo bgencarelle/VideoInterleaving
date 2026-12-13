@@ -884,7 +884,8 @@ def run_scope(clock_source=None):
             clock_source)
         from scope_image_source import RuntimeScopeImageSource
         live_images = RuntimeScopeImageSource(
-            main_paths, float_paths, width=live_size)
+            main_paths, float_paths, width=live_size,
+            linear_light=bool(getattr(settings, "SCOPE_LIVE_LINEAR_LIGHT", False)))
         def source_index_at(deadline):
             return _index_calculator.calculate_free_clock_index(
                 live_images.frames, PINGPONG,

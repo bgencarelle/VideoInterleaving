@@ -10,16 +10,46 @@ import math
 import time
 
 
-def advance_tick(previous, period, now, *, swap_consumed=False):
-    """Keep the existing tick grid without sleeping twice for a blocking swap."""
+def advance_tick(previous, period, now):
+    """Next deadline on the existing tick grid, and how long to wait for it.
+
+    A late iteration drops the ticks it missed but never waits for another:
+    the image index follows the wall clock, so holding for the next tick only
+    drops the pictures due meanwhile (a skip beats a hold). Holding halved a
+    60 fps window to ~30 on a Cherry Trail tablet, and web/ASCII output to
+    7.5-12 fps whenever some frames ran a little over the 15 fps budget.
+    The grid itself is kept: the next deadline after a late one is on time.
+    """
     deadline = previous+period
     remaining = deadline-now
     if remaining < -.001:
-        elapsed = int((-remaining)//period)
-        # A blocking local swap has already paced this iteration. Poll the
-        # current clock next; never wait another refresh or replay old ticks.
-        deadline += (elapsed if swap_consumed else elapsed+1)*period
+        deadline += int((-remaining)//period)*period
     return deadline, max(0.0, deadline-now)
+
+
+class EventRate:
+    """Events a second over the last ``window`` seconds (shorter at start)."""
+
+    def __init__(self, window=2.0, clock=time.monotonic):
+        self.window = float(window)
+        self.clock = clock
+        self.started = None
+        self._times = deque()
+
+    def mark(self, now=None):
+        now = self.clock() if now is None else now
+        if self.started is None:
+            self.started = now
+        self._times.append(now)
+
+    def rate(self, now=None):
+        now = self.clock() if now is None else now
+        while self._times and self._times[0] <= now - self.window:
+            self._times.popleft()
+        if self.started is None:
+            return 0.0
+        span = min(self.window, now - self.started)
+        return len(self._times) / span if span > 0 else 0.0
 
 
 @dataclass

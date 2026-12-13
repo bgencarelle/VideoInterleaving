@@ -19,7 +19,8 @@ monitor_data = {
     "index": 0,
     "displayed": 0,
     "delta": 0,
-    "fps": 0,
+    "fps": 0,          # new pictures a second (scope: trace passes a second)
+    "loop_fps": 0,     # display loop iterations a second
     "fifo_depth": 0,
     "staleness_ms": 0,
     "comp_slope": 0,
@@ -393,6 +394,7 @@ class MonitorUpdater:
         displayed = payload.get('displayed', 0)
         delta = idx - displayed
         fps = payload.get('fps', 0)
+        loop_fps = payload.get('loop_fps', monitor_data['loop_fps'])
         fifo_depth = payload.get('fifo_depth', monitor_data['fifo_depth'])
         succ = payload.get('successful_frame', False)
         mf = payload.get('main_folder', monitor_data['main_folder'])
@@ -417,6 +419,7 @@ class MonitorUpdater:
             'displayed': displayed,
             'delta': delta,
             'fps': f"{fps:.1f}" if isinstance(fps, float) else fps,
+            'loop_fps': f"{loop_fps:.1f}" if isinstance(loop_fps, float) else loop_fps,
             'fifo_depth': fifo_depth,
             'staleness_ms': f"{(now - self.last_success_time) * 1000:.0f}",
             'main_folder': mf,

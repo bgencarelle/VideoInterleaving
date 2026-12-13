@@ -73,12 +73,12 @@ class PictureRectTests(unittest.TestCase):
 
 
 class DecodeScaleTests(unittest.TestCase):
-    def scale(self, size, **values):
+    def scale(self, size, rows=None, **values):
         defaults = dict(LOCAL_ASCII_DECODE_ROW_PX=4, LOCAL_ASCII_GRID=None,
                         ASCII_WEB_MAX_SIZE=(120, 80), LOCAL_ASCII_MULTIPLIER=1)
         defaults.update(values)
         with mock.patch.multiple(local_ascii.settings, create=True, **defaults):
-            return decode_scale(size)
+            return decode_scale(size, rows)
 
     def test_largest_reduction_that_keeps_four_pixels_a_row(self):
         # 80 rows x 4 px = 320 px high at least.
@@ -86,6 +86,16 @@ class DecodeScaleTests(unittest.TestCase):
         self.assertEqual(self.scale((1920, 1080)), ((1, 2), (1, 640)))
         self.assertEqual(self.scale((480, 640)), ((1, 2), (1, 640)))
         self.assertEqual(self.scale((3840, 4320)), ((1, 8), (1, 2560)))
+
+    def test_ascii_modes_pass_their_own_finest_grid(self):
+        # ascii: finest terminal grid is 90x60 -> 240 px; asciiweb: 120x80 -> 320.
+        self.assertEqual(self.scale((1280, 720), rows=60), ((1, 2), (1, 480)))
+        self.assertEqual(self.scale((1280, 720), rows=80), ((1, 2), (1, 640)))
+        self.assertEqual(self.scale((1920, 1080), rows=60), ((1, 4), (1, 960)))
+        self.assertEqual(self.scale((640, 360), rows=60), (None, None))
+        # The local grid setting does not override an explicit row count.
+        self.assertEqual(self.scale((1920, 1080), rows=60,
+                                    LOCAL_ASCII_GRID=(160, 120)), ((1, 4), (1, 960)))
 
     def test_small_pictures_and_off_decode_at_full_size(self):
         self.assertEqual(self.scale((480, 600)), (None, None))

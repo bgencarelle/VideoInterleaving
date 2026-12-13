@@ -81,7 +81,7 @@ class RollingIndexCompensator:
 
 
 from image_loader import ImageLoader, FIFOImageBuffer, TOLERANCE
-from image_preparation import advance_tick
+from image_preparation import EventRate, advance_tick
 
 
 class FIFOImageBufferPatched(FIFOImageBuffer):
@@ -467,6 +467,28 @@ def run_display(clock_source=CLOCK_MODE):
     
     update_folder_selection(index, float_folder_count, main_folder_count)
 
+    # ASCII and ASCII-web sample the layers straight into their character
+    # grids (AsciiGridCapture), one linear sample a cell, so a full-size JPEG
+    # decode and upload is spent on pixels that are never read. Decode smaller
+    # by the same rule as asciilocal, sized for the finest grid this mode can
+    # serve; smaller decodes also average more, so cells flicker less.
+    ascii_grid_size = getattr(settings, 'ASCII_WEB_SOURCE_SIZE', None)
+    if (is_ascii and has_gl and source_image_size is not None
+            and (getattr(settings, 'ASCII_CLIENT_SIZING', False) or ascii_grid_size)
+            and not renderer.using_legacy_gl()):
+        from ascii_terminal import SCALES
+        from local_ascii import decode_scale
+        finest_rows = (ascii_grid_size[1] if ascii_grid_size
+                       else max(rows for _, rows in SCALES))
+        ascii_scale, ascii_min = decode_scale(source_image_size, rows=finest_rows)
+        if ascii_scale is not None:
+            web_jpeg_scale, web_jpeg_min_size = ascii_scale, ascii_min
+        if ascii_scale is not None and str(main_folder_path[0][0]).lower().endswith(
+                ('.jpg', '.jpeg')):
+            print(f"[ASCII] JPEG decode at {ascii_scale[0]}/{ascii_scale[1]} size "
+                  f"(source {source_image_size[0]}x{source_image_size[1]}, "
+                  f"finest grid {finest_rows} rows)")
+
     loader = baked if baked is not None else ImageLoader()
     loader.set_paths(main_folder_path, float_folder_path)
     loader.set_png_paths_len(png_paths_len)
@@ -685,6 +707,9 @@ def run_display(clock_source=CLOCK_MODE):
         submit(pool, next_idx)
 
         frame_times = deque(maxlen=60)
+        # New pictures put on screen (or sent, headless) a second: the rate
+        # the IPS / capture settings promise. The loop rate is loop_fps.
+        picture_rate = EventRate()
         ticker_period = (1.0 / loop_fps
                          if loop_fps and loop_fps > 0 else None)
         capture_period = ticker_period if is_headless else None
@@ -695,19 +720,10 @@ def run_display(clock_source=CLOCK_MODE):
             nonlocal next_tick
             if ticker_period is not None:
                 now = time.monotonic()
-                # A visible window never holds after a late iteration: the
-                # image index follows the wall clock, so waiting out a tick
-                # that has already passed only drops the images due meanwhile
-                # (a skip beats a hold). The swap-time test below cannot tell
-                # this on Mesa, where swap_buffers returns at once and the
-                # refresh wait lands in the next GL call (the texture upload);
-                # holding there cut a Cherry Trail tablet and X11 machines
-                # from ~52 fps to ~30 with images missed. Headless output
-                # keeps its capture grid.
+                # Never hold after a late iteration, windowed or headless:
+                # see advance_tick. Headless output stays on its capture grid.
                 next_tick, remaining = advance_tick(
-                    next_tick, ticker_period, now,
-                    swap_consumed=(not is_headless
-                                   or local_swap_seconds >= ticker_period*.5))
+                    next_tick, ticker_period, now)
                 if remaining > 0:
                     time.sleep(remaining)
             return time.perf_counter() - iteration_start
@@ -792,6 +808,7 @@ def run_display(clock_source=CLOCK_MODE):
                             exchange.set_frame(m_img)
                         successful_display = True
                         last_displayed_index = d_idx
+                        picture_rate.mark()
 
                         # Trigger Next Load
                         next_idx = 1 if index == 0 else (
@@ -817,7 +834,8 @@ def run_display(clock_source=CLOCK_MODE):
                             monitor.update({
                                 "index": index,
                                 "displayed": last_displayed_index,
-                                "fps": last_actual_fps,
+                                "fps": picture_rate.rate(),
+                                "loop_fps": last_actual_fps,
                                 "fifo_depth": fifo.current_depth(),
                                 "successful_frame": True,
                                 "main_folder": fd["Main_and_Float_Folders"][0],
@@ -841,6 +859,7 @@ def run_display(clock_source=CLOCK_MODE):
 
                     successful_display = True
                     last_displayed_index = d_idx
+                    picture_rate.mark()
                 else:
                     if not is_headless and time.monotonic() >= next_miss_log:
                         print(f"[MISS] {index}")
@@ -1038,7 +1057,8 @@ def run_display(clock_source=CLOCK_MODE):
                 monitor.update({
                     "index": index,
                     "displayed": last_displayed_index,
-                    "fps": last_actual_fps,
+                    "fps": picture_rate.rate(),
+                    "loop_fps": last_actual_fps,
                     "fifo_depth": fifo.current_depth(),
                     "local_swap_ms": local_swap_seconds*1000,
                     "successful_frame": successful_display,

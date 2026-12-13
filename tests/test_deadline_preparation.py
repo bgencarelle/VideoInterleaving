@@ -142,48 +142,71 @@ class TextureStagingTests(unittest.TestCase):
             stage.close()
 
 
-class LocalPacingTests(unittest.TestCase):
-    def test_blocking_swap_does_not_add_another_frame_wait(self):
-        from image_preparation import advance_tick
-        period=1/60
-        deadline,wait=advance_tick(0.0,period,period+.002,swap_consumed=True)
-        self.assertAlmostEqual(deadline,period)
-        self.assertEqual(wait,0)
-        deadline,wait=advance_tick(0.0,period,.071,swap_consumed=True)
-        self.assertAlmostEqual(deadline,4*period)
-        self.assertEqual(wait,0)
-
-    @staticmethod
-    def _iterations_per_second(work, period, *, swap_consumed, seconds=2.0):
-        """Simulate the image loop: do `work` seconds, then pace."""
-        from image_preparation import advance_tick
-        now = deadline = 0.0
-        count = 0
-        while now < seconds:
-            now += work
-            deadline, wait = advance_tick(deadline, period, now,
-                                          swap_consumed=swap_consumed)
-            now += wait
-            count += 1
-        return count / seconds
-
-    def test_slightly_late_window_loop_keeps_its_rate(self):
-        # A 60 fps loop whose iterations take 19 ms (Cherry Trail tablet,
-        # where the refresh wait lands in the texture upload). Holding for
-        # the next tick after each overrun halves it to the 30 fps the tablet
-        # measured; presenting at once keeps it near main's ~52.
-        period = 1/60
-        held = self._iterations_per_second(.019, period, swap_consumed=False)
-        visible = self._iterations_per_second(.019, period, swap_consumed=True)
-        self.assertAlmostEqual(held, 30, delta=1)
-        self.assertGreater(visible, 50)
-
-    def test_regular_pacing_sleeps_and_overload_skips_to_future_without_swap(self):
+class PacingTests(unittest.TestCase):
+    def test_late_iteration_runs_at_once_and_keeps_the_grid(self):
         from image_preparation import advance_tick
         period=1/60
         deadline,wait=advance_tick(0.0,period,.005)
         self.assertAlmostEqual(deadline,period)
         self.assertAlmostEqual(wait,period-.005)
+        # Slightly late: no wait, and the next deadline is back on the grid.
         deadline,wait=advance_tick(0.0,period,period+.002)
+        self.assertAlmostEqual(deadline,period)
+        self.assertEqual(wait,0)
+        deadline,wait=advance_tick(deadline,period,deadline+.003)
         self.assertAlmostEqual(deadline,2*period)
-        self.assertGreater(wait,0)
+        self.assertAlmostEqual(wait,period-.003)
+        # Several ticks late: the missed ticks are dropped, not replayed.
+        deadline,wait=advance_tick(0.0,period,.071)
+        self.assertAlmostEqual(deadline,4*period)
+        self.assertEqual(wait,0)
+
+    @staticmethod
+    def _iterations_per_second(works, period, seconds=4.0):
+        """Simulate the image loop: do each `works` seconds, then pace."""
+        from image_preparation import advance_tick
+        now = deadline = 0.0
+        count = 0
+        while now < seconds:
+            now += works[count % len(works)]
+            deadline, wait = advance_tick(deadline, period, now)
+            now += wait
+            count += 1
+        return count / now
+
+    def test_slightly_late_window_loop_keeps_its_rate(self):
+        # A 60 fps loop whose iterations take 19 ms (Cherry Trail tablet,
+        # where the refresh wait lands in the texture upload). Holding for
+        # the next tick after each overrun halved it to the 30 fps the tablet
+        # measured; presenting at once keeps it near main's ~52.
+        self.assertGreater(self._iterations_per_second([.019], 1/60), 50)
+
+    def test_headless_output_keeps_its_rate_when_some_frames_run_over(self):
+        # web/ASCII at 15 fps: frames average 60 ms of the 66.7 ms budget but
+        # every other one takes 72 ms. Holding after each overrun gave ~10.
+        rate = self._iterations_per_second([.048, .072], 1/15)
+        self.assertAlmostEqual(rate, 15, delta=.3)
+        # Genuinely over budget: as fast as the work allows, not a half rate.
+        self.assertAlmostEqual(self._iterations_per_second([.080], 1/15),
+                               12.5, delta=.3)
+
+class EventRateTests(unittest.TestCase):
+    def test_rate_over_the_window_and_at_start(self):
+        from image_preparation import EventRate
+        rate = EventRate(window=2.0, clock=lambda: 0.0)
+        self.assertEqual(rate.rate(0.0), 0.0)
+        for i in range(90):                      # 30 a second for 3 s
+            rate.mark(i / 30)
+        self.assertAlmostEqual(rate.rate(3.0), 30, delta=.6)
+        # Half a second in, with 15 marks: 30 a second, not 7.5.
+        start = EventRate(window=2.0)
+        for i in range(15):
+            start.mark(10 + i / 30)
+        self.assertAlmostEqual(start.rate(10.5), 30, delta=.6)
+
+    def test_rate_falls_when_pictures_stop(self):
+        from image_preparation import EventRate
+        rate = EventRate(window=2.0)
+        for i in range(60):
+            rate.mark(i / 30)
+        self.assertEqual(rate.rate(5.0), 0.0)

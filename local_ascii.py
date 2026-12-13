@@ -38,9 +38,12 @@ def _setting(name, default):
     return getattr(settings, name, default)
 
 
-def decode_scale(source_size):
+def decode_scale(source_size, rows=None):
     """JPEG decode scale for this display: ``(scale, min_size)`` for
     ImageLoader.read_image, or ``(None, None)`` for full size.
+
+    ``rows`` is the finest grid's row count; by default the local master's.
+    The ascii and asciiweb modes pass their own (see image_display).
 
     The picture is only ever sampled into the master grid, one sample a
     cell, so a full-size decode and upload is spent on pixels that are
@@ -53,7 +56,9 @@ def decode_scale(source_size):
     if not source_size or per_row <= 0:
         return None, None
     grid = _setting('LOCAL_ASCII_GRID', None)
-    if grid:
+    if rows is not None:
+        rows = int(rows)
+    elif grid:
         rows = int(grid[1])
     else:
         rows = (int(_setting('ASCII_WEB_MAX_SIZE', (120, 80))[1]) *

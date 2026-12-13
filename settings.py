@@ -170,6 +170,8 @@ SCOPE_GUI_IMAGE_ONLY = False  # start the native scope preview without controls
 SCOPE_GUI_FULLSCREEN = False   # start the native scope preview fullscreen
 SCOPE_CHANNELS = (1, 2)   # 1-based PortAudio X,Y outputs; e.g. (18, 19)
 SCOPE_LIVE_SIZE = 128     # live-image thumbnail width; bake format is unchanged
+SCOPE_LIVE_LINEAR_LIGHT = False  # shrink live thumbnails in linear light: fine
+                          # texture keeps its brightness instead of greying
 SCOPE_FPS = None          # None -> follow IPS
 SCOPE_SAMPLES = None      # explicit samples/trace; incompatible with mix
 SCOPE_GEOMETRY_SAMPLES = None  # opt-in independent trajectory detail budget

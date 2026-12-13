@@ -45,6 +45,16 @@ sudo ./scripts/setup_app.sh
 
 On a Mac, run `./scripts/setup_app.sh` (it uses Homebrew).
 
+For just the modem (the sender and receiver below, without the scope, ASCII,
+web server or services), run this as yourself, without `sudo`:
+
+```bash
+./scripts/setup_modem.sh
+```
+
+It asks for `sudo` only to install system packages, and works on Debian,
+Ubuntu, Raspberry Pi OS, Fedora, Arch and macOS (Homebrew).
+
 To set it up by hand instead, you need Python 3.11 or newer:
 
 ```bash
