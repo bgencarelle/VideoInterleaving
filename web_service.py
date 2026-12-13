@@ -505,14 +505,7 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
             print(f"[Scope preview] {e}", file=sys.stderr)
 
     def do_POST(self):
-        """Control endpoints.
-
-        The first POST handler in this file.  Note the ASCII panel in
-        HTML_TEMPLATE already POSTs to /ascii/size, which has never had a
-        handler and whose get_ascii_dimensions() helper is not defined
-        anywhere -- so that panel has always been dead.  This does not revive
-        it; it only adds the scope one.
-        """
+        """Control endpoints (the scope page's device picker)."""
         if self.path == "/scope/device":
             try:
                 length = int(self.headers.get("Content-Length") or 0)

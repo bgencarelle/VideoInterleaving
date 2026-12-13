@@ -295,6 +295,17 @@ def run_display(clock_source=CLOCK_MODE):
     loop_fps = FPS
     if (is_web or is_ascii or is_local_frame_source) and capture_rate and capture_rate > 0:
         loop_fps = min(FPS, capture_rate) if FPS and FPS > 0 else capture_rate
+    if monitor:
+        # The rate the monitor's pictures/s is judged against: one new
+        # picture a loop at most, and never more than the content's IPS.
+        content_ips = getattr(settings, 'IPS', None)
+        target_fps = loop_fps
+        if content_ips and content_ips > 0 and target_fps:
+            target_fps = min(target_fps, content_ips)
+        monitor.set_context(
+            mode=('ascii' if is_ascii else 'web' if is_web else
+                  'local frames' if is_local_frame_source else 'local'),
+            target_fps=target_fps)
 
     # --- LOGGING ---
     if is_web:
