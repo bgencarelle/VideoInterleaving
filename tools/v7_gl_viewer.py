@@ -1069,6 +1069,7 @@ def run(frame_source, status_source, aspect_ratios, fullscreen=False,
         is_fullscreen = bool(fullscreen)
         show_details = bool(show_diagnostics) and not image_only
         last_frame_generation = None
+        last_texture_generation = None
         last_presented_generation = None
         last_float_generation = None
         last_float_mode = None
@@ -1294,6 +1295,12 @@ def run(frame_source, status_source, aspect_ratios, fullscreen=False,
 
             frame = frame_source()
             if frame is not None and frame.generation != last_frame_generation:
+                last_frame_generation = frame.generation
+                dirty = True
+
+            # The 8-bit picture is drawn by the plain nearest display only.
+            if (frame is not None and not use_float_display() and
+                    frame.generation != last_texture_generation):
                 image = values_image(frame.values, frame.shapes)
                 pixels = np.ascontiguousarray(np.asarray(image.convert('RGB'),
                                                          dtype=np.uint8))
@@ -1309,7 +1316,7 @@ def run(frame_source, status_source, aspect_ratios, fullscreen=False,
                 else:
                     texture.write(pixels.tobytes())
 
-                last_frame_generation = frame.generation
+                last_texture_generation = frame.generation
                 dirty = True
 
             if (frame is not None and use_float_display() and
@@ -1452,7 +1459,7 @@ def run(frame_source, status_source, aspect_ratios, fullscreen=False,
             if dirty and viewport[2] and viewport[3]:
                 context.viewport = (0, 0, *fb_size)
                 context.clear(.025, .032, .045, 1.0)
-                if texture is not None:
+                if frame is not None:
                     context.viewport = viewport
                     if not use_float_display():
                         texture.use(location=0)

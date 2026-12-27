@@ -4525,6 +4525,8 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                     signature[0], signature[1], signature[2], signature[3]))
                 audio_diagnostics = bool(options.get(
                     'audio_diagnostics', False))
+                passthrough.diagnostics = bool(
+                    args.diagnostics or audio_diagnostics)
                 error_changed = (
                     signature != last_audio_error_signature and
                     has_audio_errors and

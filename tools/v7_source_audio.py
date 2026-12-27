@@ -1,5 +1,6 @@
 """Low-latency mono source audio for the V7 side-channel sender."""
 from collections import deque
+import math
 import os
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from animation_modem.v7_input_kernels import resample_linear
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -168,6 +170,8 @@ class ClockMatchedReader:
         self._fill = None
         self._phase = 0.0
         self._pending = np.empty(0, dtype=np.float32)
+        # Loaded here, not at the first block of sound.
+        resample_linear(np.zeros(2, np.float32), 0.0, 1.0, 1)
         self.max_correction = 0.0
         self.current_correction = 0.0
         self.underflow = False
@@ -202,23 +206,20 @@ class ClockMatchedReader:
             if self.servo_ki > 0:
                 # Anti-windup: the integral alone never exceeds the limit.
                 bound = self.correction_limit/self.servo_ki
-                self._integral = float(np.clip(self._integral, -bound, bound))
-            correction = float(np.clip(
-                self.servo_kp*error_seconds+self.servo_ki*self._integral,
-                -self.correction_limit, self.correction_limit))
+                self._integral = min(max(self._integral, -bound), bound)
+            correction = self.servo_kp*error_seconds+self.servo_ki*self._integral
         else:
             error = (queued-self.target_samples)/self.target_samples
-            correction = float(np.clip(
-                error*self.PROPORTIONAL_GAIN,
-                -self.correction_limit, self.correction_limit))
+            correction = error*self.PROPORTIONAL_GAIN
+        correction = min(max(correction, -self.correction_limit),
+                         self.correction_limit)
         self.current_correction = correction
         self.max_correction = max(self.max_correction, abs(correction))
         step = self.nominal_ratio*(1.0+correction)
 
-        positions = self._phase+np.arange(count, dtype=np.float64)*step
         advanced = self._phase+count*step
         consumed = int(advanced)
-        needed = max(int(np.floor(positions[-1]))+2, consumed)
+        needed = max(int(self._phase+(count-1)*step)+2, consumed)
         valid_source_count = len(self._pending)
         if needed > len(self._pending):
             appended, appended_count = self.buffer.read_with_status(
@@ -227,13 +228,11 @@ class ClockMatchedReader:
             self._pending = np.concatenate((
                 self._pending,
                 appended))
-        indexes = np.floor(positions).astype(np.intp)
-        fraction = (positions-indexes).astype(np.float32)
-        output = (self._pending[indexes]*(1.0-fraction) +
-                  self._pending[indexes+1]*fraction)
+        output = resample_linear(self._pending, float(self._phase),
+                                 float(step), count)
 
-        valid_output_count = max(0, int(np.floor(
-            (valid_source_count-1-self._phase)/step))+1)
+        valid_output_count = max(0, math.floor(
+            (valid_source_count-1-self._phase)/step)+1)
         self.valid_output_samples = min(count, valid_output_count)
         self.underflow = self.valid_output_samples < count
         if self.underflow:
@@ -244,7 +243,7 @@ class ClockMatchedReader:
             remaining = max(0, valid_source_count-consumed)
             self._pending = self._pending[
                 consumed:consumed+remaining].copy()
-        return output.astype(np.float32, copy=False)
+        return output
 
 
 class FFmpegSourceAudio:

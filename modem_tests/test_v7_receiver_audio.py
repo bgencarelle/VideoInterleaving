@@ -1106,6 +1106,7 @@ class AudioPassthroughTests(unittest.TestCase):
         import time
         passthrough = AudioPassthrough(
             48000, sounddevice_module=_Fake48000SoundDevice)
+        passthrough.diagnostics = True
         passthrough.open(7)
         time.sleep(.05)
         passthrough.reset_report_peaks()

@@ -34,7 +34,7 @@ from animation_modem.v7_core import (SourceCoder, _sample_at, speed_length,
                                   speed_resample)                  # noqa: E402
 from animation_modem.v7_core import bound_emission, shape_emission         # noqa: E402
 from animation_modem.v7_input_kernels import (                               # noqa: E402
-    _leg_correlation_sums, _mono_gain)
+    _leg_correlation_sums, _magnitude_peak, _magnitude_percentile, _mono_gain)
 from animation_modem.v7_metadata_kernels import (                            # noqa: E402
     decode_metadata_spectrum as _decode_metadata_spectrum)
 
@@ -3654,6 +3654,9 @@ def warmup_leg_polarity():
     _mono_gain(np.zeros((PULSE_FRAME, 2), dtype=np.float32), np.float32(1.0))
     _mono_gain(np.zeros((PULSE_FRAME, 1), dtype=np.float32), np.float32(1.0))
     _mono_gain(np.zeros(PULSE_FRAME, dtype=np.float32), np.float32(1.0))
+    for shape in ((64,), (64, 1), (64, 2)):
+        _magnitude_percentile(np.zeros(shape, dtype=np.float32), 90.0)
+    _magnitude_peak(np.zeros(64, dtype=np.float32))
 
 
 def decode_pulse_stream(model, x, diagnostics=None, latest_only=False,
@@ -3962,7 +3965,7 @@ def _header_level(mono, frame_start, scale, fallback=None):
     hi = int(np.floor(frame_start+(16+len(PULSE.PREAMBLE))*scale))
     if lo < 0 or hi > len(mono) or hi-lo < 32:
         return HEADER_PEAK if fallback is None else float(fallback)
-    return float(np.percentile(np.abs(mono[lo:hi]), EOF_HEADER_PERCENTILE))
+    return _magnitude_percentile(mono[lo:hi], float(EOF_HEADER_PERCENTILE))
 
 
 
@@ -4123,7 +4126,7 @@ def _measure_eof_marker(samples, frame_start, start_scale, radius=None):
     # Without the header, the loudest sample near the mark stands in: the
     # mark is the loudest thing at the end of a packet.
     level = _header_level(mono, float(frame_start), start_scale,
-                          fallback=float(np.max(np.abs(mono[lo:hi]))))
+                          fallback=_magnitude_peak(mono[lo:hi]))
     out = np.zeros(9)
     _eof_marker_kernel(mono, lo, hi, expected_start, radius, start_scale,
                        EOF_EDGE_HYSTERESIS*level, EOF_MARKER_MIN_LEVEL*level,

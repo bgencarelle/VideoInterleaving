@@ -215,6 +215,23 @@ class GuidedChromaTests(unittest.TestCase):
         box = cls.true_chroma_full.reshape(48, 2, 40, 2).mean(axis=(1, 3))
         cls.chroma = _corner(box, 24, 20)
 
+    def test_folded_products_match_the_plain_ones_at_any_size(self):
+        from animation_modem.v7_dct_display import (_analyse, _basis,
+                                                    _basis_rows, _synthesize)
+        rng = np.random.default_rng(3)
+        for height, width in ((1, 1), (2, 3), (7, 5), (96, 80), (97, 81)):
+            rows, cols = max(1, height*2//3), max(1, width*3//4)
+            left, right = _basis(height, rows), _basis_rows(width, cols)
+            block = rng.normal(size=(rows, cols)).astype(np.float32)
+            plane = rng.normal(size=(height, width)).astype(np.float32)
+            read = np.empty((rows, cols), np.float32)
+            _analyse(left, plane, right, read)
+            with self.subTest(size=(height, width)):
+                np.testing.assert_allclose(_synthesize(left, block, right),
+                                           left@block@right, atol=2e-5)
+                np.testing.assert_allclose(read, left.T@plane@right.T,
+                                           atol=2e-5)
+
     def test_received_coefficients_are_kept_exactly(self):
         guided = guided_chroma_plane(self.luma, self.chroma)
         self.assertEqual(guided.shape, self.luma.shape)

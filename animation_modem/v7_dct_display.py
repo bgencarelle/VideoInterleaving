@@ -39,46 +39,114 @@ def _basis_rows(size, modes):
     return rows
 
 
+# Both products below use the symmetry of the DCT basis: an even mode reads the
+# same from either end, an odd one changes sign. Even and odd modes are summed
+# separately over half the samples and the two ends come from their sum and
+# difference, which is half the multiplications.
 @njit(cache=True, fastmath=True, nogil=True)
-def _synthesize(left, coefficients, right_rows):
-    """``left @ coefficients @ right_rows`` for a tall/wide output.
-
-    ``left`` is H x r, ``coefficients`` r x c, ``right_rows`` c x W. The
-    output row loop is blocked four modes at a time so each output row is
-    read and written c/4 times instead of c.
-    """
-    height = left.shape[0]
-    rows = coefficients.shape[0]
-    cols = coefficients.shape[1]
-    width = right_rows.shape[1]
-    partial = np.zeros((height, cols), dtype=np.float32)
-    for y in range(height):
+def _add_synthesis(left, coefficients, right_rows, out):
+    """``out += left @ coefficients @ right_rows``: ``left`` H x r and
+    ``right_rows`` c x W are DCT bases (_basis, _basis_rows)."""
+    height, width = out.shape
+    rows, cols = coefficients.shape
+    half = (width+1)//2
+    even_part = np.empty(cols, dtype=np.float32)
+    odd_part = np.empty(cols, dtype=np.float32)
+    weights = np.empty((2, cols), dtype=np.float32)
+    even = np.empty(half, dtype=np.float32)
+    odd = np.empty(half, dtype=np.float32)
+    for y in range((height+1)//2):
+        even_part[:] = 0
+        odd_part[:] = 0
         for u in range(rows):
             weight = left[y, u]
+            part = odd_part if u & 1 else even_part
             for v in range(cols):
-                partial[y, v] += weight*coefficients[u, v]
-    out = np.zeros((height, width), dtype=np.float32)
+                part[v] += weight*coefficients[u, v]
+        for v in range(cols):
+            weights[0, v] = even_part[v]+odd_part[v]
+            weights[1, v] = even_part[v]-odd_part[v]
+        for end in range(2):
+            line = y if end == 0 else height-1-y
+            if end == 1 and line == y:
+                break
+            even[:] = 0
+            odd[:] = 0
+            v = 0
+            # Four modes at a time: each half row is read and written less.
+            while v+4 <= cols:
+                a0 = weights[end, v]
+                a1 = weights[end, v+1]
+                a2 = weights[end, v+2]
+                a3 = weights[end, v+3]
+                r0 = right_rows[v]
+                r1 = right_rows[v+1]
+                r2 = right_rows[v+2]
+                r3 = right_rows[v+3]
+                for x in range(half):
+                    even[x] += a0*r0[x]+a2*r2[x]
+                    odd[x] += a1*r1[x]+a3*r3[x]
+                v += 4
+            while v < cols:
+                weight = weights[end, v]
+                basis_row = right_rows[v]
+                part = odd if v & 1 else even
+                for x in range(half):
+                    part[x] += weight*basis_row[x]
+                v += 1
+            row = out[line]
+            for x in range(half):
+                row[x] += even[x]+odd[x]
+            for x in range(half, width):
+                row[x] += even[width-1-x]-odd[width-1-x]
+
+
+@njit(cache=True, fastmath=True, nogil=True)
+def _analyse(left, plane, right_rows, coefficients):
+    """``coefficients = left.T @ plane @ right_rows.T`` for DCT bases."""
+    height, width = plane.shape
+    rows, cols = coefficients.shape
+    half = width//2
+    total = np.empty(half, dtype=np.float32)
+    difference = np.empty(half, dtype=np.float32)
+    partial = np.empty((height, cols), dtype=np.float32)
     for y in range(height):
-        row = out[y]
-        v = 0
-        while v+4 <= cols:
-            a0 = partial[y, v]
-            a1 = partial[y, v+1]
-            a2 = partial[y, v+2]
-            a3 = partial[y, v+3]
-            r0 = right_rows[v]
-            r1 = right_rows[v+1]
-            r2 = right_rows[v+2]
-            r3 = right_rows[v+3]
-            for x in range(width):
-                row[x] += a0*r0[x]+a1*r1[x]+a2*r2[x]+a3*r3[x]
-            v += 4
-        while v < cols:
-            weight = partial[y, v]
+        row = plane[y]
+        for x in range(half):
+            total[x] = row[x]+row[width-1-x]
+            difference[x] = row[x]-row[width-1-x]
+        for v in range(cols):
             basis_row = right_rows[v]
-            for x in range(width):
-                row[x] += weight*basis_row[x]
-            v += 1
+            folded = difference if v & 1 else total
+            value = np.float32(0)
+            for x in range(half):
+                value += folded[x]*basis_row[x]
+            if width & 1:
+                value += row[half]*basis_row[half]
+            partial[y, v] = value
+    coefficients[:, :] = 0
+    even = np.empty(cols, dtype=np.float32)
+    odd = np.empty(cols, dtype=np.float32)
+    for y in range((height+1)//2):
+        other = height-1-y
+        for v in range(cols):
+            if other == y:
+                even[v] = odd[v] = partial[y, v]
+            else:
+                even[v] = partial[y, v]+partial[other, v]
+                odd[v] = partial[y, v]-partial[other, v]
+        for u in range(rows):
+            weight = left[y, u]
+            folded = odd if u & 1 else even
+            for v in range(cols):
+                coefficients[u, v] += weight*folded[v]
+
+
+@njit(cache=True, fastmath=True, nogil=True)
+def _synthesize(left, coefficients, right_rows):
+    """``left @ coefficients @ right_rows`` for DCT bases, as a new plane."""
+    out = np.zeros((left.shape[0], right_rows.shape[1]), dtype=np.float32)
+    _add_synthesis(left, coefficients, right_rows, out)
     return out
 
 
@@ -196,7 +264,6 @@ def _edge_rounds(x, values, known, analysis, synthesis_rows, rounds, inner,
     out = np.empty((height, width), dtype=np.float32)
     gx = np.empty(width, dtype=np.float32)
     gy = np.empty(width, dtype=np.float32)
-    partial = np.empty((height, cols), dtype=np.float32)
     coefficients = np.empty((rows, cols), dtype=np.float32)
     tau = np.float32(.25)
     scale = tau/np.float32(weight)
@@ -229,20 +296,7 @@ def _edge_rounds(x, values, known, analysis, synthesis_rows, rounds, inner,
                 x[i, j] = min(one, max(-one, x[i, j]+out[i, j]))
         # Put the received coefficients back: x += synthesis(known * (values -
         # analysis(x))).
-        for i in range(height):
-            row = x[i]
-            for v in range(cols):
-                basis_row = synthesis_rows[v]
-                total = np.float32(0)
-                for j in range(width):
-                    total += row[j]*basis_row[j]
-                partial[i, v] = total
-        coefficients[:, :] = 0
-        for i in range(height):
-            for u in range(rows):
-                a = analysis[i, u]
-                for v in range(cols):
-                    coefficients[u, v] += a*partial[i, v]
+        _analyse(analysis, x, synthesis_rows, coefficients)
         for u in range(rows):
             for v in range(cols):
                 if known[u, v]:
@@ -254,19 +308,7 @@ def _edge_rounds(x, values, known, analysis, synthesis_rows, rounds, inner,
                     coefficients[u, v] = np.float32(trust)*(target-seen)
                 else:
                     coefficients[u, v] = np.float32(0)
-        partial[:, :] = 0
-        for i in range(height):
-            for u in range(rows):
-                a = analysis[i, u]
-                for v in range(cols):
-                    partial[i, v] += a*coefficients[u, v]
-        for i in range(height):
-            row = x[i]
-            for v in range(cols):
-                weight_v = partial[i, v]
-                basis_row = synthesis_rows[v]
-                for j in range(width):
-                    row[j] += weight_v*basis_row[j]
+        _add_synthesis(analysis, coefficients, synthesis_rows, x)
     return x
 
 
@@ -350,11 +392,112 @@ def edge_consistent_plane(plane, factor=EDGE_FACTOR, rounds=EDGE_ROUNDS,
 # is what keeps photographs from getting worse. Clean channel, nine pictures
 # at their own layouts, against the source: aspect-fold-500 chroma PSNR
 # +0.43 dB (every picture +0.1 to +1.4), mean CIEDE2000 -0.22;
-# aspect-mono-500 +0.28 dB (+0.03 to +1.2), -0.20. About 2 ms.
+# aspect-mono-500 +0.28 dB (+0.03 to +1.2), -0.20.
 CHROMA_RADIUS = 3               # neighbourhood half-width, luma grid samples
 CHROMA_EPSILON = 3e-3           # luma variance (code units^2) below which
 #                                 the relation is not trusted
 CHROMA_GAIN_LIMIT = .5          # largest |d chroma / d luma|
+
+
+@njit(cache=True, fastmath=True, nogil=True)
+def _box_mean(values, radius, padded, sums, out):
+    """Mean over a (2 radius + 1) square, edge samples repeated outward."""
+    height, width = values.shape
+    size = 2*radius+1
+    for i in range(height):
+        for j in range(radius):
+            padded[i, j] = values[i, 0]
+            padded[i, radius+width+j] = values[i, width-1]
+        for j in range(width):
+            padded[i, radius+j] = values[i, j]
+    scale = np.float32(1.0/(size*size))
+    sums[:] = 0
+    for i in range(-radius, radius+1):
+        row = padded[min(max(i, 0), height-1)]
+        for j in range(width+2*radius):
+            sums[j] += row[j]
+    for i in range(height):
+        line = out[i]
+        line[:] = 0
+        for k in range(size):
+            for j in range(width):
+                line[j] += sums[j+k]
+        for j in range(width):
+            line[j] *= scale
+        leaving = padded[max(i-radius, 0)]
+        entering = padded[min(i+radius+1, height-1)]
+        for j in range(width+2*radius):
+            sums[j] += entering[j]-leaving[j]
+
+
+@njit(cache=True, fastmath=True, nogil=True)
+def _guided_chroma(luma, received, known, left, right_rows, radius, epsilon,
+                   gain_limit):
+    """guided_chroma_plane on the r x c block the wire carried."""
+    height, width = luma.shape
+    rows, cols = received.shape
+    coefficients = np.empty((rows, cols), dtype=np.float32)
+    plain = np.zeros((height, width), dtype=np.float32)
+    _add_synthesis(left, received, right_rows, plain)
+    # Luma limited to the same coefficients: the band both planes share.
+    _analyse(left, luma, right_rows, coefficients)
+    for u in range(rows):
+        for v in range(cols):
+            if not known[u, v]:
+                coefficients[u, v] = 0
+    band = np.zeros((height, width), dtype=np.float32)
+    _add_synthesis(left, coefficients, right_rows, band)
+    padded = np.empty((height, width+2*radius), dtype=np.float32)
+    sums = np.empty(width+2*radius, dtype=np.float32)
+    product = np.empty((height, width), dtype=np.float32)
+    mean_luma = np.empty((height, width), dtype=np.float32)
+    mean_chroma = np.empty((height, width), dtype=np.float32)
+    variance = np.empty((height, width), dtype=np.float32)
+    chroma_variance = np.empty((height, width), dtype=np.float32)
+    covariance = np.empty((height, width), dtype=np.float32)
+    _box_mean(band, radius, padded, sums, mean_luma)
+    _box_mean(plain, radius, padded, sums, mean_chroma)
+    for i in range(height):
+        for j in range(width):
+            product[i, j] = band[i, j]*band[i, j]
+    _box_mean(product, radius, padded, sums, variance)
+    for i in range(height):
+        for j in range(width):
+            product[i, j] = plain[i, j]*plain[i, j]
+    _box_mean(product, radius, padded, sums, chroma_variance)
+    for i in range(height):
+        for j in range(width):
+            product[i, j] = band[i, j]*plain[i, j]
+    _box_mean(product, radius, padded, sums, covariance)
+    eps = np.float32(epsilon)
+    chroma_eps = np.float32(.25*epsilon)
+    limit = np.float32(gain_limit)
+    one = np.float32(1)
+    slope = product
+    for i in range(height):
+        for j in range(width):
+            together = covariance[i, j]-mean_luma[i, j]*mean_chroma[i, j]
+            spread = variance[i, j]-mean_luma[i, j]*mean_luma[i, j]+eps
+            colour = (chroma_variance[i, j] -
+                      mean_chroma[i, j]*mean_chroma[i, j]+chroma_eps)
+            gain = min(limit, max(-limit, together/spread))
+            slope[i, j] = gain*min(one, together*together/(spread*colour))
+    _box_mean(slope, radius, padded, sums, variance)
+    # Only the luma detail outside the shared band is carried over, and only
+    # into coefficients the wire did not carry: flat luma, or a slope of
+    # zero, returns the chroma exactly as sent.
+    detail = product
+    for i in range(height):
+        for j in range(width):
+            detail[i, j] = variance[i, j]*(luma[i, j]-band[i, j])
+            plain[i, j] += detail[i, j]
+    _analyse(left, detail, right_rows, coefficients)
+    for u in range(rows):
+        for v in range(cols):
+            coefficients[u, v] = (-coefficients[u, v] if known[u, v]
+                                  else np.float32(0))
+    _add_synthesis(left, coefficients, right_rows, plain)
+    return plain
 
 
 def guided_chroma_plane(luma, chroma, radius=CHROMA_RADIUS,
@@ -362,9 +505,7 @@ def guided_chroma_plane(luma, chroma, radius=CHROMA_RADIUS,
     """A decoded chroma plane rebuilt on the luma plane's grid with detail
     predicted from luma. Its DCT equals the received chroma coefficients
     wherever the wire carried one. Returns float32, the luma plane's shape."""
-    from scipy.fft import idctn
-    from scipy.ndimage import uniform_filter
-    luma = np.asarray(luma, dtype=np.float64)
+    luma = np.ascontiguousarray(luma, dtype=np.float32)
     chroma = np.asarray(chroma, dtype=np.float64)
     if luma.ndim != 2 or chroma.ndim != 2 or min(chroma.shape) <= 0:
         raise ValueError('guided chroma needs non-empty 2-D planes')
@@ -374,33 +515,12 @@ def guided_chroma_plane(luma, chroma, radius=CHROMA_RADIUS,
     coefficients = dctn(chroma, norm='ortho')
     rows, cols = spectral_support(coefficients)
     peak = float(np.abs(coefficients).max(initial=0.0))
-    known = np.zeros((height, width), dtype=bool)
-    known[:rows, :cols] = (np.abs(coefficients[:rows, :cols]) >
-                           peak*SUPPORT_RELATIVE_FLOOR)
-    received = np.zeros((height, width))
-    received[:rows, :cols] = coefficients[:rows, :cols]*math.sqrt(
+    block = coefficients[:rows, :cols]
+    known = np.abs(block) > peak*SUPPORT_RELATIVE_FLOOR
+    received = np.where(known, block, 0.0)*math.sqrt(
         (height*width)/(chroma.shape[0]*chroma.shape[1]))
-    received[~known] = 0.0
-    plain = idctn(received, norm='ortho')
-    # Luma limited to the same coefficients: the band both planes share.
-    luma_band = idctn(np.where(known, dctn(luma, norm='ortho'), 0.0),
-                      norm='ortho')
-    size = 2*int(radius)+1
-
-    def box(values):
-        return uniform_filter(values, size, mode='nearest')
-
-    mean_luma, mean_chroma = box(luma_band), box(plain)
-    variance = box(luma_band*luma_band)-mean_luma*mean_luma
-    chroma_variance = box(plain*plain)-mean_chroma*mean_chroma
-    covariance = box(luma_band*plain)-mean_luma*mean_chroma
-    slope = np.clip(covariance/(variance+epsilon), -gain_limit, gain_limit)
-    slope *= np.clip(covariance*covariance/(
-        (variance+epsilon)*(chroma_variance+.25*epsilon)), 0.0, 1.0)
-    # Only the luma detail outside the shared band is carried over, and only
-    # into coefficients the wire did not carry: flat luma, or a slope of
-    # zero, returns the chroma exactly as sent.
-    detail = dctn(box(slope)*(luma-luma_band), norm='ortho')
-    detail[known] = 0.0
-    return np.ascontiguousarray(plain+idctn(detail, norm='ortho'),
-                                dtype=np.float32)
+    return _guided_chroma(
+        luma, np.ascontiguousarray(received, dtype=np.float32),
+        np.ascontiguousarray(known), _basis(height, rows),
+        _basis_rows(width, cols), int(radius), float(epsilon),
+        float(gain_limit))

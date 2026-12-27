@@ -1,11 +1,13 @@
 """Runtime routing and packet-aligned audio passthrough for the V7 receiver."""
 from collections import deque
+import math
 import os
 import threading
 import time
 
 import numpy as np
 
+from animation_modem.v7_input_kernels import any_sound, write_output
 from tools.v7_device_recovery import device_identity, resolve_device_index
 
 DEFAULT_AUDIO_VOLUME = 1.0  # VLC's default 100% volume (unity gain).
@@ -333,7 +335,11 @@ class AudioPassthrough:
     TRIM_SECONDS = 0.25
 
     # Wake period of the stall probe (see _stall_probe).
-    STALL_PROBE_SECONDS = 0.005
+    # Each wake costs CPU whether or not anything is wrong: 200 a second took
+    # 0.7% of a core on the development machine. 25 still shows the stalls
+    # that spend the output buffer; diagnostics asks for the finer count.
+    STALL_PROBE_SECONDS = 0.04
+    STALL_PROBE_DIAGNOSTIC_SECONDS = 0.005
     # Frames per output callback. The callback is Python, so every period it
     # must win the GIL before the device deadline. On the reference Mac the
     # host's own 512-frame (11.6 ms) period lost ~2% of output blocks to
@@ -408,6 +414,10 @@ class AudioPassthrough:
                                else float(target_seconds))
         if not np.isfinite(self.target_seconds) or self.target_seconds <= 0:
             raise ValueError('audio target buffer must be positive')
+        # Loaded here, not at the first block of sound.
+        write_output(np.zeros(1, np.float32), np.float32(1.0),
+                     np.zeros((1, 2), np.float32))
+        any_sound(np.zeros(1, np.float32))
         self.output_rate = None
         self.device_default_rate = None
         self.channels = 0
@@ -441,6 +451,7 @@ class AudioPassthrough:
             raise ValueError('blocking audio output needs a positive blocksize')
         if self.output_blocksize < 0:
             raise ValueError('output blocksize must be 0 or positive')
+        self.diagnostics = False      # finer stall counting (_stall_probe)
         self._max_stall = 0.0
         self._stalls = 0
         self._stall_ms_total = 0.0
@@ -571,8 +582,9 @@ class AudioPassthrough:
             return None
 
     def _stall_probe(self, stop):
-        period = self.STALL_PROBE_SECONDS
         while not stop.is_set():
+            period = (self.STALL_PROBE_DIAGNOSTIC_SECONDS if self.diagnostics
+                      else self.STALL_PROBE_SECONDS)
             started = time.monotonic()
             stop.wait(period)
             late = time.monotonic()-started-period
@@ -1087,7 +1099,7 @@ class AudioPassthrough:
                 # capture block and the longest capture delay seen in the
                 # field (a GIL stall holds the capture callback too), or
                 # large output callbacks underflow when capture runs late.
-                needed = int(np.ceil(frames*reader.nominal_ratio))+2
+                needed = math.ceil(frames*reader.nominal_ratio)+2
                 floor = (needed+self._largest_push+int(round(
                     self.input_rate*self.CAPTURE_STALL_SECONDS)))
                 if reader.target_samples < floor:
@@ -1117,13 +1129,13 @@ class AudioPassthrough:
                     samples = self._read_locked_state(reader, frames)
             if declick:
                 self._declick(samples, output_rate)
-            elif self._last_output != 0.0 and not np.any(samples):
+            elif self._last_output != 0.0 and not any_sound(samples):
                 # Audio stopped without a reset (route cleared, unprimed):
                 # fade the last sample to silence instead of stepping.
                 self._declick(samples, output_rate)
             if len(samples):
                 self._last_output = float(samples[-1])
-            outdata[:] = np.clip(samples*volume, -1.0, 1.0)[:, None]
+            write_output(samples, np.float32(volume), outdata)
         except Exception as exc:
             self._report(f'Audio passthrough failed: {exc}')
 

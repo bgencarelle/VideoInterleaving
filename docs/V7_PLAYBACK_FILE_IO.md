@@ -254,8 +254,8 @@ recorded sender signal, a stand-in sound device, and no tape:
 - The `hostile` preset (8 kHz, clipped, right channel 12 dB down): no picture
   and, after the swap, no sound. The real receiver plays no modem signal.
 - Noise as strong as the signal: up to 130 ms heard before it is cut.
-- Added cost: about 0.2% of one core at 48 and at 96 kHz. None without
-  a sound output.
+- Added cost: about 0.5% of one core in the live receiver at 48 kHz (its
+  arithmetic alone is 0.2%). None without a sound output.
 
 `modem_tests/test_v7_sound_guard.py` holds the table of situations; add a row
 there before changing the rule.

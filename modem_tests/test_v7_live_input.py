@@ -1,11 +1,12 @@
 """Live V7 input policy (animation_modem/v7_live_input.py): one decode per
 arriving frame, a two-frame buffer, honest rates and stored-audio polarity."""
 import unittest
+from unittest import mock
 
 import numpy as np
 from PIL import Image
 
-from animation_modem import v7
+from animation_modem import v7, v7_live_input
 from animation_modem.v7_core import speed_resample
 from animation_modem.v7_live_input import LiveInput, windowed_rate
 
@@ -58,6 +59,84 @@ class V7LiveInputTests(unittest.TestCase):
         self.assertLessEqual(len(taken), FRAMES)
         self.assertLessEqual(max(len(t) for t in taken), live.cap())
         self.assertLessEqual(live.cap(), 2.3*v7.PULSE_FRAME)   # locked at 1x
+
+    def test_steady_stream_is_not_searched_inside_a_packet(self):
+        # Small blocks: 256 samples, about 15 to a packet. Once the stream is
+        # steady only the blocks around a packet's end are examined, and the
+        # packets are handed over exactly as when every block is.
+        def run(wait):
+            live, handed, searched = LiveInput(), [], [0]
+            find = v7_live_input.pulse_frame_profile_hits
+
+            def counted(*args, **kwargs):
+                searched[0] += 1
+                return find(*args, **kwargs)
+            patches = [mock.patch.object(
+                v7_live_input, 'pulse_frame_profile_hits', counted)]
+            if not wait:
+                patches.append(mock.patch.object(
+                    LiveInput, '_follow_on', lambda self: None))
+            for patch in patches:
+                patch.start()
+            try:
+                for start in range(0, len(self.eof_wire), 256):
+                    live.add(np.array(self.eof_wire[start:start+256]))
+                    audio = live.take(start/v7.RATE)
+                    if audio is not None:
+                        handed.append((live.total, live.pulse_hits(audio)[-1][0],
+                                       audio.copy()))
+                        live.decoded()
+            finally:
+                for patch in patches:
+                    patch.stop()
+            return handed, searched[0]
+
+        waited, few = run(True)
+        every, many = run(False)
+        self.assertEqual(len(waited), FRAMES)
+        self.assertLess(few, many/2)
+        self.assertEqual(len(waited), len(every))
+        for a, b in zip(waited, every):
+            self.assertEqual(a[0], b[0])
+            self.assertAlmostEqual(a[1], b[1], places=3)
+            np.testing.assert_array_equal(a[2], b[2])
+
+    def test_packet_cut_short_in_a_steady_stream_is_followed(self):
+        # A splice takes out the middle of a packet: the next one is found.
+        cut = 6*v7.PULSE_FRAME+900
+        spliced = np.concatenate((self.eof_wire[:cut], self.eof_wire[cut+1700:]))
+        _, _, indices, _ = self._run(spliced, pilot_timing='tone-seeded')
+        self.assertEqual([i for i in indices if i is not None and i > 6],
+                         list(range(7, FRAMES)))
+
+    def test_false_header_does_not_hide_the_real_one_behind_it(self):
+        live = LiveInput()
+        live._headers.append((0.0, 1.0, .99, 1))
+        real = v7.PULSE_FRAME+0.0
+
+        def find(mono, **_):
+            # As the real search: one hit, then on from a packet later.
+            first = 40000-len(mono)
+            for position, confidence in ((2000.0, .5), (real, .99)):
+                if position >= first:
+                    return [(position-first, 1.0, confidence, 1, None)]
+            return []
+        with mock.patch.object(v7_live_input, 'pulse_frame_profile_hits', find):
+            hits = list(live._hits(np.zeros(40000, np.float32), 0))
+        self.assertEqual([hit[0] for hit in hits], [real])
+
+    def test_magnitude_percentile_is_numpys(self):
+        rng = np.random.default_rng(0)
+        for shape in ((1,), (2,), (37,), (640,), (500, 1), (500, 2)):
+            for values in (rng.normal(size=shape), np.round(rng.normal(size=shape)),
+                           np.full(shape, -.3)):
+                values = values.astype(np.float32)
+                for percent in (50.0, 90.0, 99.5):
+                    self.assertAlmostEqual(
+                        v7_live_input._magnitude_percentile(values, percent),
+                        float(np.percentile(np.abs(values), percent)), places=5)
+        self.assertTrue(np.isnan(v7_live_input._magnitude_percentile(
+            np.zeros(0, np.float32), 90.0)))
 
     def test_quiet_input_is_levelled_before_headers_are_searched(self):
         # The pulse and EOF thresholds are absolute, so a capture 30 dB below
