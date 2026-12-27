@@ -16,6 +16,9 @@ import unittest
 import numpy as np
 from PIL import Image
 
+from image_loader import ImageLoader
+import renderer
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SMOKE_RUNNER = ROOT / "tools" / "local_gl_smoke.py"
@@ -45,7 +48,7 @@ def _make_images(root):
 
 
 class LocalGLSmokeTests(unittest.TestCase):
-    def _run(self, *options):
+    def _run(self, *options, fps=FPS):
         """(report, delivered frames) of one bounded run of local mode."""
         xvfb_run = shutil.which("xvfb-run")
         if (not sys.platform.startswith("linux") or not xvfb_run or
@@ -73,7 +76,7 @@ class LocalGLSmokeTests(unittest.TestCase):
                 xvfb_run, "-a", sys.executable, str(SMOKE_RUNNER),
                 "--dir", str(source), "--seconds", "5",
                 "--logs-dir", str(work/"logs"), "--result", str(result_path),
-                "--frames", str(frames_path), "--fps", str(FPS), *options,
+                "--frames", str(frames_path), "--fps", str(fps), *options,
             ]
             suffix = f"{source.name}_local_None"
             try:
@@ -112,17 +115,31 @@ class LocalGLSmokeTests(unittest.TestCase):
         self.assertGreater(rate, .8*FPS, report)
         self.assertLess(rate, 1.1*FPS, report)
 
-        # The pictures: the face at 255 alpha under the overlay at 128, both
-        # of them the picture the frame is stamped with.
-        level = 20 + 2*got["indices"]
-        red = got["frames"][..., 0].mean(axis=(1, 2))
-        blue = got["frames"][..., 2].mean(axis=(1, 2))
-        for name, seen, wanted in (("face", red, level*127/255),
-                                   ("overlay", blue, level*128/255)):
-            with self.subTest(layer=name):
-                # One picture on is one level; a late load may stand in.
-                exact = np.abs(seen-wanted) < .75
-                self.assertGreater(exact.mean(), .8, (seen-wanted).round(1))
+        self._assert_numbered(got)
+
+    def test_every_picture_carries_its_own_number_at_the_packet_rate(self):
+        """V7 takes 12.245 pictures/s from a 30/s loop: it steps two or three
+        pictures at a time, where a stand-in under the wanted number shows."""
+        report, got = self._run(fps=48000/3920)
+        self.assertGreater(len(got["indices"]), 20, report)
+        self.assertGreater(len(set(got["indices"].tolist())), 15, report)
+        self._assert_numbered(got)
+
+    def _assert_numbered(self, got):
+        """Every frame, without exception and in every pixel, is the picture
+        it is stamped with: the face under the half-transparent overlay."""
+        loader = ImageLoader()
+        with tempfile.TemporaryDirectory(dir=ROOT/"tmp") as temp:
+            _make_images(Path(temp))
+            pictures = [renderer.composite_cpu(
+                *(loader.read_image(str(Path(temp, *folder,
+                                             f"frame_{index:03d}.jpg")))[0]
+                  for folder in (("face", "1_main"), ("float", "255_overlay"))),
+                True, True) for index in range(PICTURES)]
+        wrong = [(at, int(index)) for at, (index, frame) in
+                 enumerate(zip(got["indices"], got["frames"]))
+                 if not np.array_equal(frame, pictures[index])]
+        self.assertEqual(wrong, [], "(frame, number) that do not match")
 
 
 if __name__ == "__main__":

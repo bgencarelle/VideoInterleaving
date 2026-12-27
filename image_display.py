@@ -126,6 +126,43 @@ def next_picture(index, prev, count):
     return index + 1 if index > prev else index - 1
 
 
+class NumberedPicture:
+    """The V7 sender's picture source: a picture and its number, as one record.
+
+    Each loop the picture for the next loop's time is loaded, by the same
+    clock the receiver works from. Number, time and layers are kept together
+    from the request on, so a late or failed load repeats the last picture
+    with its own number; no picture ever goes out under another's.
+    """
+
+    def __init__(self, load, index_at, period_ns, first, on_error=None):
+        self._load, self._index_at = load, index_at
+        self._period_ns = int(period_ns)
+        self._on_error = on_error
+        self._pending = None
+        self.index, self.at_ns, self.layers = first
+
+    def step(self, pool, now_ns, folders):
+        """Take the finished picture, ask for the next. True when it is new."""
+        new = False
+        if self._pending is not None and self._pending[0].done():
+            future, index, at_ns = self._pending
+            self._pending = None
+            try:
+                self.layers = future.result()
+                self.index, self.at_ns = index, at_ns
+                new = True
+            except Exception as exc:
+                if self._on_error is not None:
+                    self._on_error(index, exc)
+        if self._pending is None:
+            at_ns = now_ns + self._period_ns
+            index = self._index_at(at_ns)
+            self._pending = (pool.submit(self._load, index, folders),
+                             index, at_ns)
+        return new
+
+
 # -----------------------------------------------------------------------------
 # WORKER FUNCTION (Runs in Background Threads)
 # -----------------------------------------------------------------------------
@@ -273,12 +310,13 @@ def run_display(clock_source=CLOCK_MODE):
             return
         # Which image this is and the app's clock: a modem sender stamps its
         # packets with them, so the receiver can tell the loop position.
+        # Number and time are the picture's own (NumberedPicture).
         frame_publisher.publish(frame, {
-            'index': shown_index, 'frames': png_paths_len,
+            'index': numbered.index, 'frames': png_paths_len,
             'pingpong': bool(PINGPONG),
             'clocked': not index_calculator.midi_mode,
             'launch_ns': index_calculator.launch_time,
-            'shown_ns': time.time_ns()})
+            'shown_ns': numbered.at_ns})
     
     # Warn if both modes are set (configuration conflict)
     if server_mode and is_ascii:
@@ -520,6 +558,7 @@ def run_display(clock_source=CLOCK_MODE):
 
     # Pre-load using the NEW helper directly for the first frame
     initial_folders = folder_dictionary["Main_and_Float_Folders"]
+    initial_ns = time.time_ns()
     res0 = load_and_render_frame(
         loader, index, *initial_folders,
         source_aspect_ratio=source_aspect_ratio,
@@ -529,8 +568,6 @@ def run_display(clock_source=CLOCK_MODE):
     # The sender consumes the composed source image, not the fullscreen
     # framebuffer. Keep this in source dimensions so monitor aspect ratio,
     # letterboxing, and display scaling never become encoded picture pixels.
-    bridge_main, bridge_float, bridge_main_sbs, bridge_float_sbs = res0
-
     cur_main, cur_float, cur_m_sbs, cur_f_sbs = None, None, False, False
 
     main_texture = None
@@ -692,6 +729,7 @@ def run_display(clock_source=CLOCK_MODE):
         float_texture = upload_layer(res0[1])
     cur_main, cur_float, cur_m_sbs, cur_f_sbs = res0
     shown_index = last_displayed_index = index
+    first_picture = (index, initial_ns, res0) if is_local_frame_source else None
     # Startup inspection must not pin a full-resolution pair for the session.
     del res0, img0, temp_loader
 
@@ -711,6 +749,20 @@ def run_display(clock_source=CLOCK_MODE):
 
     compensator = RollingIndexCompensator()
 
+    def index_at(at_ns):
+        if index_calculator.midi_mode:
+            return index            # MIDI cannot be read ahead of time
+        return index_calculator.calculate_free_clock_index(
+            png_paths_len, PINGPONG, at_time_ns=at_ns, publish=False)[0]
+
+    # The V7 sender's pictures do not go through the FIFO: its nearest-match
+    # stand-in is right for a screen, but would send a picture under another
+    # picture's number.
+    numbered = NumberedPicture(
+        prepare_picture, index_at, local_frame_period*1e9, first_picture,
+        monitor.record_load_error if monitor else None
+        ) if is_local_frame_source else None
+
     def async_cb(fut, idx):
         try:
             fifo.update(idx, fut.result())
@@ -728,8 +780,9 @@ def run_display(clock_source=CLOCK_MODE):
 
     with (baked if baked is not None else nullcontext()), \
             ThreadPoolExecutor(max_workers=max_workers) as pool:
-        next_idx = 1 if index == 0 else (index - 1 if index == png_paths_len - 1 else index + 1)
-        submit(pool, next_idx)
+        if numbered is None:
+            next_idx = 1 if index == 0 else (index - 1 if index == png_paths_len - 1 else index + 1)
+            submit(pool, next_idx)
 
         frame_times = deque(maxlen=60)
         # New pictures put on screen (or sent, headless) a second: the rate
@@ -797,7 +850,12 @@ def run_display(clock_source=CLOCK_MODE):
                 update_folder_selection(index, float_folder_count, main_folder_count)
             folders = tuple(folder_dictionary['Main_and_Float_Folders'])
 
-            if index != prev:
+            if numbered is not None:
+                if numbered.step(pool, time.time_ns(), folders):
+                    successful_display = True
+                    shown_index = last_displayed_index = numbered.index
+                    picture_rate.mark()
+            elif index != prev:
                 comp_idx = compensator.get_compensated_index(index)
                 res = fifo.get(comp_idx)
 
@@ -815,10 +873,6 @@ def run_display(clock_source=CLOCK_MODE):
                     cur_float = f_img
                     cur_m_sbs = m_sbs
                     cur_f_sbs = f_sbs
-                    bridge_main = m_img
-                    bridge_float = f_img
-                    bridge_main_sbs = m_sbs
-                    bridge_float_sbs = f_sbs
 
                     # --- [OPTIMIZED] PRE-BAKED ASCII PATH ---
                     # Check if the worker thread already returned a String
@@ -912,12 +966,12 @@ def run_display(clock_source=CLOCK_MODE):
                     main_is_sbs=cur_m_sbs, float_is_sbs=cur_f_sbs
                 )
             # The V7 sender's frame, once per loop.
-            if (is_local_frame_source and has_gl and bridge_main is not None
-                    and not isinstance(bridge_main, (str, dict))):
+            if (numbered is not None and has_gl
+                    and not isinstance(numbered.layers[0], (str, dict, type(None)))):
+                main_layer, float_layer, main_sbs, float_sbs = numbered.layers
                 rendered_frame = renderer.composite_cpu(
-                    bridge_main, bridge_float,
-                    main_is_sbs=bridge_main_sbs,
-                    float_is_sbs=bridge_float_sbs,
+                    main_layer, float_layer,
+                    main_is_sbs=main_sbs, float_is_sbs=float_sbs,
                     target_size=None)
                 if rendered_frame is not None:
                     publish_local_frame(rendered_frame)
