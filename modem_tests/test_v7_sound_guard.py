@@ -384,6 +384,24 @@ class ListenerTests(unittest.TestCase):
                     self.assertEqual(int(listener.hits.max()), -1)
                 self.assertLess(listener.slow[0], CLEAR_SCORE)
 
+    def test_a_steady_note_in_step_with_the_symbols_is_not_modem_signal(self):
+        """Its harmonics can line up into a repeat after exactly 128 samples
+        (seed 161 does), but every symbol of it is alike."""
+        t = np.arange(RATE)/RATE
+        for seed in range(150, 170):
+            with self.subTest(seed=seed):
+                rng = np.random.default_rng(seed)
+                count = rng.integers(8, 30)
+                pitch = RATE/144/rng.integers(1, 3)
+                note = sum(np.sin(2*np.pi*pitch*h*t+rng.uniform(0, 6.28)) *
+                           h**-rng.uniform(0, .8) for h in range(1, count))
+                note *= (.6+.4*np.sin(2*np.pi*3*t))*.4/np.abs(note).max()
+                listener = Listener()
+                audio = np.stack((note, note), 1).astype(np.float32)
+                for at in range(0, len(audio), BLOCK):
+                    listener.feed(audio[at:at+BLOCK], 1.)
+                    self.assertEqual(int(listener.hits.max()), -1)
+
     def test_block_size_does_not_change_the_result(self):
         whole, _ = self._scores(MODEM[:RATE, 0], block=1024)
         for block in (1, 17, 480, 4096):

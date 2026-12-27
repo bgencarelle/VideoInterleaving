@@ -11,7 +11,9 @@ work each, over a sliding window of WINDOW symbols. Ordinary sound has no such
 repeat at one single phase; a steady tone repeats at every phase alike. A
 voice can come close for a moment, but then it repeats a few samples earlier
 or later almost as well, and the modem's wide-band signal does not: a score
-worth a second look is limited to how much 128 beats its neighbours.
+worth a second look is limited to how much 128 beats its neighbours. Music in
+step with the symbols comes close too, but then it is much the same from one
+symbol to the next, and modem symbols, each with its own data, are not.
 
 On tape the picture channel also leaks faintly into the sound channel, where
 it shows in every pause of the sound. ``judge`` therefore compares levels: a
@@ -33,7 +35,10 @@ CLEAR_OF_PEAK = 20                # phases around the peak that belong to it
 SLOW = 1/64                       # smoothing per symbol of the slow score
 MODEM_SCORE = 0.3                 # over this, in ENOUGH of the last 8 symbols:
 ENOUGH = 3                        # modem signal
-SECOND_LOOK = 0.15                # scores over this are compared with NEAR
+SECOND_LOOK = 0.15                # scores over this are compared with NEAR and
+LATER = 3                         # with this many symbols before: likeness
+ALIKE = 0.4                       # over this is music (modem signal: 0.33 at
+                                  # most, over all profiles and plain pictures)
 CLEAR_SCORE = 0.12                # slow score of a channel that may be played
 WORN_SCORE = 0.15                 # slow score of modem signal under heavy noise
 BACKDATE = 28                     # symbols from a signal's start until it is
@@ -45,17 +50,20 @@ _HISTORY = 16
 
 
 @njit(cache=True, nogil=True)
-def nearby(lines, phase, asides, phases):
-    """The best repeat, at this phase, of the lags NEAR to either side of LAG.
+def second_look(lines, newest, phase, asides, phases):
+    """Return the best repeat, at this phase, of the lags NEAR to either side
+    of LAG, and the greatest likeness between symbols 1 to LATER apart.
 
     The phase of modem signal stays put, so each symbol's part is kept in
     ``asides`` with the phase it is for (``phases``) and computed once.
     """
-    for w in range(WINDOW):
+    lags = 2*len(NEAR)
+    for age in range(WINDOW):
+        w = (newest-age) % WINDOW
         if phases[w] == phase:
             continue
         phases[w] = phase
-        for k in range(2*len(NEAR)):
+        for k in range(lags):
             lag = LAG+(NEAR[k//2] if k % 2 else -NEAR[k//2])
             same = 0.
             size = 1.6e-7
@@ -64,13 +72,27 @@ def nearby(lines, phase, asides, phases):
                 same += a*b
                 size += .5*(a*a+b*b)
             asides[w, k] = same/size
-    best = 0.
-    for k in range(2*len(NEAR)):
+        for g in range(1, min(LATER, WINDOW-1-age)+1):
+            before = (w-g) % WINDOW
+            same = 0.
+            size = 1.6e-7
+            for i in range(phase, phase+PREFIX):
+                a, b = lines[w, i], lines[before, i]
+                c, d = lines[w, i+LAG], lines[before, i+LAG]
+                same += a*b+c*d
+                size += .5*(a*a+b*b+c*c+d*d)
+            asides[w, lags+g-1] = same/size
+    aside = alike = 0.
+    for k in range(lags+LATER):
+        g = max(0, k-lags+1)                 # the oldest have no such symbol
         total = 0.
-        for w in range(WINDOW):
-            total += asides[w, k]
-        best = max(best, abs(total)/WINDOW)
-    return best
+        for age in range(WINDOW-g):
+            total += asides[(newest-age) % WINDOW, k]
+        if k < lags:
+            aside = max(aside, abs(total)/WINDOW)
+        else:
+            alike = max(alike, total/(WINDOW-g))
+    return aside, alike
 
 
 @njit(cache=True, nogil=True)
@@ -90,7 +112,7 @@ def listen(block, channel, scale, history, line, lines, asides, phases, votes,
     at, last = state[0], state[1]
     judged = 0
     limit = len(scores)
-    alike, energy, sames, sizes = work[0], work[1], work[2], work[3]
+    products, energy, sames, sizes = work[0], work[1], work[2], work[3]
     while True:
         while waiting < SPAN and at < n:
             value = 0.
@@ -117,17 +139,17 @@ def listen(block, channel, scale, history, line, lines, asides, phases, votes,
         phases[oldest] = -1
         for i in range(SYMBOL+PREFIX):
             a, b = line[i], line[i+LAG]
-            alike[i] = a*b
+            products[i] = a*b
             energy[i] = .5*(a*a+b*b)
         same = 0.
         size = 1.6e-7
         for i in range(PREFIX):
-            same += alike[i]
+            same += products[i]
             size += energy[i]
         for p in range(SYMBOL):
             sames[p] = same
             sizes[p] = size
-            same += alike[p+PREFIX]-alike[p]
+            same += products[p+PREFIX]-products[p]
             size += energy[p+PREFIX]-energy[p]
         for p in range(SYMBOL):
             vote = sames[p]/sizes[p]
@@ -159,8 +181,10 @@ def listen(block, channel, scale, history, line, lines, asides, phases, votes,
             rest = max(rest, abs(total[p]))
         score = max(0., (total[peak]-rest)/WINDOW)
         if score > SECOND_LOOK:
-            aside = nearby(lines, peak, asides, phases)
-            score = max(0., min(score, total[peak]/WINDOW-aside))
+            aside, alike = second_look(
+                lines, (oldest-1) % WINDOW, peak, asides, phases)
+            score = (0. if alike > ALIKE else
+                     max(0., min(score, total[peak]/WINDOW-aside)))
         scores[judged] = score
         power = 0.
         for w in range(WINDOW):
@@ -219,7 +243,7 @@ class Listener:
         self.history = np.zeros((2, _HISTORY))
         self.line = np.zeros((2, SPAN))
         self.lines = np.zeros((2, WINDOW, SPAN))
-        self.asides = np.zeros((2, WINDOW, 2*len(NEAR)))
+        self.asides = np.zeros((2, WINDOW, 2*len(NEAR)+LATER))
         self.phases = np.full((2, WINDOW), -1, np.int64)
         self.work = np.zeros((4, SYMBOL+PREFIX))
         self.votes = np.zeros((2, WINDOW, SYMBOL))

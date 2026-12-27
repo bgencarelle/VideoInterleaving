@@ -233,7 +233,14 @@ recorded sender signal, a stand-in sound device, and no tape:
   repeat after 128 samples, gave one every two minutes: a voice whose pitch
   lines up with the symbols passes that. The score is therefore limited to
   how much 128 beats 4, 7 and 10 samples to either side, and three of eight
-  symbols must pass. Recorded music has not been tried.
+  symbols must pass.
+- Generated music (songs in ten styles, sampled instruments, 376 minutes, a
+  third of it each at 1x, 0.7x and 1.4x): 17 false alarms, one every 22
+  minutes. It was 35 before a sound that is much the same from symbol to
+  symbol was ruled out (likeness over 0.4; modem signal stays under 0.34 in
+  every profile, on plain pictures and through every simulation). Raising the
+  score threshold instead helped less and made damaged signal harder to
+  catch. Recordings of real music have not been tried.
 - Modem signal, clean or with 20 dB noise, muffled, or reversed: recognised
   within 84 ms at 44.1, 48 and 96 kHz.
 - Real receiver: drops, a channel swap, mono to stereo at any point in a
