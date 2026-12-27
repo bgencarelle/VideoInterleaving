@@ -309,5 +309,6 @@ The best settings found so far are kept in one file,
 | `docs/` | Guides and details |
 | `scripts/` | Install and start-up scripts |
 | `modem_tests/`, `tests/` | Tests |
+| `research_tests/` | Tests of the experiments in `tools/` |
 
 Logs go to `logs/`.

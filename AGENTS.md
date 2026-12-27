@@ -114,6 +114,19 @@ Run from the repository root:
 .venv/bin/python -m unittest discover -s modem_tests -v
 .venv/bin/python -m unittest tests.test_modem_integration tests.test_lazy_imports -v
 .venv/bin/python -m unittest tests.test_ascii_converter_adjustments tests.test_ascii_scaling -v
+.venv/bin/python -m unittest tests.test_local_delivery tests.test_local_gl_smoke -v
+```
+
+The last line is local mode end to end (under Xvfb): the window, and which
+pictures the V7 sender gets from it and how often. Run it after any change to
+`image_display.py`, `renderer.py`, `cpu_composite.py` or the frame bridge.
+
+`research_tests/` covers experiments and benches under `tools/` that neither
+the application nor the live sender/receiver runs. It takes about as long as
+the rest of the modem suite, so run it only when changing those tools:
+
+```bash
+.venv/bin/python -m unittest discover -s research_tests -t . -v
 ```
 
 Run a focused modem test, for example:

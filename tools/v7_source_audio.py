@@ -755,7 +755,9 @@ class SharedVideoAudioSource:
         The sender delays the sound by one packet, so this packet's picture is
         on screen while the sound this packet will read plays. That sound
         starts after what is already read and after the packets built but not
-        yet read; the picture is taken for its middle.
+        yet read; the picture is taken for the instant it appears, which is
+        the start of that sound. (It then holds for a packet, as any lower
+        frame rate does.)
         """
         if not self.has_audio:
             return None
@@ -767,7 +769,7 @@ class SharedVideoAudioSource:
         self._asked += 1
         # Samples pushed minus samples still queued: shed samples count too.
         played = self._pushed-self.buffer.available
-        moment = played+pending*packet+packet/2
+        moment = played+pending*packet
         wanted = int(moment*self.PICTURE_RATE//self.sample_rate)
         chosen = pictures[0][1]
         for picture_index, picture in pictures:

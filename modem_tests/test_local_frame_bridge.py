@@ -45,7 +45,11 @@ class LocalFrameBridgeTests(unittest.TestCase):
         index, loop, direction = _local_stamp(info)
         self.assertEqual(index, 1234)
         self.assertEqual(loop, P.LoopInfo.from_epoch(2221, 10**18, True))
-        self.assertIn(direction, (1, -1))
+        self.assertEqual(direction, 1)                  # 5 s in: going up
+        # 78 s in, the 74-second way up is over and the loop runs back down.
+        _, _, direction = _local_stamp(
+            dict(info, shown_ns=info['launch_ns']+78*10**9))
+        self.assertEqual(direction, -1)
         index, loop, _ = _local_stamp(dict(info, clocked=False))
         self.assertFalse(loop.clocked)
 

@@ -39,7 +39,7 @@ class PacketGateTests(unittest.TestCase):
         return passthrough.buffer.read(passthrough.buffer.available)
 
     def test_a_packet_reported_within_the_hold_is_cut_before_it_plays(self):
-        passthrough = self._gate()
+        passthrough = self._gate(.3)
         tone = np.full((self.RATE, 2), .5, np.float32)       # 1 s of "sound"
         packet = (int(.3*self.RATE), int(.38*self.RATE))     # 80 ms
         block = 512
@@ -51,7 +51,7 @@ class PacketGateTests(unittest.TestCase):
                 passthrough.gate_packet(1, *packet)
             out.append(self._played(passthrough))         # playback drains it
         played = np.concatenate(out)
-        held = int(.25*self.RATE)
+        held = int(.3*self.RATE)
         self.assertEqual(len(played), len(tone)-held)       # fixed latency
         margin = int(.003*self.RATE)
         self.assertTrue(np.all(played[packet[0]-margin:packet[1]+margin] == 0))
@@ -74,6 +74,88 @@ class PacketGateTests(unittest.TestCase):
         passthrough = self._gate(0)
         passthrough.queue_capture(0, np.full((4800, 2), .5, np.float32))
         self.assertEqual(passthrough.buffer.available, 4800)
+
+    def test_picture_sync_can_recover_after_hold_reaches_zero(self):
+        passthrough = self._gate()
+        passthrough._gate_delay = 0
+        passthrough._held_end = self.RATE
+        passthrough.picture_shown(0)
+        self.assertEqual(passthrough._gate_delay, self.RATE)
+
+    def test_picture_sync_respects_explicitly_disabled_gate(self):
+        passthrough = self._gate(0)
+        passthrough._held_end = self.RATE
+        passthrough.picture_shown(0)
+        self.assertEqual(passthrough._gate_delay, 0)
+
+    def test_zero_dynamic_hold_keeps_capture_position_current(self):
+        passthrough = self._gate()
+        passthrough.set_noise_guard(False)
+        passthrough._gate_delay = 0
+        passthrough.queue_capture(0, np.full((4800, 2), .5, np.float32))
+        self.assertEqual(passthrough._held_end, 4800)
+        self._played(passthrough)
+        passthrough.queue_capture(4800, np.full((4800, 2), .5, np.float32))
+        self.assertEqual(passthrough._held_end, 9600)
+        self._played(passthrough)
+        passthrough.picture_shown(0)
+        self.assertEqual(passthrough._gate_delay, 9600)
+
+    def _playing(self, seconds=.6, **options):
+        """Sound playing on the right, 1 s captured, pictures not yet timed."""
+        passthrough = AudioPassthrough(
+            self.RATE, sounddevice_module=_FakeSoundDevice,
+            gate_seconds=seconds, **options)
+        passthrough.set_route('right')
+        passthrough._held_end = self.RATE
+        return passthrough
+
+    def _hold_ms(self, passthrough, shown=1):
+        for _ in range(shown):
+            passthrough.picture_shown(self.RATE)       # no picture delay
+        return round(1000*passthrough._gate_delay/self.RATE)
+
+    def test_guard_is_on_by_default_and_keeps_a_minimum_hold(self):
+        self.assertTrue(ReceiverRuntimeOptions().snapshot()['noise_guard'])
+        self.assertEqual(self._hold_ms(self._playing()), 150)
+
+    def test_guard_off_lets_the_hold_follow_the_picture_alone(self):
+        self.assertEqual(self._hold_ms(self._playing(noise_guard=False)), 0)
+
+    def test_guard_can_be_switched_while_playing(self):
+        passthrough = self._playing()
+        self.assertEqual(self._hold_ms(passthrough), 150)
+        passthrough.set_noise_guard(False)
+        self.assertEqual(self._hold_ms(passthrough), 0)
+        passthrough.set_noise_guard(True)             # at once, no picture
+        self.assertEqual(self._hold_ms(passthrough, shown=0), 150)
+
+    def test_guard_follows_the_slowest_recent_report_up_to_its_ceiling(self):
+        passthrough = self._playing()
+        self._hold_ms(passthrough)
+        late = lambda ms: self.RATE-int(ms*self.RATE/1000)
+        # Reported on the picture's own channel, 300 ms after its start.
+        passthrough.gate_packet(0, late(300), late(218))
+        self.assertEqual(self._hold_ms(passthrough, shown=0), 343)
+        self.assertEqual(passthrough.gate_late_samples, 0)
+        passthrough.gate_packet(0, late(900), late(818))
+        self.assertEqual(self._hold_ms(passthrough, shown=0), 600)
+        for _ in range(AudioPassthrough.GUARD_REPORTS):
+            passthrough.gate_packet(0, late(95), late(13))
+        self.assertEqual(self._hold_ms(passthrough), 150)
+
+    def test_picture_later_than_the_guard_needs_sets_the_hold(self):
+        passthrough = self._playing()
+        passthrough.picture_shown(int(.7*self.RATE))
+        self.assertEqual(self._hold_ms(passthrough, shown=0), 300)
+
+    def test_muted_sound_does_not_disturb_the_hold(self):
+        passthrough = self._playing(noise_guard=False)
+        passthrough.picture_shown(int(.7*self.RATE))
+        passthrough.set_muted(True)
+        for _ in range(20):
+            passthrough.picture_shown(9*self.RATE)     # nothing queued since
+        self.assertEqual(self._hold_ms(passthrough, shown=0), 300)
 
 
 class ReceiverChannelRouterTests(unittest.TestCase):
@@ -237,6 +319,7 @@ class ReceiverRuntimeOptionsTests(unittest.TestCase):
             'audio_output_identity': None,
             'audio_input_identity': None,
             'audio_muted': True,
+            'noise_guard': True,
             'audio_volume': .35,
             'freewheel_seconds': 4.5,
             'show_sync_warning': False,
@@ -416,6 +499,37 @@ class AudioPassthroughBlockingTests(unittest.TestCase):
                 return True
             time.sleep(.005)
         return predicate()
+
+    def test_missing_write_capacity_api_uses_callback_output(self):
+        opened = []
+
+        class UnsupportedCapacity(_FakeBlockingStream):
+            @property
+            def write_available(self):
+                raise RuntimeError("Can't write to a callback stream", -9976)
+
+        class Devices(_FakeBlockingSoundDevice):
+            @staticmethod
+            def OutputStream(**kwargs):
+                stream = (_FakeOutputStream(**kwargs) if 'callback' in kwargs
+                          else UnsupportedCapacity(**kwargs))
+                opened.append(stream)
+                return stream
+
+        passthrough = AudioPassthrough(48000, sounddevice_module=Devices)
+        try:
+            passthrough.open(7)
+            self.assertIsNone(passthrough.error)
+            self.assertEqual(passthrough.output_mode, 'callback')
+            self.assertEqual(len(opened), 2)
+            self.assertTrue(opened[0].closed)
+            self.assertTrue(opened[1].started)
+            self.assertEqual(passthrough.output_blocksize,
+                             AudioPassthrough.OUTPUT_BLOCKSIZE)
+            self.assertEqual(passthrough.target_seconds,
+                             AudioPassthrough.TARGET_SECONDS)
+        finally:
+            passthrough.close()
 
     def test_blocking_mode_is_the_default_and_opens_without_a_callback(self):
         self.assertEqual(AudioPassthrough.OUTPUT_MODE, 'blocking')
@@ -1103,44 +1217,3 @@ class AudioPassthroughTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
-
-
-class PacketGateDrainTests(unittest.TestCase):
-    RATE = 48000
-
-    def test_sound_stopping_plays_held_sound_up_to_the_first_packet(self):
-        passthrough = AudioPassthrough(
-            48000, sounddevice_module=_FakeSoundDevice, gate_seconds=.6)
-        passthrough.set_route('left')
-        tone = np.full((2*self.RATE, 2), .5, np.float32)
-        played = []
-        for start in range(0, self.RATE, 480):           # 1 s of sound
-            passthrough.queue_capture(start, tone[start:start+480])
-            played.append(passthrough.buffer.read(passthrough.buffer.available))
-        # A packet at 0.9 s is reported, then the receiver stops the sound.
-        passthrough.gate_packet(0, int(.9*self.RATE), int(.98*self.RATE))
-        passthrough.set_route(None)
-        self.assertEqual(passthrough.route, 'left')        # draining
-        for start in range(self.RATE, 2*self.RATE, 480):
-            passthrough.queue_capture(start, tone[start:start+480])
-            played.append(passthrough.buffer.read(passthrough.buffer.available))
-            if passthrough.route is None:
-                break
-        played = np.concatenate(played)
-        self.assertIsNone(passthrough.route)               # then stopped
-        margin = int(.003*self.RATE)
-        fade = int(.002*self.RATE)
-        cut = int(.9*self.RATE)-margin
-        # Everything before the packet played; nothing after it.
-        self.assertTrue(np.allclose(played[:cut-fade], .5))
-        self.assertLessEqual(len(played), cut+fade)
-
-    def test_back_to_mono_while_draining_keeps_playing(self):
-        passthrough = AudioPassthrough(
-            48000, sounddevice_module=_FakeSoundDevice, gate_seconds=.6)
-        passthrough.set_route('left')
-        passthrough.queue_capture(0, np.full((self.RATE, 2), .5, np.float32))
-        passthrough.set_route(None)
-        passthrough.set_route('left')
-        self.assertEqual(passthrough.route, 'left')
-        self.assertIsNone(passthrough._drain_to)

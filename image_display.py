@@ -116,6 +116,16 @@ class FIFOImageBufferPatched(FIFOImageBuffer):
             return None
 
 
+def next_picture(index, prev, count):
+    """The picture to load after ``index``: one further in the direction the
+    index just moved from ``prev``, turning at either end."""
+    if index == 0:
+        return 1
+    if index == count - 1:
+        return index - 1
+    return index + 1 if index > prev else index - 1
+
+
 # -----------------------------------------------------------------------------
 # WORKER FUNCTION (Runs in Background Threads)
 # -----------------------------------------------------------------------------
@@ -254,14 +264,12 @@ def run_display(clock_source=CLOCK_MODE):
     is_local_frame_source = frame_publisher is not None
     local_frame_rate = float(getattr(settings, 'LOCAL_FRAME_FPS', FPS) or 15)
     local_frame_period = 1.0 / max(local_frame_rate, .1)
-    next_local_frame = 0.0
 
     def publish_local_frame(frame):
-        nonlocal next_local_frame
+        # No rate check here: the loop itself runs at the sender's rate
+        # (loop_fps below). A second clock at the same rate rejects every
+        # other frame on ordinary timing jitter.
         if frame_publisher is None:
-            return
-        now = time.monotonic()
-        if now < next_local_frame:
             return
         # Which image this is and the app's clock: a modem sender stamps its
         # packets with them, so the receiver can tell the loop position.
@@ -271,7 +279,6 @@ def run_display(clock_source=CLOCK_MODE):
             'clocked': not index_calculator.midi_mode,
             'launch_ns': index_calculator.launch_time,
             'shown_ns': time.time_ns()})
-        next_local_frame = now + local_frame_period
     
     # Warn if both modes are set (configuration conflict)
     if server_mode and is_ascii:
@@ -412,6 +419,13 @@ def run_display(clock_source=CLOCK_MODE):
             has_gl = True
             if not is_headless and glfw:
                 register_callbacks(window, state)
+
+    # The V7 sender takes the CPU composite at source size, so nothing would
+    # ever read a GL frame drawn for it: no uploads, no draw.
+    draws_gl = has_gl and not is_local_frame_source
+    if is_local_frame_source or not has_gl:
+        import cpu_composite
+        cpu_composite.warmup()
 
     if rgb_samples:
         if not has_gl or renderer.using_legacy_gl():
@@ -673,7 +687,7 @@ def run_display(clock_source=CLOCK_MODE):
             print_key['busy'].release()
     printer_window = window
 
-    if has_gl and not isinstance(res0[0], str):
+    if draws_gl and not isinstance(res0[0], str):
         main_texture = upload_layer(res0[0])
         float_texture = upload_layer(res0[1])
     cur_main, cur_float, cur_m_sbs, cur_f_sbs = res0
@@ -822,9 +836,7 @@ def run_display(clock_source=CLOCK_MODE):
                         picture_rate.mark()
 
                         # Trigger Next Load
-                        next_idx = 1 if index == 0 else (
-                            index - 1 if index == png_paths_len - 1 else (index + 1 if index > prev else index - 1))
-                        submit(pool, next_idx)
+                        submit(pool, next_picture(index, prev, png_paths_len))
 
                         # Timing
                         dt = pace_iteration(iteration_start)
@@ -862,7 +874,7 @@ def run_display(clock_source=CLOCK_MODE):
                     # ----------------------------------------
 
                     # GL Texture Update (Only for non-string)
-                    if has_gl:
+                    if draws_gl:
                         if m_img is not previous_main:
                             main_texture = upload_layer(m_img, main_texture)
                         if f_img is not previous_float:
@@ -878,14 +890,12 @@ def run_display(clock_source=CLOCK_MODE):
                     fifo_miss_count += 1
                     last_fifo_miss = index
 
-                next_idx = 1 if index == 0 else (
-                    index - 1 if index == png_paths_len - 1 else (index + 1 if index > prev else index - 1))
-                submit(pool, next_idx)
+                submit(pool, next_picture(index, prev, png_paths_len))
 
             # Render (GL)
             if local_ascii is not None:
                 local_ascii.update(index)
-            render_now = has_gl and (first_render or is_local_frame_source or successful_display or
+            render_now = draws_gl and (first_render or successful_display or
                                     view_dirty or renderer._quad_dirty or
                                     (local_ascii is not None and local_ascii.dirty))
             if render_now and local_ascii is not None:
@@ -901,17 +911,16 @@ def run_display(clock_source=CLOCK_MODE):
                     main_texture, float_texture, BACKGROUND_COLOR,
                     main_is_sbs=cur_m_sbs, float_is_sbs=cur_f_sbs
                 )
-                if (frame_publisher is not None and has_gl and
-                        time.monotonic() >= next_local_frame):
-                    if (bridge_main is not None and
-                            not isinstance(bridge_main, (str, dict))):
-                        rendered_frame = renderer.composite_cpu(
-                            bridge_main, bridge_float,
-                            main_is_sbs=bridge_main_sbs,
-                            float_is_sbs=bridge_float_sbs,
-                            target_size=None)
-                        if rendered_frame is not None:
-                            publish_local_frame(rendered_frame)
+            # The V7 sender's frame, once per loop.
+            if (is_local_frame_source and has_gl and bridge_main is not None
+                    and not isinstance(bridge_main, (str, dict))):
+                rendered_frame = renderer.composite_cpu(
+                    bridge_main, bridge_float,
+                    main_is_sbs=bridge_main_sbs,
+                    float_is_sbs=bridge_float_sbs,
+                    target_size=None)
+                if rendered_frame is not None:
+                    publish_local_frame(rendered_frame)
 
             # Capture (Only for Images/Headless Web)
             should_capture = False

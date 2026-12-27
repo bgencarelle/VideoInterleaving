@@ -356,7 +356,7 @@ explicitly and prevent a run being used as a completed stage input.
 End-to-end regression checks, each involving encoded V7 audio:
 
 ```bash
-.venv/bin/python -m unittest modem_tests.test_v7_color_resolution_bench -v
+.venv/bin/python -m unittest research_tests.test_v7_color_resolution_bench -v
 ```
 
 ### Implementation validation, 2026-10-05

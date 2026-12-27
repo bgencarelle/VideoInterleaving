@@ -71,6 +71,20 @@ class AdaptivePipelineTests(unittest.TestCase):
                 adaptive_source_area=True)
         np.testing.assert_array_equal(values, source_values(rgb))
 
+    def test_adaptive_values_are_toned_and_made_only_once(self):
+        from animation_modem import v7
+        from tools import v7_live
+        rgb = np.random.default_rng(2).integers(0, 256, (240, 320, 3), np.uint8)
+        toned = np.uint8(np.rint((rgb.astype(np.float32)/255)**(1/1.4)*255))
+        with patch.object(v7_live, '_picture_values', side_effect=AssertionError(
+                'the direct DCT is prepared and thrown away')):
+            values, aspect = v7_live._values(
+                None, rgb, brightness=1.0, gamma=1.4, dct_encode=True,
+                dct_options={}, adaptive_source_area=True)
+        self.assertEqual(aspect, v7.aspect_wire_code((320, 240)))
+        np.testing.assert_array_equal(values, source_values(toned))
+        self.assertGreater(np.abs(values-source_values(rgb)).max(), .05)
+
     def test_source_area_conversion_emits_exact_table_geometry(self):
         y, x = np.mgrid[:48, :64]
         rgb = np.stack((x * 4, y * 5, (x + y) * 2), axis=2).clip(0, 255)

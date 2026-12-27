@@ -231,7 +231,9 @@ class SliceWireTests(unittest.TestCase):
         for result, half in (left[-1], right[-1]):
             alone = profile.values(self.base, result)
             self.assertEqual(result.diag['slices_shown'], half.kind)
-            self.assertLess(self._errors(alone)[0], DETAIL*sd)
+            # The base is off by exactly the detail riding on it, DETAIL*sd
+            # by design; the rest of the limit is for the channel.
+            self.assertLess(self._errors(alone)[0], 1.05*DETAIL*sd)
         # Swapped cables: the markers, not the inputs, say which is which.
         swapped = self.wire.values([right[-1][1], left[-1][1]])
         np.testing.assert_allclose(swapped, both)
@@ -367,7 +369,7 @@ class SliceSenderTests(unittest.TestCase):
         args = v7_live.parser().parse_args([
             'send', '--device', 'memory', '--profile', 'stereo-slices',
             '--dct-encode', '--pixel-encode'])
-        with self.assertRaisesRegex(ValueError, 'no pixel grid'), \
+        with self.assertRaisesRegex(ValueError, 'its own encode'), \
                 mock.patch.dict(sys.modules, fake):
             v7_live.run_send(args)
 

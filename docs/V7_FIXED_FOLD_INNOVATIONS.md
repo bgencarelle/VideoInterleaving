@@ -222,7 +222,7 @@ explicitly show any color tradeoff. Hold out movie/face samples before selection
 Check fixed scale and actual emitted RMS/peaks to catch louder-wire advantages.
 
 ```bash
-.venv/bin/python -m unittest modem_tests.test_v7_fold_innovation -v
+.venv/bin/python -m unittest research_tests.test_v7_fold_innovation -v
 .venv/bin/python tools/v7_fold_innovation_bench.py \
   --out tmp/v7-fold-innovation/pilot --training 16 \
   --faces 2 --movie-entries 2 --short-side 240 --loops 3

@@ -25,8 +25,9 @@ class ReceiverRuntimeOptions:
                  audio_output_identity=None, audio_input_identity=None,
                  freewheel_seconds=2.0, show_sync_warning=True,
                  audio_volume=DEFAULT_AUDIO_VOLUME,
-                 audio_diagnostics=False):
+                 audio_diagnostics=False, noise_guard=True):
         self._values = {
+            'noise_guard': bool(noise_guard),
             'audio_output_device': audio_output_device,
             'audio_output_identity': audio_output_identity,
             'audio_input_identity': audio_input_identity,
@@ -48,7 +49,7 @@ class ReceiverRuntimeOptions:
                     value = max(0.0, float(value))
                 elif key == 'audio_volume':
                     value = _checked_audio_volume(value)
-                elif key in ('audio_muted', 'show_sync_warning',
+                elif key in ('audio_muted', 'noise_guard', 'show_sync_warning',
                              'audio_diagnostics'):
                     value = bool(value)
                 self._values[key] = value
@@ -99,7 +100,11 @@ class _ChannelEvidence:
 
 
 class ReceiverChannelRouter:
-    """Metadata-driven video/audio assignment with loss-tolerant side changes."""
+    """What the packets say about the two input channels.
+
+    Which channel is played is not decided here but by v7_sound_guard, from
+    the audio itself; ``picture_format`` is this class's part in it.
+    """
 
     LOSS_SECONDS = 0.75
 
@@ -182,10 +187,6 @@ class ReceiverChannelRouter:
                     current != active_index):
                 if active[current]:
                     return self.snapshot(now)
-            if self.state in ('stereo', 'dual-mono'):
-                # Once both legs identified as modem signal, one-sided loss is
-                # not enough evidence to reinterpret a leg as audio.
-                return self.snapshot(now)
             self.state, self.video_side, self.audio_side = (
                 f'mono-{side}', side, self._opposite(side))
         else:
@@ -230,6 +231,14 @@ class ReceiverChannelRouter:
                 evidence.candidate = None
                 evidence.streak = 0
         return self.observe(left, right, now=now)
+
+    @property
+    def picture_format(self):
+        """'mono' (one channel is free for sound), 'stereo' or 'other'
+        (neither is), or None while nothing is confirmed."""
+        if self.state.startswith('mono-') or self.state == 'dual-mono':
+            return 'mono'
+        return {'stereo': 'stereo', 'unresolved': 'other'}.get(self.state)
 
     def snapshot(self, now=None):
         now = time.monotonic() if now is None else float(now)
@@ -356,24 +365,34 @@ class AudioPassthrough:
     # 96 kHz in, 44.1 kHz out). Keeps total monitor delay near the old path.
     BLOCKING_TARGET_SECONDS = 0.05
 
-    # Packet gate (sampler-style): the played leg is held a fixed time behind
-    # capture, so a modem packet heard on it (a sender switching between mono
-    # and stereo) is cut out, sample for sample, before it reaches the
-    # speakers. The hold covers a packet plus the decoder's lag in reporting
-    # it (measured 0.47-0.51 s after the packet's end on the test machine;
-    # the picture shows with about the same lag, so sound stays near it).
-    # Each cut gets a few milliseconds of margin and short fades outside it.
-    # V7_AUDIO_GATE_DELAY sets the hold in seconds; 0 turns the gate off.
+    # Sound is held back a little after capture, so that when modem signal
+    # turns up on the played channel (the sender switches between mono and
+    # stereo, channels swap) SoundGuard can cut it out before it is heard.
+    # The hold starts here, its ceiling, and then follows the picture.
+    # V7_AUDIO_GATE_DELAY sets it in seconds; 0 plays with no hold, no early
+    # cut and no picture tracking.
     GATE_DELAY_SECONDS = 0.6
-    GATE_MARGIN_SECONDS = 0.003
-    GATE_FADE_SECONDS = 0.002
+    # Once pictures show, the hold follows the measured picture delay
+    # (picture_shown); it moves only when off by more than this.
+    SYNC_STEP_SECONDS = 0.015
+    # Modem-noise guard (on by default): the hold never drops below what an
+    # early cut needs. SoundGuard hears modem signal within a known time. A
+    # packet it missed (heavy noise) is cut when the decoder reports it, so
+    # the slowest of the last GUARD_REPORTS of those counts too. Off, the
+    # hold follows the picture alone and cuts can come too late.
+    GUARD_MIN_SECONDS = 0.15
+    GUARD_MARGIN_SECONDS = 0.04
+    GUARD_REPORTS = 64
+    # Silence played on before the output goes idle.
+    IDLE_SECONDS = 0.25
 
     def __init__(self, input_rate, sounddevice_module=None, status_callback=None,
                  volume=DEFAULT_AUDIO_VOLUME, target_seconds=None,
                  output_latency=None, output_blocksize=None,
-                 output_mode=None, gate_seconds=None):
+                 output_mode=None, gate_seconds=None, noise_guard=True):
         if sounddevice_module is None:
             import sounddevice as sounddevice_module
+        from tools.v7_sound_guard import SoundGuard
         from tools.v7_source_audio import SampleBuffer
 
         self.sd = sounddevice_module
@@ -447,19 +466,21 @@ class AudioPassthrough:
             else gate_seconds
         self.gate_seconds = (self.GATE_DELAY_SECONDS if gate is None
                              else max(0.0, float(gate)))
-        self._held = deque()             # (capture start, samples) not yet played
+        self.guard = SoundGuard(self.input_rate)
+        self._held = deque()             # (capture start, both channels)
         self._held_end = None
         self._released_end = None
-        self._cuts = {0: [], 1: []}      # per input channel: (start, end)
-        self._drain_to = self._drain_cut = None
+        self._silent = 0                 # samples of silence since the sound
+        self.noise_guard = bool(noise_guard)
+        self._report_needs = deque(maxlen=self.GUARD_REPORTS)
         self.gate_cuts = 0
         self.gate_late_samples = 0
         self._set_gate_rate(self.input_rate)
 
     def _set_gate_rate(self, rate):
         self._gate_delay = int(round(self.gate_seconds*rate))
-        self._gate_margin = int(round(self.GATE_MARGIN_SECONDS*rate))
-        self._gate_fade = max(1, int(round(self.GATE_FADE_SECONDS*rate)))
+        self._sync_target = None
+        self._report_needs.clear()
 
     def _report(self, error):
         self.error = None if error is None else str(error)
@@ -499,6 +520,8 @@ class AudioPassthrough:
                 # Packet gate: cuts made, and samples a late report could
                 # not cut (nonzero: raise V7_AUDIO_GATE_DELAY).
                 'gate_seconds': self.gate_seconds,
+                'sound_hold_ms': round(1000.0*self._gate_delay/self.input_rate, 1),
+                'noise_guard': self.noise_guard,
                 'gate_cuts': self.gate_cuts,
                 'gate_late_ms': round(1000.0*self.gate_late_samples/self.input_rate, 1),
                 'output_status': dict(self._output_status_counts),
@@ -610,6 +633,28 @@ class AudioPassthrough:
                     samplerate=rate, channels=channels, dtype='float32',
                     device=device, blocksize=self.output_blocksize,
                     latency=latency)
+                try:
+                    stream.write_available
+                except Exception as exc:
+                    # Some hosts implement blocking writes but not the capacity
+                    # query our nonblocking refill loop requires (PortAudio
+                    # reports paCanNotWriteToACallbackStream). Use its callback
+                    # path instead; never leave a dead writer behind.
+                    if len(exc.args) < 2 or exc.args[1] != -9976:
+                        raise
+                    stream.close()
+                    self.output_mode = 'callback'
+                    # Python fills this one, so it needs the callback mode's
+                    # block and FIFO sizes unless others were asked for.
+                    if self.output_blocksize == self.BLOCKING_WRITE_FRAMES:
+                        self.output_blocksize = self.OUTPUT_BLOCKSIZE
+                    if self.target_seconds == self.BLOCKING_TARGET_SECONDS:
+                        self.target_seconds = self.TARGET_SECONDS
+                        reader = self._make_clock_reader(self.input_rate, rate)
+                    stream = self.sd.OutputStream(
+                        samplerate=rate, channels=channels, dtype='float32',
+                        device=device, blocksize=self.output_blocksize,
+                        latency=latency, callback=self._callback)
             else:
                 extra = ({} if self.output_latency is None else
                          {'latency': self.output_latency})
@@ -643,6 +688,7 @@ class AudioPassthrough:
             self._fade_in_after_underflow = False
             self._audio_primed = False
             self.stream = stream
+        self._report(None)
         if self.output_mode == 'blocking':
             self._writer_stop = threading.Event()
             self._writer_thread = threading.Thread(
@@ -654,7 +700,6 @@ class AudioPassthrough:
         self._probe_stop = threading.Event()
         threading.Thread(target=self._stall_probe, args=(self._probe_stop,),
                          name='v7-audio-stall-probe', daemon=True).start()
-        self._report(None)
 
     def _blocking_latency(self, device):
         """PortAudio suggested latency giving ~BLOCKING_BUFFER_SECONDS."""
@@ -711,10 +756,9 @@ class AudioPassthrough:
         with self._lock:
             self.input_rate = rate
             self._set_gate_rate(rate)
+            self.guard.set_rate(rate)
             self._held.clear()
             self._held_end = self._released_end = None
-            self._cuts = {0: [], 1: []}
-            self._drain_to = self._drain_cut = None
             output_rate = self.output_rate
             if output_rate:
                 self.reader = self._make_clock_reader(rate, output_rate)
@@ -781,119 +825,165 @@ class AudioPassthrough:
             return self._queue_samples_locked(sample_start, audio)
 
     def queue_capture(self, sample_start, block):
-        """Queue a captured audio block without waiting for video decoding.
+        """Take a captured block of both channels; play what is sound.
 
-        The PortAudio output stream consumes this FIFO continuously. A missed
-        picture therefore does not pause the audio leg or restart playback.
+        Called for every block from the capture callback, and independent of
+        video decoding: the PortAudio output stream consumes the FIFO
+        continuously, so a missed picture does not pause the sound.
         """
-        values = np.asarray(block, dtype=np.float32)
+        values = np.asarray(block)
         if values.ndim != 2 or values.shape[1] < 2 or not len(values):
             return False
+        # A private C-ordered copy: it is held, and the compiled kernels are
+        # compiled for this layout only.
+        values = np.array(values[:, :2], dtype=np.float32, order='C')
+        sample_start = int(sample_start)
+        self.guard.listen(sample_start, values)
         with self._lock:
-            if self.route not in ('left', 'right') or self.muted:
+            if self.muted:
+                self._held.clear()
+                self._held_end = self._released_end = None
                 return False
-            channel = 0 if self.route == 'left' else 1
-            audio = values[:, channel].copy()
             # Capture blocks set the arrival granularity the servo target must
             # cover (decoded-frame queuing is paced by the decoder instead).
-            self._largest_push = max(self._largest_push, len(audio))
-            if self._gate_delay <= 0:
-                return self._queue_samples_locked(sample_start, audio)
-            sample_start = int(sample_start)
-            self._held.append((sample_start, audio))
-            self._held_end = sample_start+len(audio)
-            until = self._held_end-self._gate_delay
-            if self._drain_to is not None:
-                # Only up to the cut point and its fade; then let it play out.
-                until = min(until, self._drain_to+self._gate_fade)
-            self._release_held_locked(channel, until)
-            if (self._drain_to is not None and self._released_end is not None
-                    and self._released_end >= self._drain_to and
-                    self.buffer.available == 0):
-                self._end_drain_locked()
-            return True
+            self._largest_push = max(self._largest_push, len(values))
+            self._held.append((sample_start, values))
+            self._held_end = sample_start+len(values)
+            hold = self._gate_delay if self.gate_seconds > 0 else 0
+            self._release_held_locked(self._held_end-hold)
+            return self.route is not None
 
-    def gate_packet(self, channel, start, end):
-        """Cut capture samples [start, end) of input ``channel`` (0 left, 1
-        right) from the played leg: a modem packet heard on it."""
-        start = int(start)-self._gate_margin
-        end = int(end)+self._gate_margin
+    def gate_packet(self, channel, start, end, scale=None):
+        """The decoder found a modem packet at capture samples [start, end) of
+        input ``channel`` (0 left, 1 right), at ``scale`` captured samples per
+        nominal sample. It must not be heard."""
+        channel, start, end = int(channel), int(start), int(end)
+        now = self._held_end
+        now = end if now is None else max(now, end)
+        known = self.guard.packet(channel, start, end, now, scale)
         with self._lock:
-            self._cuts.setdefault(int(channel), []).append((start, end))
             self.gate_cuts += 1
-            if self._released_end is not None and start < self._released_end:
+            if self.route is None or self.muted or known:
+                return
+            # The audio had not given it away, so this report had to: the
+            # hold must cover reports as late as this one.
+            if self._held_end is not None and self._held_end > start:
+                self._report_needs.append(
+                    self._held_end-start+self.guard.margin)
+                if self._sync_target is not None:
+                    self._gate_delay = max(self._gate_delay,
+                                           self._guard_floor_locked())
+            if (channel == (0 if self.route == 'left' else 1) and
+                    self._released_end is not None and
+                    start < self._released_end):
                 # Reported after part of it was played: the hold was short.
                 self.gate_late_samples += max(0, min(end, self._released_end)-start)
 
-    def _start_drain_locked(self):
-        channel = 0 if self.route == 'left' else 1
-        released = self._released_end if self._released_end is not None else 0
-        pending = [start for start, end in self._cuts.get(channel, [])
-                   if end > released]
-        boundary = min(pending) if pending else self._held_end
-        self._drain_to = int(boundary)
-        self._drain_cut = (int(boundary), 1 << 62)
-        self._cuts.setdefault(channel, []).append(self._drain_cut)
+    def follow(self, picture_format, active=(), scale=None):
+        """Pass on what the decoder knows: the picture format (see
+        ReceiverChannelRouter.picture_format) and, where packets are not
+        reported one by one, the channels carrying the picture now."""
+        with self._lock:
+            now = self._held_end
+            played = self._released_end
+        now = 0 if now is None else now
+        if scale:
+            self.guard.scale = float(scale)
+        for channel in active:
+            self.guard.active(channel, now)
+        self.guard.set_format(picture_format, now,
+                              now if played is None else played)
 
-    def _end_drain_locked(self, cancel=False):
-        channel = 0 if self.route == 'left' else 1
-        cuts = self._cuts.get(channel, [])
-        if self._drain_cut in cuts:
-            cuts.remove(self._drain_cut)
-        self._drain_to = self._drain_cut = None
-        if not cancel:
-            # Drained: the route change happens now.
-            self.route = None
-            self._held.clear()
-            self._held_end = None
-            self.buffer.clear()
-            self._queued_sample_end = None
-            self._queued_last_sample = None
-            self._fade_in_after_underflow = False
-            self._audio_primed = False
-            self._declick_pending = True
-            if self.output_rate:
-                self.reader = self._make_clock_reader(
-                    self.input_rate, self.output_rate)
+    def _guard_floor_locked(self):
+        """Shortest hold, in samples, that still lets a packet be cut."""
+        if not self.noise_guard:
+            return 0
+        need = max(self.GUARD_MIN_SECONDS*self.input_rate,
+                   self.guard.need+self._largest_push +
+                   self.GUARD_MARGIN_SECONDS*self.input_rate)
+        if self._report_needs:
+            need = max(need, max(self._report_needs) +
+                       self.GUARD_MARGIN_SECONDS*self.input_rate)
+        return int(round(min(need, self.gate_seconds*self.input_rate)))
 
-    def _release_held_locked(self, channel, until):
-        """Play held samples older than ``until``, with the cuts applied."""
-        cuts = self._cuts.get(channel, [])
+    def set_noise_guard(self, enabled):
+        """Turn the modem-noise guard on or off while playing."""
+        with self._lock:
+            self.noise_guard = bool(enabled)
+            if self._sync_target is not None:
+                self._gate_delay = max(self._gate_delay,
+                                       self._guard_floor_locked())
+
+    def picture_shown(self, end):
+        """A picture went on screen; its packet ended at capture ``end``.
+
+        Like a VCR: the sound that belongs with this picture starts on the
+        sound leg at ``end`` (the sender moves sound one packet later). The
+        hold is set so that sample reaches the speaker now: the capture
+        distance from ``end`` to here, less what is already queued to play,
+        and never less than the modem-noise guard needs.
+        """
+        latency = self._stream_latency_ms()
+        with self._lock:
+            if self.gate_seconds <= 0 or self._held_end is None:
+                return
+            queued = self.buffer.available+round(
+                (latency or 0.0)*self.input_rate/1000.0)
+            target = max(0, self._held_end-int(end)-queued)
+            if self._sync_target is None:
+                self._sync_target = float(target)
+            else:
+                self._sync_target += .2*(target-self._sync_target)
+            # Move the hold only for a real change: each move is a short
+            # gap (longer hold) or a skip (shorter hold) in the sound.
+            wanted = max(self._sync_target, self._guard_floor_locked())
+            if abs(wanted-self._gate_delay) > self.SYNC_STEP_SECONDS*self.input_rate:
+                self._gate_delay = int(round(wanted))
+
+    def _release_held_locked(self, until):
+        """Play held samples older than ``until``, as far as they are sound."""
         while self._held:
-            start, audio = self._held[0]
+            start, block = self._held[0]
             if start >= until:
                 break
-            take = min(len(audio), until-start)
-            if take < len(audio):
-                part = audio[:take]
-                self._held[0] = (start+take, audio[take:])
+            take = min(len(block), until-start)
+            if take < len(block):
+                self._held[0] = (start+take, block[take:])
+                block = block[:take]
             else:
-                part = audio
                 self._held.popleft()
-            part = self._gated(part, start, cuts)
-            self._released_end = start+len(part)
-            self._queue_samples_locked(start, part)
-        # Cuts wholly played (with their fade) are no longer needed.
-        horizon = (self._released_end or 0)-self._gate_fade
-        for key in self._cuts:
-            self._cuts[key] = [cut for cut in self._cuts[key] if cut[1] > horizon]
-
-    def _gated(self, part, start, cuts):
-        """``part`` (capture samples from ``start``) with the cuts applied:
-        silent inside a cut, smooth fades just outside its edges."""
-        end = start+len(part)
-        fade = self._gate_fade
-        gain = None
-        for cut_start, cut_end in cuts:
-            if cut_end+fade <= start or cut_start-fade >= end:
+            audio = np.empty(take, np.float32)
+            heard = self.guard.play(start, block, audio)
+            self._released_end = start+take
+            if heard is not None:
+                side = ('left', 'right')[heard]
+                if self.route is None:
+                    self._restart_output_locked()
+                self.route = side
+                self._silent = 0
+            elif self.route is None:
                 continue
-            positions = np.arange(start, end, dtype=np.float64)
-            before = np.clip((cut_start-positions)/fade, 0.0, 1.0)
-            after = np.clip((positions-(cut_end-1))/fade, 0.0, 1.0)
-            edge = np.maximum(before, after)
-            edge = (edge*edge*(3.0-2.0*edge)).astype(np.float32)
-            gain = edge if gain is None else np.minimum(gain, edge)
-        return part if gain is None else part*gain
+            else:
+                # Short cuts are played as silence; after a longer one the
+                # output goes idle.
+                self._silent += take
+                if self._silent > self.IDLE_SECONDS*self.input_rate:
+                    self.route = None
+                    self._restart_output_locked()
+                    continue
+            self._queue_samples_locked(start, audio)
+
+    def _restart_output_locked(self):
+        """Forget queued output: the sound starts or stops here."""
+        self.buffer.clear()
+        self._queued_sample_end = None
+        self._queued_last_sample = None
+        self._fade_in_after_underflow = False
+        self._audio_primed = False
+        self._declick_pending = True
+        if self.output_rate:
+            self.reader = self._make_clock_reader(
+                self.input_rate, self.output_rate)
 
     def _queue_samples_locked(self, sample_start, audio):
         """Append samples and gently bridge timestamp gaps or overlaps."""
@@ -932,10 +1022,9 @@ class AudioPassthrough:
     def clear_audio(self):
         """Discard captured history and queued output after a capture gap."""
         with self._lock:
+            self.guard.set_rate(self.input_rate)
             self._held.clear()
             self._held_end = self._released_end = None
-            self._cuts = {0: [], 1: []}
-            self._drain_to = self._drain_cut = None
             self.history.clear()
             self._history_end = None
             self._queued_sample_end = None
@@ -1086,39 +1175,21 @@ class AudioPassthrough:
         return samples
 
     def set_route(self, side, muted=None):
+        """Play this channel whatever the picture format says (tests, tools);
+        None stops it. The receiver uses ``follow`` instead."""
         if side not in (None, 'left', 'right'):
             raise ValueError('audio route must be left, right, or None')
         with self._lock:
             if muted is not None:
                 self.muted = bool(muted)
-            if self._drain_to is not None:
-                if side == self.route:
-                    # Back before the drain ended (mono again): keep playing.
-                    self._end_drain_locked(cancel=True)
-                    return
-                if side is None:
-                    return                       # still draining
-                self._end_drain_locked(cancel=True)
-            if (side is None and self.route in ('left', 'right') and
-                    self._gate_delay > 0 and self._held):
-                # Sound stops (stereo, or lost): play what is held up to the
-                # first packet waiting to be cut, then fall silent, then stop.
-                self._start_drain_locked()
-                return
-            changed = side != self.route
-            self.route = side
-            if changed:
+            now = 0 if self._held_end is None else self._held_end
+            self.guard.pin({'left': 0, 'right': 1}.get(side), now)
+            if side is not None and side != self.route:
+                self.route = side
                 self._held.clear()
                 self._held_end = None
-                self.buffer.clear()
-                self._queued_sample_end = None
-                self._queued_last_sample = None
-                self._fade_in_after_underflow = False
-                self._audio_primed = False
-                self._declick_pending = True
-                if self.output_rate:
-                    self.reader = self._make_clock_reader(
-                        self.input_rate, self.output_rate)
+                self._silent = 0
+                self._restart_output_locked()
 
     def set_muted(self, muted):
         with self._lock:
@@ -1128,6 +1199,8 @@ class AudioPassthrough:
                 # Mute stays immediate (a user action); unmuting ramps in.
                 self._last_output = 0.0
                 self._declick_pending = not muted
+                self._held.clear()
+                self._held_end = self._released_end = None
                 self.buffer.clear()
                 self._queued_sample_end = None
                 self._queued_last_sample = None

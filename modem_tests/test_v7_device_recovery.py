@@ -1,4 +1,6 @@
 """Stable identity and sample-rate recovery primitives."""
+import contextlib
+import io
 import unittest
 import threading
 import time
@@ -258,6 +260,7 @@ class ReceiverReconnectTests(unittest.TestCase):
 
     def test_receiver_passthrough_reopens_after_stable_rate_change(self):
         stop_event = threading.Event()
+        opened = threading.Event()
 
         class SoundDevice:
             devices = [
@@ -302,6 +305,7 @@ class ReceiverReconnectTests(unittest.TestCase):
                 self.device_default_rate = None
                 self.output_rate = None
                 self.route = None
+                self.stream = None
                 self.active = False
                 self.opens = []
                 type(self).instances.append(self)
@@ -320,6 +324,7 @@ class ReceiverReconnectTests(unittest.TestCase):
                 self.output_rate = rate
                 self.active = True
                 self.opens.append(rate)
+                opened.set()
                 if len(self.opens) == 2:
                     stop_event.set()
 
@@ -336,10 +341,13 @@ class ReceiverReconnectTests(unittest.TestCase):
             def set_input_rate(self, _rate):
                 pass
 
-            def set_route(self, route, _muted):
-                self.route = route
+            def follow(self, *_args):
+                pass
 
             def set_volume(self, _volume):
+                pass
+
+            def set_noise_guard(self, _enabled):
                 pass
 
             def set_muted(self, _muted):
@@ -377,10 +385,17 @@ class ReceiverReconnectTests(unittest.TestCase):
             coder=SimpleNamespace(grids=((2, 2),), shapes=((2, 2),)))
 
         def change_rate():
-            time.sleep(.06)
+            # Only once it is open at the old rate: on a slow start it would
+            # open at the new one and never have a reason to reopen.
+            opened.wait(20)
             SoundDevice.devices[1]['default_samplerate'] = 96000
 
         threading.Thread(target=change_rate, daemon=True).start()
+        # A receiver that does not reopen fails below instead of hanging.
+        watchdog = threading.Timer(30, stop_event.set)
+        watchdog.daemon = True
+        watchdog.start()
+        self.addCleanup(watchdog.cancel)
         with mock.patch.dict('sys.modules', {'sounddevice': SoundDevice}), \
                 mock.patch('tools.v7_live._model', return_value=model), \
                 mock.patch.object(v7_live.P.PULSE, 'warmup_pulse_kernels'), \
@@ -392,6 +407,59 @@ class ReceiverReconnectTests(unittest.TestCase):
 
         self.assertTrue(Passthrough.instances)
         self.assertEqual(Passthrough.instances[0].opens[:2], [48000.0, 96000.0])
+
+
+class InputGapTests(unittest.TestCase):
+    def test_dropped_input_blocks_make_the_decoder_reacquire(self):
+        stop_event = threading.Event()
+        reported = threading.Event()
+
+        class Log(io.StringIO):
+            def write(self, text):
+                if 'input_gap_reacquire' in text:
+                    reported.set()
+                return super().write(text)
+
+        class SoundDevice(FakeSoundDevice):
+            def __init__(self):
+                super().__init__([_device('receiver input', 48000)])
+
+            class InputStream:
+                def __init__(self, **kwargs):
+                    self.callback = kwargs['callback']
+                    self.samplerate = float(kwargs['samplerate'])
+                    self.active = True
+
+                def start(self):
+                    noise = np.random.default_rng(1).normal(
+                        0, .1, (512, 2)).astype(np.float32)
+
+                    def feed():
+                        # Far faster than a one-block queue can be emptied.
+                        for _ in range(50):
+                            self.callback(noise, len(noise), None, None)
+                        reported.wait(10)
+                        stop_event.set()
+                    threading.Thread(target=feed, daemon=True).start()
+
+                def stop(self):
+                    self.active = False
+
+                def close(self):
+                    self.active = False
+
+        args = v7_live.parser().parse_args(
+            ['receive', '--device', '0', '--headless',
+             '--experimental-fold', '0'])
+        args.stop_event = stop_event
+        # First compile outside the patch: patch.dict drops every module that
+        # is imported while it is active, and numba cannot be imported twice.
+        v7_live.P.PULSE.warmup_pulse_kernels()
+        with mock.patch.dict('sys.modules', {'sounddevice': SoundDevice()}), \
+                mock.patch.object(v7_live, 'INPUT_AUDIO_QUEUE_BLOCKS', 1), \
+                contextlib.redirect_stdout(Log()):
+            v7_live.run_receive(args)
+        self.assertTrue(reported.is_set())
 
 
 class AdaptiveProfileTimelineTests(unittest.TestCase):

@@ -188,12 +188,12 @@ def _create_graphics_context(glfw, moderngl, wayland=None):
 
 BASIC_OPTION_DESTS = frozenset((
     'device', 'audio_output_device', 'audio_muted', 'audio_volume',
-    'freewheel_seconds',
+    'noise_guard', 'freewheel_seconds',
     'show_sync_warning', 'fullscreen', 'show_diagnostics', 'image_only',
     'save_dir'))
 LIVE_RUNTIME_DESTS = frozenset((
-    'audio_output_device', 'audio_muted', 'audio_volume', 'freewheel_seconds',
-    'show_sync_warning'))
+    'audio_output_device', 'audio_muted', 'audio_volume', 'noise_guard',
+    'freewheel_seconds', 'show_sync_warning'))
 # Each packet's aspect code names its layout (the sender's fixed layout sets
 # the metadata screen bit), so Auto follows the sender. aspect-fold-500's
 # tail is not signalled; that setting must still match the sender's.
@@ -206,7 +206,8 @@ ASPECT_OPTION_LABELS = {
 # placed by its dest (label for the display options, which have no parser
 # action); one that is named nowhere goes to the last section.
 LIVE_CONTROLS = (
-    'audio_output_device', 'audio_volume', 'audio_muted', 'freewheel_seconds',
+    'audio_output_device', 'audio_volume', 'audio_muted', 'noise_guard',
+    'freewheel_seconds',
     'show_sync_warning', 'Pixel display', 'Display upscaler',
     'DCT reconstruction', 'Edge reconstruction', 'Edge strength',
     'Colour detail', 'Display grain', 'Output dither')
@@ -433,6 +434,7 @@ def _field_label(action):
         'audio_output_device': 'Passthrough output',
         'audio_muted': 'Mute passthrough audio',
         'audio_volume': 'Passthrough volume',
+        'noise_guard': 'Modem noise guard',
         'freewheel_seconds': 'Freewheel (s)',
         'show_sync_warning': 'Show sync-loss warning',
         'direction': 'Playback direction',
@@ -847,7 +849,7 @@ class ReceiverGui:
                 self.unavailable_output_identity = self.audio_output_identity
             else:
                 output_field.value = selected
-        for dest in ('audio_muted', 'show_sync_warning'):
+        for dest in ('audio_muted', 'noise_guard', 'show_sync_warning'):
             field = by_dest.get(dest)
             if field is not None and dest in self.preferences:
                 field.value = bool(self.preferences[dest])
@@ -905,7 +907,8 @@ class ReceiverGui:
             'input_device': self.input_device_identity,
             'output_device': self.audio_output_identity,
         }
-        for dest in ('audio_muted', 'audio_volume', 'freewheel_seconds',
+        for dest in ('audio_muted', 'audio_volume', 'noise_guard',
+                     'freewheel_seconds',
                      'show_sync_warning', 'save_dir', 'channels', 'read'):
             if dest in by_dest:
                 values[dest] = by_dest[dest].value
@@ -1261,6 +1264,7 @@ class ReceiverGui:
             audio_output_identity=self.audio_output_identity,
             audio_input_identity=None if reading else self.input_device_identity,
             audio_muted=args.audio_muted,
+            noise_guard=args.noise_guard,
             freewheel_seconds=args.freewheel_seconds,
             show_sync_warning=args.show_sync_warning,
             audio_volume=args.audio_volume,
@@ -1389,7 +1393,7 @@ class ReceiverGui:
         self.notice = f'{field.label}: {self._field_value_label(field)}'
         self._update_runtime_option(field)
         if field.dest in ('device', 'audio_output_device', 'audio_muted',
-                          'freewheel_seconds', 'show_sync_warning',
+                          'noise_guard', 'freewheel_seconds', 'show_sync_warning',
                           'save_dir'):
             self._persist_preferences()
         self.dirty = True
@@ -1451,7 +1455,7 @@ class ReceiverGui:
                            'are off while it is on')
         self._update_runtime_option(field)
         if field.dest in ('device', 'audio_output_device', 'audio_muted',
-                          'audio_volume', 'freewheel_seconds',
+                          'audio_volume', 'noise_guard', 'freewheel_seconds',
                           'show_sync_warning'):
             self._persist_preferences()
         self.dirty = True
@@ -1551,6 +1555,8 @@ class ReceiverGui:
                 self._sync_audio_diagnostics()
             elif field.dest == 'audio_muted':
                 self.runtime_options.update(audio_muted=field.value)
+            elif field.dest == 'noise_guard':
+                self.runtime_options.update(noise_guard=field.value)
             elif field.dest == 'audio_volume':
                 value = float(field.value)
                 if not np.isfinite(value) or not 0.0 <= value <= 1.0:

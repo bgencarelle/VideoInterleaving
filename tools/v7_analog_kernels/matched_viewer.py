@@ -4,6 +4,11 @@ import numpy as np
 LABEL = 'Matched analog viewer'
 HELP = 'Compensate the viewer at the actual decoded component grid, without a sent-size box reduction.'
 PARAMS = {'strength': (1., 0., 1., .1), 'up': (4, 2, 8, 1, 'DCT reconstruction factor', True)}
+# Full strength in both profiles of the analog-frame study.
+PROFILE_DEFAULTS = {
+    'aspect-fold-500': {'strength': 1.},
+    'aspect-mono-500': {'strength': 1.},
+}
 
 
 def _response(nu):

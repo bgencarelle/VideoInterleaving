@@ -813,6 +813,8 @@ def composite_cpu(main_img, float_img, main_is_sbs=False, float_is_sbs=False, ta
     Note: Typically called from main display loop (single-threaded), but locks ensure safety.
     """
     global _cpu_buffer, _cached_canvas
+    # Lazy: only CPU compositing needs numba (GL modes never call this).
+    from cpu_composite import blend_layer
 
     if main_img is None and float_img is None: return None
 
@@ -860,15 +862,7 @@ def composite_cpu(main_img, float_img, main_is_sbs=False, float_is_sbs=False, ta
             if m_a is None:
                 np.copyto(_cpu_buffer, m_rgb)
             else:
-                # OPTIMIZED BLEND: Integer Math to avoid float casting
-                mask = m_a > 0
-                if np.any(mask):
-                    alpha = m_a[mask][:, None].astype(np.uint16)
-                    src = m_rgb[mask].astype(np.uint16)
-                    dst = _cpu_buffer[mask].astype(np.uint16)
-
-                    blended = (src * alpha + dst * (255 - alpha)) // 255
-                    _cpu_buffer[mask] = blended.astype(np.uint8)
+                blend_layer(_cpu_buffer, m_rgb, m_a)
 
         # 4. Apply Float Layer (within lock for thread safety)
         if f_rgb is not None:
@@ -882,15 +876,7 @@ def composite_cpu(main_img, float_img, main_is_sbs=False, float_is_sbs=False, ta
             if f_a is None:
                 target_view[:] = source_view
             else:
-                alpha_view = f_a[:h, :w]
-                mask = alpha_view > 0
-                if np.any(mask):
-                    alpha = alpha_view[mask][:, None].astype(np.uint16)
-                    src = source_view[mask].astype(np.uint16)
-                    dst = target_view[mask].astype(np.uint16)
-
-                    blended = (src * alpha + dst * (255 - alpha)) // 255
-                    target_view[mask] = blended.astype(np.uint8)
+                blend_layer(target_view, source_view, f_a[:h, :w])
 
         # Make a working copy for resize operations (releases lock early)
         working_buffer = _cpu_buffer.copy()

@@ -695,6 +695,25 @@ def _fit_to_aspect(frame, aspect_code):
     return replace(frame, rgb=out)
 
 
+def _adaptive_area_values(frame, brightness, gamma):
+    """The adaptive profiles' values: the toned source averaged straight onto
+    the table's exact Y/Cb/Cr grids."""
+    from tools.v7_adaptive_pipeline import source_values
+    source_rgb = getattr(frame, 'rgb', frame)
+    if isinstance(source_rgb, Image.Image):
+        source_image = source_rgb.convert('RGB')
+    else:
+        source_image = Image.fromarray(
+            np.ascontiguousarray(np.asarray(source_rgb, dtype=np.uint8)), 'RGB')
+    if brightness != 1.0:
+        source_image = ImageEnhance.Brightness(source_image).enhance(brightness)
+    if gamma != 1.0:
+        toned = np.asarray(source_image, np.float32) / 255.0
+        source_image = Image.fromarray(
+            np.uint8(np.rint(np.clip(toned, 0, 1)**(1.0/gamma)*255)), 'RGB')
+    return source_values(np.asarray(source_image, dtype=np.uint8))
+
+
 def _values(model, frame, encode_filter='nearest', brightness=1.05, gamma=1.0,
             perceptual_resize='off', perceptual_detail_strength=0.25,
             dct_encode=False, dct_options=None, return_resized=False,
@@ -715,6 +734,18 @@ def _values(model, frame, encode_filter='nearest', brightness=1.05, gamma=1.0,
     luminance = [] if chroma_sent_for is not None and dct_encode else None
     if fit_aspect is not None:
         frame = _fit_to_aspect(frame, fit_aspect)
+    if (adaptive_source_area and dct_encode and not return_resized and
+            (dct_options or {}).get('kernel') is None and
+            perceptual_resize == 'off' and
+            not getattr(frame, 'prepared', False)):
+        # The area conversion alone makes these values; the Direct DCT below
+        # would be computed and thrown away. (A preview still needs it.)
+        _validate_tone_controls(brightness, gamma)
+        if deferred_gains_out is not None:
+            deferred_gains_out.append(None)
+        return (_adaptive_area_values(frame, brightness, gamma),
+                P.aspect_wire_code(_frame_size(frame)) if fit_aspect is None
+                else (int(fit_aspect) & 7) | P.ASPECT_SCREEN)
     kernel_frame, kernel_masks = [], None
     if (dct_encode and dct_options and dct_options.get('kernel') is not None
             and kernel_masks_for is not None):
@@ -755,20 +786,7 @@ def _values(model, frame, encode_filter='nearest', brightness=1.05, gamma=1.0,
         # grids. Reference has no enhancement to preserve. Other kernels keep
         # their complete source conversion, prefilter, gain and post pipeline;
         # replacing their output here would silently discard the selection.
-        from tools.v7_adaptive_pipeline import source_values
-        source_rgb = getattr(frame, 'rgb', frame)
-        if isinstance(source_rgb, Image.Image):
-            source_image = source_rgb.convert('RGB')
-        else:
-            source_image = Image.fromarray(
-                np.ascontiguousarray(np.asarray(source_rgb, dtype=np.uint8)), 'RGB')
-        if brightness != 1.0:
-            source_image = ImageEnhance.Brightness(source_image).enhance(brightness)
-        if gamma != 1.0:
-            toned = np.asarray(source_image, np.float32) / 255.0
-            source_image = Image.fromarray(
-                np.uint8(np.rint(np.clip(toned, 0, 1)**(1.0/gamma)*255)), 'RGB')
-        values = source_values(np.asarray(source_image, dtype=np.uint8))
+        values = _adaptive_area_values(frame, brightness, gamma)
     if deferred_gains_out is not None:
         deferred_gains_out.append(deferred_gains)
     extra = tuple(out[2:])
@@ -4018,6 +4036,7 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
         runtime_options = ReceiverRuntimeOptions(
             audio_output_device=getattr(args, 'audio_output_device', None),
             audio_muted=getattr(args, 'audio_muted', False),
+            noise_guard=getattr(args, 'noise_guard', True),
             freewheel_seconds=getattr(args, 'freewheel_seconds', 2.0),
             show_sync_warning=getattr(args, 'show_sync_warning', True),
             audio_volume=getattr(args, 'audio_volume', 1.0),
@@ -4088,9 +4107,9 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
             passthrough.note_input_status(status)
         capture_start = capture_sample_cursor[0]
         capture_sample_cursor[0] += len(block)
-        if passthrough is not None:
-            # Queue the selected leg on every device callback, including
-            # silence. Audio delivery must not depend on frame decoding.
+        if passthrough is not None and passthrough.stream is not None:
+            # On every device callback, including silence. Audio delivery
+            # must not depend on frame decoding. No output, no work.
             passthrough.queue_capture(capture_start, block)
         meter['peak'] = np.maximum(meter['peak'], peak)
         meter['rms'] = rms
@@ -4344,9 +4363,9 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                 now-meter['started'] > options['freewheel_seconds']):
             sync_state = 'sync-lost'
         meter['sync_state'] = sync_state
-        previous_audio_side = (passthrough.route
-                               if passthrough is not None else None)
-        meter['audio_side'] = passthrough_audio_side(route, input_channels)
+        previous_audio_side = meter['audio_side']
+        meter['audio_side'] = (passthrough.route if passthrough is not None
+                               else passthrough_audio_side(route, input_channels))
         meter['sync_age'] = (None if route['last_packet'] is None else
                              max(0.0, now-route['last_packet']))
         meter['sync_warning'] = bool(
@@ -4360,8 +4379,17 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
             identity.get('name') if identity is not None else
             options['audio_output_device'])
         if passthrough is not None:
-            passthrough.set_route(meter['audio_side'], options['audio_muted'])
+            passthrough.set_muted(options['audio_muted'])
+            if profile_probes is None:
+                # Packets are not reported to it one by one on this path.
+                passthrough.follow(
+                    receiver_router.picture_format,
+                    [index for index, active in enumerate(
+                        route['channel_active']) if active], live_input.scale)
+            else:
+                passthrough.follow(receiver_router.picture_format)
             passthrough.set_volume(options['audio_volume'])
+            passthrough.set_noise_guard(options['noise_guard'])
             meter['audio_device_error'] = passthrough.error
             if previous_audio_side != meter['audio_side'] and not args.no_log:
                 print({'status': 'audio_route_change',
@@ -4389,7 +4417,8 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
             'audio_device_error', error),
         output_latency=output_latency,
         output_blocksize=output_blocksize,
-        output_mode=os.environ.get('V7_AUDIO_OUTPUT_MODE') or None)
+        output_mode=os.environ.get('V7_AUDIO_OUTPUT_MODE') or None,
+        noise_guard=runtime_options.snapshot()['noise_guard'])
         if audio_bridge_enabled else None)
 
     def audio_output_monitor():
@@ -4593,7 +4622,8 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
             right_confirmed=channel_confirmed[1])
         meter['route_state'] = route['state']
         meter['video_side'] = route['video_side']
-        meter['audio_side'] = route['audio_side']
+        if passthrough is None:
+            meter['audio_side'] = route['audio_side']
         if auto_mono_side and route['state'] in ('mono-left', 'mono-right'):
             desired = {'mono-left': 0, 'mono-right': 1}[route['state']]
             if desired != video_input_index and route['channel_active'][desired]:
@@ -4712,10 +4742,10 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
             for probe in profile_probes:
                 profile_events.extend(probe.scan(now))
             if passthrough is not None:
-                # Sampler-style gate: a packet heard on the leg being played
-                # as sound is cut from it before it reaches the speakers.
-                # The aligner delays the leading channel before the probes;
-                # the gate works on raw capture positions.
+                # Every packet found is evidence against playing its channel
+                # (tools/v7_sound_guard.py). The aligner delays the leading
+                # channel before the probes; this works on raw capture
+                # positions.
                 offset = (channel_aligner.offset
                           if channel_aligner is not None else 0)
                 delayed = 0 if offset > 0 else 1 if offset < 0 else None
@@ -4726,7 +4756,7 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                         end = start+P.PULSE_FRAME*event['scale']
                         passthrough.gate_packet(
                             event['side_index'], capture_position(start),
-                            capture_position(end))
+                            capture_position(end), event['scale'])
             adaptive_profile.reset_candidate_if_stale(
                 now, runtime_options.snapshot().get('freewheel_seconds', 2.0))
             profile_decisions = adaptive_profile.observe_packets(
@@ -5071,8 +5101,15 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                     display_frames.publish(
                         latest, latest_grids, meter['aspect'],
                         pixel_shapes=result.diag.get('pixel_shapes'),
-                        luma_room=result.diag.get('luma_room'))
+                        luma_room=result.diag.get('luma_room'),
+                        capture_end=capture_position(
+                            absolute_arrival+P.PULSE_FRAME*packet_scale))
                     shown_times.append(time.monotonic())
+                    if args.headless and passthrough is not None:
+                        # Without a viewer, publication is the presentation
+                        # boundary. A window reports its actual buffer swap.
+                        passthrough.picture_shown(capture_position(
+                            absolute_arrival+P.PULSE_FRAME*packet_scale))
                     meter['shown_index'] = result.diag.get('source_index')
                     meter['shown_direction'] = result.diag.get('direction')
                     # Lag: where the live loop is now (this machine's clock and
@@ -5229,6 +5266,10 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
         thread.start()
     decoder_thread.start()
 
+    def picture_presented(frame):
+        if passthrough is not None and frame.capture_end is not None:
+            passthrough.picture_shown(frame.capture_end)
+
     try:
         if args.headless:
             while not stop.wait(.1):
@@ -5242,7 +5283,7 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                 diagnostics_source=display_diagnostics,
                 profile_cpu=args.profile_ui,
                 image_only=getattr(args, 'image_only', False),
-                stop_event=stop)
+                stop_event=stop, on_present=picture_presented)
     except KeyboardInterrupt:
         pass
     finally:
@@ -5501,6 +5542,12 @@ def parser():
                       help='explicit output device for the non-video input leg')
     recv.add_argument('--audio-muted', action='store_true',
                       help='mute receiver audio passthrough')
+    recv.add_argument('--no-noise-guard', dest='noise_guard',
+                      action='store_false', default=True,
+                      help='play sound as close to the picture as possible, '
+                           'without the delay (0.15 s or more) that keeps '
+                           'modem noise out of it when the sender switches '
+                           'between mono and stereo or swaps channels')
     recv.add_argument('--audio-volume', type=_audio_volume_arg, default=1.0,
                       help='passthrough volume from 0 to 1 (default: 1.0, VLC unity gain)')
     recv.add_argument('--freewheel-seconds', type=float, default=2.0,

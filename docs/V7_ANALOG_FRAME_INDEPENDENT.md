@@ -205,7 +205,7 @@ in the tested clean paths, so the runner does not add a flush picture.
 Initial compact validation (not a selection run):
 
 ```bash
-.venv/bin/python -m unittest modem_tests.test_v7_analog_frame -v
+.venv/bin/python -m unittest research_tests.test_v7_analog_frame -v
 .venv/bin/python tools/v7_analog_frame_bench.py \
   --out tmp/v7-analog-frame/pilot \
   --candidates ycocg rgb --grids equal expanded --splits current detail \

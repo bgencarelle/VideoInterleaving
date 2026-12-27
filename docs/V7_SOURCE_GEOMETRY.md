@@ -246,7 +246,7 @@ there is no separately coded residual for arbitrary unrepresented structures.
 
 ## Checks and acceptance
 
-`modem_tests/test_v7_geometry_wire.py` checks both stereo M/S and mono profiles:
+`research_tests/test_v7_geometry_wire.py` checks both stereo M/S and mono profiles:
 
 - A transformed coefficient roundtrip with geometry disabled agrees with
   production audio and decoded values within 1e-9.
@@ -274,8 +274,8 @@ them. Synthetic clean-wire evidence is not tape validation. No additional
 noise tuning is justified until the clean-resolution milestone is established.
 
 ```bash
-.venv/bin/python -m unittest modem_tests.test_v7_geometry_wire \
-  modem_tests.test_v7_fold_dense_probe modem_tests.test_v7_fold_surface \
+.venv/bin/python -m unittest research_tests.test_v7_geometry_wire \
+  research_tests.test_v7_fold_dense_probe research_tests.test_v7_fold_surface \
   tests.test_modem_integration tests.test_lazy_imports -v
 
 .venv/bin/python tools/v7_geometry_bench.py \

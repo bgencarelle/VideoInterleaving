@@ -273,7 +273,7 @@ frequency/phase probes and held-out images before acceptance.
 ## Commands
 
 ```bash
-.venv/bin/python -m unittest modem_tests.test_v7_fold_surface -v
+.venv/bin/python -m unittest research_tests.test_v7_fold_surface -v
 .venv/bin/python tools/v7_fold_innovation_bench.py \
   --packing --out tmp/v7-fold-innovation/descending-arctan \
   --training 16 --faces 2 --movie-entries 3 --short-side 240 --loops 3

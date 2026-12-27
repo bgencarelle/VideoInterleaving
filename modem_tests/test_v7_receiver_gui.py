@@ -1300,6 +1300,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
             'audio_muted': True,
             'freewheel_seconds': 3.5,
             'show_sync_warning': False,
+            'noise_guard': False,
         }), encoding='utf-8')
         identities = {
             (12, 'input'): {'name': 'Loopback In', 'hostapi': 'test'},
@@ -1319,6 +1320,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
             self.assertTrue(values['audio_muted'])
             self.assertEqual(values['freewheel_seconds'], 3.5)
             self.assertFalse(values['show_sync_warning'])
+            self.assertFalse(values['noise_guard'])
         finally:
             path.unlink(missing_ok=True)
 
@@ -1574,7 +1576,7 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
         self.assertEqual(
             {gui.fields[index].dest for index in indexes},
             {'audio_output_device', 'audio_volume', 'audio_muted',
-             'freewheel_seconds', 'show_sync_warning', 'Pixel display',
+             'noise_guard', 'freewheel_seconds', 'show_sync_warning', 'Pixel display',
              'Display upscaler', 'DCT reconstruction', 'Display grain',
              'Edge reconstruction', 'Edge strength', 'Colour detail',
              'Output dither'})
