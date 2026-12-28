@@ -2782,6 +2782,7 @@ class _ProfileStatusProbe:
         self.side_index = int(side_index)
         self.last_position = None
         self.audio = None
+        self._v8 = None                 # made when a damaged V8 packet is met
         self._audio_windows = []
 
     def add(self, block):
@@ -2829,6 +2830,17 @@ class _ProfileStatusProbe:
             return None, None, ()
         return audio, origin, self.input.pulse_hits(audio)
 
+    def _v8_packet(self, mono, position, scale, direction, mode=None):
+        """A V8 packet whose end mark or ID is damaged is known by its details.
+        Without an ID it is looked at only once V8 was heard on this leg."""
+        from tools import v8_receiver
+        if mode != v8_receiver.V8PacketReader.status_mode and (
+                mode is not None or self._v8 is None):
+            return False
+        if self._v8 is None:
+            self._v8 = v8_receiver.V8PacketReader()
+        return self._v8.is_packet(mono, position, scale, direction)
+
     def scan(self, now):
         """Return one status observation per distinct complete packet."""
         self.audio = self.input.take(now)
@@ -2869,10 +2881,13 @@ class _ProfileStatusProbe:
             mono = np.asarray(self.audio, np.float32)
             if mono.ndim == 2:
                 mono = mono.mean(axis=1)
-            if (P._measure_eof_marker(mono, position, scale) is None and
-                    P._tone_eof_marker(mono, position, scale) is None):
-                continue
             mode = profile_by_position.get(int(round(position)))
+            if mode is None and self._v8_packet(mono, position, scale, direction):
+                mode = self._v8.status_mode         # an echo smeared its ID
+            elif (P._measure_eof_marker(mono, position, scale) is None and
+                    P._tone_eof_marker(mono, position, scale) is None and
+                    not self._v8_packet(mono, position, scale, direction, mode)):
+                continue
             # A whole packet (header to end marker): the audio gate cuts it.
             events.append({'position': absolute, 'scale': scale,
                            'side_index': self.side_index, 'mode': mode,
@@ -5144,7 +5159,6 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                         latest, latest_grids, meter['aspect'],
                         pixel_shapes=result.diag.get('pixel_shapes'),
                         luma_room=result.diag.get('luma_room'),
-                        finished=result.diag.get('finished_pixels', False),
                         capture_end=capture_position(
                             absolute_arrival+P.PULSE_FRAME*packet_scale))
                     shown_times.append(time.monotonic())

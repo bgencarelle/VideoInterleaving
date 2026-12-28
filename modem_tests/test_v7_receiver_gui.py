@@ -483,8 +483,8 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         fields = {field.dest: field for field in gui.fields
                   if field.action is not None}
         sections = dict(gui._config_sections())
-        only = {gui.fields[index].dest for index in sections['V7 only']}
-        self.assertIn('aspect_layout', only)
+        details = {gui.fields[index].dest for index in sections['Picture details']}
+        self.assertIn('aspect_layout', details)
         # The tail is the profile's, not a setting (fixes list item 9).
         self.assertNotIn('aspect_tail', fields)
         fields['device'].value = 3
@@ -1498,7 +1498,7 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
         items = gui._config_items(self.SIZE[0])
         headers = [payload for kind, payload in items if kind == 'header']
         self.assertEqual(headers, ['Receive', 'Display', 'Sound details',
-                                   'V7 only', 'Startup view',
+                                   'Picture details', 'Startup view',
                                    'Output and logging'])
         shown = {index for kind, payload in items if kind == 'line'
                  for index, _column, _span in payload}

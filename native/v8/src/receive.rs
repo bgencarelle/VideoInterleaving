@@ -1,36 +1,39 @@
-//! Receiver for one packet: audio samples in, checked bytes out. Uses nothing but the packet itself.
-//! 13 blocks of 256 samples (gap 16), tones 2..=96, 2262 values of 32 levels; five coded grids on the
-//! main side and five on the quiet side underneath.
+//! Receiver for one packet: audio samples in, details and picture values out. Uses nothing but the packet.
+//!
+//! 1. `first`: timing, level and channel from the pilots alone.
+//! 2. `again`: the same once more with everything that is known by now (the details, and the rounded steps
+//!    that can be read for certain) serving as pilots, and now also following a channel that changes inside
+//!    the packet: warble, chorus, level pumping.
+//! There is no point at which it gives up on a poor packet: poor values only come with a larger noise figure.
 use crate::bend::Bend;
-use crate::block::*;
 use crate::format::*;
+use crate::levels::{self, Layout};
 use std::f32::consts::PI;
 const EY: f32 = 8.0;
-const W: usize = 16;
 
 type Plane = [f32; CELLS];
 pub struct Rx {
     pilot: Vec<Vec<usize>>,          // per block: pilot tones
     is_pilot: Vec<bool>,
     twr: Vec<f32>, twi: Vec<f32>,    // per cell: undo the reference turn and the early read
-    da: Vec<u32>,
     cs: Vec<f32>, sn: Vec<f32>,      // NB x 256
-    codes: [Vec<Block>; 2],
-    lv: [f32; LEVELS],
-    pv: f32, al: f32,
+    pv: f32,
     // work space
-    co: Vec<f32>, x: Vec<f32>, zr: Box<Plane>, zi: Box<Plane>, origin: f64,
-    wk: Work, llr: Vec<f32>,
-    pub rounds: [usize; 3], pub lazy: bool, pub give_up: f32, pub tm: [f64; 6], info: f32, looks_in: usize, carry: bool, passes: usize, bend: Bend,
+    co: Vec<f32>, x: Vec<f32>, zr: Box<Plane>, zi: Box<Plane>, origin: f64, passes: usize, bend: Bend, state: State, pub found: (f64, f64),
 }
+/// How well the pilots fit a guess of a packet's timing (`track`): no need to look further; good enough not to
+/// try other speeds; so poor that this may be the wrong copy of the packet.
+const SURE: f32 = 0.85;
+const ENOUGH: f32 = 0.75;
+const DOUBTFUL: f32 = 0.7;
+struct Guess { good: f32, start: f64, scale: f64, warp: [f32; SY], trust: [f32; SY], energy: [f32; SY] }
+/// What is known of the channel: per tone, per block, and the timing curve.
+#[derive(Clone)]
+struct State { hr: [f32; NB], hi: [f32; NB], g: [f32; SY], warp: [f32; SY] }
+/// A packet's values, two for every cell, evened out, and how noisy each is.
+pub struct Values { pub y: Vec<f32>, pub v: Vec<f32> }
+pub struct Packet { pub meta: Vec<u8>, pub zone: usize, pub bands: Vec<u8>, pub values: Values }
 
-#[inline(always)]
-fn fexp(x: f32) -> f32 {             // e^x for x <= 0, good to about 1e-6 relative
-    let x = x.max(-80.0) * std::f32::consts::LOG2_E;
-    let k = x.floor(); let f = x - k;
-    let p = 1.0 + f * (0.693_147_2 + f * (0.240_226_5 + f * (0.055_504_1 + f * (0.009_618_1 + f * (0.001_333_4 + f * 0.000_154_0)))));
-    f32::from_bits((((k as i32) + 127) << 23) as u32) * p
-}
 fn median(v: &[f32]) -> f32 { let mut a = v.to_vec(); let n = a.len(); a.sort_unstable_by(|x, y| x.total_cmp(y)); if n % 2 == 1 { a[n / 2] } else { 0.5 * (a[n / 2] + a[n / 2 - 1]) } }
 /// e^(-2 pi i f d) for every tone
 #[inline]
@@ -45,18 +48,13 @@ fn fill(x: &mut [f32; SY], ok: &[bool; SY]) {   // straight lines across blocks 
         if s < i[0] { x[s] = x[i[0]]; } else if s > *i.last().unwrap() { x[s] = x[*i.last().unwrap()]; }
         else { let k = i.iter().position(|&j| j > s).unwrap(); let (a, b) = (i[k - 1], i[k]); x[s] = x[a] + (x[b] - x[a]) * (s - a) as f32 / (b - a) as f32; } }
 }
-pub fn crc(b: &[u8], tag: u8) -> u16 {
-    let mut c: u16 = 0x1d0f;
-    for &x in b.iter().chain(std::iter::once(&tag)) { c ^= (x as u16) << 8; for _ in 0..8 { c = if c & 0x8000 != 0 { (c << 1) ^ 0x1021 } else { c << 1 }; } }
-    c
-}
 impl Rx {
-    pub fn new() -> Rx {
-        let f = Format::new(); let nv = 2 * f.data.len(); let (mut twr, mut twi) = (vec![0f32; CELLS], vec![0f32; CELLS]);
+    pub fn new(f: &Format) -> Rx {
+        let (mut twr, mut twi) = (vec![0f32; CELLS], vec![0f32; CELLS]);
         for k in 0..CELLS { let (s, c) = (2.0 * PI * (k % NB + B0) as f32 / N as f32 * EY).sin_cos(); twr[k] = c * f.turn_re[k] + s * f.turn_im[k]; twi[k] = s * f.turn_re[k] - c * f.turn_im[k]; }
-        Rx { pilot: (0..SY).map(|s| (0..NB).filter(|b| f.pilot[s * NB + b]).collect()).collect(), is_pilot: f.pilot.clone(), twr, twi, da: f.data.clone(), cs: f.cos.clone(), sn: f.sin.clone(),
-            codes: codes(), lv: f.levels, pv: PILOT, al: QUIET, co: vec![], x: vec![0.0; SY * N], zr: Box::new([0.0; CELLS]), zi: Box::new([0.0; CELLS]), origin: 0.0, wk: Work::new(), llr: vec![0.0; nv],
-            rounds: [4, 3, 20], lazy: true, give_up: 0.98, tm: [0.0; 6], info: 0.0, looks_in: 1, carry: true, passes: 2, bend: Bend::new(&f) }
+        Rx { pilot: (0..SY).map(|s| (0..NB).filter(|b| f.pilot[s * NB + b]).collect()).collect(), is_pilot: f.pilot.clone(), twr, twi, cs: f.cos.clone(), sn: f.sin.clone(),
+            pv: PILOT, co: vec![], x: vec![0.0; SY * N], zr: Box::new([0.0; CELLS]), zi: Box::new([0.0; CELLS]), origin: 0.0, passes: 2, bend: Bend::new(f),
+            state: State { hr: [1.0; NB], hi: [0.0; NB], g: [1.0; SY], warp: [0.0; SY] }, found: (0.0, 1.0) }
     }
     /// Spline coefficients of this packet's stretch of audio.
     fn load(&mut self, a: &[f64], p0: f64, sc: f64, up: f64) {
@@ -73,7 +71,6 @@ impl Rx {
     }
     /// Read all 13 blocks along the timing curve and take them to tones.
     fn read(&mut self, p0: f64, sc: f64, warp: &[f32; SY]) {
-        let t0 = std::time::Instant::now();
         // smooth curve through the block centres, zero at both ends of the packet
         const K: usize = SY + 2; let mut kx = [0f64; K]; let mut ky = [0f64; K]; kx[0] = 16.0; kx[K - 1] = 3892.0;
         for s in 0..SY { kx[s + 1] = (288 + s * 272 + 16 + 128) as f64; ky[s + 1] = warp[s] as f64; }
@@ -97,11 +94,10 @@ impl Rx {
                 for (((xx, dd), cc), qq) in ev.chunks_exact(16).zip(od.chunks_exact(16)).zip(c.chunks_exact(16)).zip(q.chunks_exact(16)) { for j in 0..16 { re[j] += xx[j] * cc[j]; im[j] -= dd[j] * qq[j]; } }
                 let r = re.iter().sum::<f32>() + if (b + B0) % 2 == 0 { x[H] } else { -x[H] }; let i = im.iter().sum::<f32>(); let k = s * NB + b;
                 self.zr[k] = r * self.twr[k] - i * self.twi[k]; self.zi[k] = r * self.twi[k] + i * self.twr[k]; } }
-        self.tm[1] += t0.elapsed().as_secs_f64();
     }
-    /// First look: timing, level and channel from the pilots alone. -> (timing curve, values, their noise)
-    fn first(&mut self, p0: f64, sc: f64, y: &mut [f32], v: &mut [f32]) -> Option<[f32; SY]> {
-        let mut warp = [0f32; SY]; self.read(p0, sc, &warp);
+    /// The timing curve from the pilots, and how well they agree with it (1: perfectly).
+    fn track(&mut self, p0: f64, sc: f64, mut warp: [f32; SY]) -> Option<(f32, [f32; SY], [f32; SY], [f32; SY])> {
+        self.read(p0, sc, &warp);
         let mut en = [0f32; SY]; for s in 0..SY { for b in 0..NB { let k = s * NB + b; en[s] += self.zr[k] * self.zr[k] + self.zi[k] * self.zi[k]; } en[s] /= NB as f32; }
         let me = median(&en); let mut tr = [0f32; SY]; for s in 0..SY { tr[s] = if en[s] > 0.3 * me { 1.0 } else { 0.0 }; }
         if tr.iter().sum::<f32>() < 5.0 { return None; }
@@ -118,10 +114,16 @@ impl Rx {
                 for j in 0..45 { let g = -2.2 + 0.1 * j as f32; let z = sm[j] - 0.03 * mx * g * g; if z > sb { sb = z; kb = j; } }
                 let n = p + ve - 2.2 + 0.1 * kb as f32; ve = 0.6 * (n - p); p = n; o[s] = n; tot += sb; }
             if tot > best.0 { best = (tot, o); } }
-        let mut ok = [false; SY]; for s in 0..SY { ok[s] = tr[s] > 0.0; } let mut o = best.1; fill(&mut o, &ok); for s in 0..SY { warp[s] = -o[s]; }
+        let mut ok = [false; SY]; for s in 0..SY { ok[s] = tr[s] > 0.0; } let mut o = best.1; fill(&mut o, &ok); for s in 0..SY { warp[s] -= o[s]; }
+        let mut all = 1e-30f32; for s in 0..SY { if tr[s] > 0.0 { for &b in &self.pilot[s] { let k = s * NB + b; all += (self.zr[k] * self.zr[k] + self.zi[k] * self.zi[k]).sqrt(); } } }
+        Some((best.0 / all * tr.iter().sum::<f32>() / SY as f32, warp, tr, en))
+    }
+    /// First look: timing, level and channel from the pilots alone.
+    fn first(&mut self, p0: f64, sc: f64, warp: [f32; SY], mut tr: [f32; SY], en: [f32; SY]) -> Option<Values> {
+        let me = median(&en); let mut warp = warp; let mut ok = [false; SY]; let f = |b: usize| (b + B0) as f32 / N as f32;
         let (mut hr, mut hi) = ([0f32; NB], [0f32; NB]); let mut d = [0f32; SY]; let mut g = [1f32; SY]; let (mut c, mut q) = ([0f32; NB], [0f32; NB]);
         for ps in 0..self.passes { self.read(p0, sc, &warp); d = [0.0; SY]; g = [1.0; SY];
-            for it in 0..self.rounds[0] {
+            for it in 0..4 {
                 let mut n = [0f32; NB]; hr = [0.0; NB]; hi = [0.0; NB];
                 for s in 0..SY { if tr[s] == 0.0 { continue; } turn(d[s], &mut c, &mut q); let w = tr[s] / g[s];
                     for &b in &self.pilot[s] { let k = s * NB + b; n[b] += tr[s]; hr[b] += w * (self.zr[k] * c[b] - self.zi[k] * q[b]); hi[b] += w * (self.zr[k] * q[b] + self.zi[k] * c[b]); } }
@@ -154,104 +156,115 @@ impl Rx {
             if self.is_pilot[k] { r2[k] = ((r - self.pv) * (r - self.pv) + i * i) / 2.0; if tr[s] > 0.02 { nr[b] += r2[k]; nn[b] += 1.0; } } } }
         let mut vb = [0f32; NB]; for b in 0..NB { let (mut a, mut w) = (0f32, 1e-30f32); for p in 0..NB { if nn[p] > 0.0 { let z = (b as f32 - p as f32) / 4.0; let e = (-0.5 * z * z).exp(); a += e * nr[p]; w += e * nn[p]; } } vb[b] = a / w; }
         let mut vs = [0f32; SY]; for s in 0..SY { for &b in &self.pilot[s] { vs[s] += r2[s * NB + b] / vb[b].max(1e-9); } vs[s] = 0.5 + 0.5 * (vs[s] / self.pilot[s].len() as f32).max(0.2); }
-        for (i, &k) in self.da.iter().enumerate() { let k = k as usize; let (s, b) = (k / NB, k % NB); let n = if tr[s] > 0.02 { vb[b] * vs[s] * 1.15 } else { 1e3 }; let z = if n > 50.0 { 0.0 } else { 1.0 };
-            y[2 * i] = er[k] * z; y[2 * i + 1] = ei[k] * z; v[2 * i] = n; v[2 * i + 1] = n; }
-        Some(warp)
+        let mut o = Values { y: vec![0.0; 2 * CELLS], v: vec![0.0; 2 * CELLS] };
+        for k in 0..CELLS { let (s, b) = (k / NB, k % NB); let n = if tr[s] > 0.02 { vb[b] * vs[s] * 1.15 } else { 1e3 }; let z = if n > 50.0 { 0.0 } else { 1.0 }; o.y[2 * k] = er[k] * z; o.y[2 * k + 1] = ei[k] * z; o.v[2 * k] = n; o.v[2 * k + 1] = n; }
+        for s in 0..SY { warp[s] -= d[s]; } self.state = State { hr, hi, g, warp }; Some(o)
     }
     #[inline(always)]
     fn even(&self, s: usize, b: usize, c: &[f32; NB], q: &[f32; NB], hr: &[f32; NB], hi: &[f32; NB], g: f32) -> (f32, f32) {
         let k = s * NB + b; let (a, e) = (self.zr[k] * c[b] - self.zi[k] * q[b], self.zr[k] * q[b] + self.zi[k] * c[b]); let m = 1.0 / ((hr[b] * hr[b] + hi[b] * hi[b]).max(1e-20) * g); ((a * hr[b] + e * hi[b]) * m, (e * hr[b] - a * hi[b]) * m)
     }
-    /// Another look, with every value known so far (or its best guess) serving as a pilot.
-    fn again(&mut self, p0: f64, sc: f64, known: &[f32], start: &mut [f32; SY], rounds: usize, y: &mut [f32], v: &mut [f32]) {
-        let t0 = std::time::Instant::now();
-        let mut tr_ = vec![0f32; CELLS]; let mut ti = vec![0f32; CELLS]; for k in 0..CELLS { tr_[k] = self.pv; }
-        for (i, &k) in self.da.iter().enumerate() { let (a, b) = (known[2 * i], known[2 * i + 1]); if a * a + b * b < 0.0025 { tr_[k as usize] = 0.05; ti[k as usize] = 0.0; } else { tr_[k as usize] = a; ti[k as usize] = b; } }
-        let mut warp = *start; let mut tr = [1f32; SY]; let mut vb = [1f32; NB]; let mut vs = [1f32; SY]; let mut er = vec![0f32; CELLS]; let mut ei = vec![0f32; CELLS];
-        let mut cc = vec![[0f32; NB]; SY]; let mut qq = vec![[0f32; NB]; SY]; let mut r2 = vec![0f32; CELLS];
-        for ps in 0..rounds { self.read(p0, sc, &warp); let mut d = [0f32; SY]; let mut g = [1f32; SY];
-            for it in 0..self.rounds[1] {
-                let (mut ar, mut ai, mut an) = ([0f32; NB], [0f32; NB], [1e-9f32; NB]);
-                for s in 0..SY { turn(d[s], &mut cc[s], &mut qq[s]); let w = tr[s] * g[s]; let w2 = w * g[s]; let (c, q) = (&cc[s], &qq[s]); let o = s * NB; let (zr, zi, a, b) = (&self.zr[o..o + NB], &self.zi[o..o + NB], &tr_[o..o + NB], &ti[o..o + NB]);
-                    for k in 0..NB { let (x, z) = (zr[k] * c[k] - zi[k] * q[k], zr[k] * q[k] + zi[k] * c[k]); ar[k] += w * (x * a[k] + z * b[k]); ai[k] += w * (z * a[k] - x * b[k]); an[k] += w2 * (a[k] * a[k] + b[k] * b[k]); } }
-                for k in 0..NB { ar[k] /= an[k]; ai[k] /= an[k]; }
-                let (mut hr, mut hi) = ([0f32; NB], [0f32; NB]); let at = |i: isize| -> usize { let n = NB as isize; (if i < 0 { -i } else if i >= n { 2 * n - 2 - i } else { i }) as usize };
-                for k in 0..NB { for (j, w) in [0.1f32, 0.2, 0.4, 0.2, 0.1].iter().enumerate() { let i = at(k as isize + j as isize - 2); hr[k] += w * ar[i]; hi[k] += w * ai[i]; } }
-                let mut w = [1f32; NB]; if it > 0 || ps > 0 { let mut m = 0f32; for k in 0..NB { w[k] = 1.0 / vb[k]; m += w[k]; } m /= NB as f32; for k in 0..NB { w[k] /= m; } }
-                let mut h2 = [0f32; NB]; for k in 0..NB { h2[k] = (hr[k] * hr[k] + hi[k] * hi[k]) * w[k]; }
-                for s in 0..SY { let o = s * NB; let (zr, zi, a, b) = (&self.zr[o..o + NB], &self.zi[o..o + NB], &tr_[o..o + NB], &ti[o..o + NB]);
-                    // z times the expected value turned back, per tone; then only the turn changes
-                    let mut ur = [0f32; NB]; let mut ui = [0f32; NB]; let mut e2 = [0f32; NB];
-                    for k in 0..NB { let (x, z) = (a[k] * hr[k] - b[k] * hi[k], a[k] * hi[k] + b[k] * hr[k]); ur[k] = (zr[k] * x + zi[k] * z) * w[k]; ui[k] = (zi[k] * x - zr[k] * z) * w[k]; e2[k] = (a[k] * a[k] + b[k] * b[k]) * h2[k]; }
-                    let (mut den, mut e0) = (1e-9f32, 1e-9f32); for k in 0..NB { let f = (k + B0) as f32 * (2.0 * PI / N as f32); den += e2[k] * f * f; e0 += e2[k]; }
-                    for _ in 0..2 { let (c, q) = (&cc[s], &qq[s]); let mut nu = 0f32; for k in 0..NB { nu += (ur[k] * q[k] + ui[k] * c[k]) * (k + B0) as f32; } d[s] += nu * (2.0 * PI / N as f32) / (den * g[s].max(0.05)); turn(d[s], &mut cc[s], &mut qq[s]); }
-                    let (c, q) = (&cc[s], &qq[s]); let mut nu = 0f32; for k in 0..NB { nu += ur[k] * c[k] - ui[k] * q[k]; } g[s] = nu / e0; if g[s].abs() < 0.05 { g[s] = 0.05; }
-                    for k in 0..NB { let (x, z) = (zr[k] * c[k] - zi[k] * q[k], zr[k] * q[k] + zi[k] * c[k]); let m = 1.0 / ((hr[k] * hr[k] + hi[k] * hi[k]).max(1e-20) * g[s]); let (r, i) = ((x * hr[k] + z * hi[k]) * m, (z * hr[k] - x * hi[k]) * m);
-                        er[o + k] = r; ei[o + k] = i; r2[o + k] = ((r - a[k]) * (r - a[k]) + (i - b[k]) * (i - b[k])) / 2.0; } }
-                let ts = tr.iter().sum::<f32>(); let mut vv = [0f32; NB]; for s in 0..SY { for k in 0..NB { vv[k] += r2[s * NB + k] * tr[s] / ts; } }
-                for k in 0..NB { let mut a = 0f32; for j in 0..7 { a += vv[at(k as isize + j - 3)]; } vb[k] = a / 7.0 + 1e-6; }
-                for s in 0..SY { let mut a = 0f32; for k in 0..NB { a += r2[s * NB + k] / vb[k]; } vs[s] = a / NB as f32; tr[s] = 1.0 / vs[s].max(0.3); } }
-            if ps + 1 == rounds && self.bend.remove(&tr_, &ti, &mut er, &mut ei, &vb, &tr) {
-                for k in 0..CELLS { r2[k] = ((er[k] - tr_[k]) * (er[k] - tr_[k]) + (ei[k] - ti[k]) * (ei[k] - ti[k])) / 2.0; }
-                let ts = tr.iter().sum::<f32>(); let mut vv = [0f32; NB]; for s in 0..SY { for k in 0..NB { vv[k] += r2[s * NB + k] * tr[s] / ts; } }
-                for k in 0..NB { let mut a = 0f32; for j in 0..7isize { let i = k as isize + j - 3; let n = NB as isize; a += vv[(if i < 0 { -i } else if i >= n { 2 * n - 2 - i } else { i }) as usize]; } vb[k] = a / 7.0 + 1e-6; }
-                for s in 0..SY { let mut a = 0f32; for k in 0..NB { a += r2[s * NB + k] / vb[k]; } vs[s] = a / NB as f32; } }
-            for s in 0..SY { warp[s] -= d[s]; } }
-        if self.carry { *start = warp; }
-        for (i, &k) in self.da.iter().enumerate() { let k = k as usize; let n = vb[k % NB] * vs[k / NB].max(0.3); y[2 * i] = er[k]; y[2 * i + 1] = ei[k]; v[2 * i] = n; v[2 * i + 1] = n; }
-        self.tm[4] += t0.elapsed().as_secs_f64();
+    /// Another look. `a`, `b`: best guess of every cell; `sure`: how much of it is known (0..1).
+    fn again(&mut self, p0: f64, sc: f64, a: &[f32], b: &[f32], sure: &[f32], bend: bool) -> Values {
+        let mut st = self.state.clone(); self.read(p0, sc, &st.warp); let (mut er, mut ei) = (vec![0f32; CELLS], vec![0f32; CELLS]); let (mut c, mut q) = ([0f32; NB], [0f32; NB]);
+        turn(0.0, &mut c, &mut q); for s in 0..SY { for t in 0..NB { let (r, i) = self.even(s, t, &c, &q, &st.hr, &st.hi, st.g[s]); er[s * NB + t] = r; ei[s * NB + t] = i; } }
+        // how strongly each cell arrived (power): evening it out raises its noise by as much
+        let strength = |st: &State| -> Vec<f32> { (0..CELLS).map(|k| (st.hr[k % NB].powi(2) + st.hi[k % NB].powi(2)) * st.g[k / NB].powi(2) + 1e-12).collect() };
+        let size: Vec<f32> = (0..CELLS).map(|k| a[k] * a[k] + b[k] * b[k]).collect(); let mut moved = [0f32; SY]; let mut n = self.noise(a, b, sure, &er, &ei, &strength(&st));
+        for _ in 0..3 {
+            for s in 0..SY { let (mut nu, mut de, mut gn, mut gd) = (0f32, 1e-6f32, 0f32, 1e-6f32);
+                for t in 0..NB { let k = s * NB + t; let w = sure[k] / n[k]; if w == 0.0 { continue; } let f = (t + B0) as f32 / N as f32 * 2.0 * PI; nu += w * (ei[k] * a[k] - er[k] * b[k]) * f; de += w * size[k] * f * f; gn += w * (er[k] * a[k] + ei[k] * b[k]); gd += w * size[k]; }
+                let d = (nu / de).clamp(-1.5, 1.5); let g = (gn / gd).clamp(0.3, 3.0); moved[s] += d; st.g[s] *= g; turn(d, &mut c, &mut q); for t in 0..NB { let k = s * NB + t; let (x, z) = (er[k] / g, ei[k] / g); er[k] = x * c[t] - z * q[t]; ei[k] = x * q[t] + z * c[t]; } }
+            let (mut nr, mut ni, mut nn) = ([0f32; NB], [0f32; NB], [0f32; NB]);
+            for t in 0..NB { let mut best = f32::MAX; for s in 0..SY { best = best.min(n[s * NB + t]); } for s in 0..SY { let k = s * NB + t; let w = sure[k] * best / n[k]; nr[t] += w * (er[k] * a[k] + ei[k] * b[k]); ni[t] += w * (ei[k] * a[k] - er[k] * b[k]); nn[t] += w * size[k]; } }
+            for t in 0..NB { let (mut x, mut z, mut m) = (0f32, 0f32, 1e-6f32); for j in t.saturating_sub(12)..(t + 13).min(NB) { let d = j as f32 - t as f32; let w = (-0.6 * d * d).exp() + 0.02 * (-0.03 * d * d).exp(); x += w * nr[j]; z += w * ni[j]; m += w * nn[j]; }
+                let (x, z) = (x / m, z / m); let m = (x * x + z * z).max(0.05); for s in 0..SY { let k = s * NB + t; let (r, i) = (er[k], ei[k]); er[k] = (r * x + i * z) / m; ei[k] = (i * x - r * z) / m; }
+                let (r, i) = (st.hr[t], st.hi[t]); st.hr[t] = r * x - i * z; st.hi[t] = r * z + i * x; }
+            n = self.noise(a, b, sure, &er, &ei, &strength(&st));
+        }
+        let w: Vec<f32> = sure.iter().zip(&n).map(|(s, n)| s / n).collect(); if bend { self.bend.remove(a, b, &w, &mut er, &mut ei); }
+        let mut h = strength(&st); self.follow(a, b, &w, &size, &mut er, &mut ei, &mut h); n = self.noise(a, b, sure, &er, &ei, &h);
+        for s in 0..SY { st.warp[s] -= moved[s]; } self.state = st;
+        let mut o = Values { y: vec![0.0; 2 * CELLS], v: vec![0.0; 2 * CELLS] }; for k in 0..CELLS { let n = n[k].clamp(1e-5, 1e3); o.y[2 * k] = er[k]; o.y[2 * k + 1] = ei[k]; o.v[2 * k] = n; o.v[2 * k + 1] = n; } o
     }
-    /// Best guess of every value, given the grids already known (block of levels st .. st+len).
-    fn guess(&self, y: &[f32], v: &[f32], st: &[u8], len: usize, o: &mut [f32]) {
-        let (l0, dl) = (self.lv[0], self.lv[1] - self.lv[0]); let n = y.len();
-        if len == 1 { for i in 0..n { o[i] = l0 + dl * st[i] as f32; } return; }
-        let mut i = 0; while i < n { let m = (n - i).min(W); let (mut b, mut h, mut e, mut mn) = ([0f32; W], [0f32; W], [[0f32; W]; LEVELS], [f32::MAX; W]);
-            for j in 0..m { b[j] = y[i + j] - l0 - dl * st[i + j] as f32; h[j] = 0.5 / v[i + j]; }
-            for k in 0..len { let x = dl * k as f32; for j in 0..W { let d = b[j] - x; e[k][j] = d * d * h[j]; mn[j] = mn[j].min(e[k][j]); } }
-            let (mut p, mut q) = ([0f32; W], [0f32; W]); for k in 0..len { let x = k as f32; for j in 0..W { let z = fexp(mn[j] - e[k][j]); p[j] += z * x; q[j] += z; } }
-            for j in 0..m { o[i + j] = l0 + dl * (st[i + j] as f32 + p[j] / q[j]); } i += m; }
+    /// Noise of every cell, from those that are known: a part per tone times a part per block, as it arrived,
+    /// so more of it where the cell came in weakly.
+    fn noise(&self, a: &[f32], b: &[f32], sure: &[f32], er: &[f32], ei: &[f32], h: &[f32]) -> Vec<f32> {
+        let r2: Vec<f32> = (0..CELLS).map(|k| { let (x, z) = (er[k] - a[k], ei[k] - b[k]); 0.5 * (x * x + z * z) * h[k] }).collect(); let mut vb = [1f32; NB]; let mut vs = [1f32; SY];
+        for _ in 0..2 {
+            let (mut e, mut n) = ([0f32; NB], [0f32; NB]); for k in 0..CELLS { let w = sure[k] / vs[k / NB].max(0.3); e[k % NB] += w * r2[k]; n[k % NB] += sure[k]; }
+            for t in 0..NB { let (mut x, mut y) = (0f32, 1e-9f32); for j in t.saturating_sub(16)..(t + 17).min(NB) { let d = j as f32 - t as f32; let w = (-0.06 * d * d).exp() + 0.01 * (-0.01 * d * d).exp(); x += w * e[j]; y += w * n[j]; } vb[t] = 1.1 * x / y + 1e-12; }
+            for s in 0..SY { let (mut x, mut y) = (2f32, 2f32); for t in 0..NB { let k = s * NB + t; x += sure[k] * r2[k] / vb[t]; y += sure[k]; } vs[s] = x / y; }
+        }
+        (0..CELLS).map(|k| vb[k % NB] * vs[k / NB] / h[k] + 1e-6).collect()
     }
-    /// One grid: how sure each bit is, error correction, check. True when the check passes.
-    fn grid(&mut self, layer: usize, j: usize, y: &[f32], v: &[f32], st: &[u8], out: &mut Vec<u8>) -> bool {
-        let half = (LEVELS >> j) / 2; let nv = y.len(); let (l0, dl) = (self.lv[0], self.lv[1] - self.lv[0]); let mut h_ = 0f32; let t0 = std::time::Instant::now();
-        let mut i = 0; while i < nv { let m = (nv - i).min(W); let (mut b, mut h) = ([0f32; W], [0f32; W]); let (mut ea, mut eb) = ([[0f32; W]; LEVELS / 2], [[0f32; W]; LEVELS / 2]); let (mut ma, mut mb) = ([f32::MAX; W], [f32::MAX; W]);
-            for k in 0..m { b[k] = y[i + k] - l0 - dl * st[i + k] as f32; h[k] = 0.5 / v[i + k]; }
-            for g in 0..half { let (x, z) = (dl * g as f32, dl * (g + half) as f32); for k in 0..W { let (p, q) = (b[k] - x, b[k] - z); ea[g][k] = p * p * h[k]; eb[g][k] = q * q * h[k]; ma[k] = ma[k].min(ea[g][k]); mb[k] = mb[k].min(eb[g][k]); } }
-            let (mut p, mut q) = ([0f32; W], [0f32; W]); for g in 0..half { for k in 0..W { p[k] += fexp(ma[k] - ea[g][k]); q[k] += fexp(mb[k] - eb[g][k]); } }
-            for k in 0..m { let x = (mb[k] - ma[k] + (p[k] / q[k]).ln()).clamp(-25.0, 25.0); self.llr[i + k] = if gray(st[i + k] as usize, j) == 0 { x } else { -x }; } i += m; }
-        for x in &self.llr[..nv] { let a = x.abs(); let e = fexp(-a); h_ += ln1p(e) + a * e / (1.0 + e); } self.info = 1.0 - h_ / nv as f32 * std::f32::consts::LOG2_E; self.tm[5] += t0.elapsed().as_secs_f64();
-        let c = &self.codes[layer][j]; if self.info < self.give_up * (if layer == 0 { 1.0 } else { 0.0 }) * (8 * c.bytes) as f32 / nv as f32 { return false; }
-        let t0 = std::time::Instant::now(); let ok = c.decode(&self.llr, &mut self.wk, self.rounds[2]); self.tm[3] += t0.elapsed().as_secs_f64(); if !ok { return false; }
-        let mut by = vec![0u8; c.bytes]; for i in 0..8 * c.bytes { by[i / 8] = by[i / 8] << 1 | (self.wk.bit(i) as u8 ^ c.wh[i]); }
-        let n = c.bytes - 2; if crc(&by[..n], (j + 8 * layer) as u8).to_be_bytes() != by[n..] { return false; } out.extend_from_slice(&by[..n]); true
+    /// What is left of the channel's own movement: the known cells around each cell say how it differs there
+    /// from the packet's average. How wide "around" is, is whatever foretells the known cells best.
+    fn follow(&self, a: &[f32], b: &[f32], weight: &[f32], size: &[f32], er: &mut [f32], ei: &mut [f32], h: &mut [f32]) {
+        const WIDTHS: [(f32, f32); 8] = [(1.2, 1.5), (1.2, 3.0), (2.5, 1.5), (2.5, 3.0), (6.0, 1.5), (6.0, 3.0), (1.2, 8.0), (2.5, 8.0)];     // tones, blocks
+        const CALM: f32 = 4.0;
+        let (mut xr, mut xi, mut w) = (vec![0f32; CELLS], vec![0f32; CELLS], vec![0f32; CELLS]); let mut plain = 0f32;
+        for k in 0..CELLS { let q = weight[k]; let (r, i) = (er[k] - a[k], ei[k] - b[k]); xr[k] = q * (r * a[k] + i * b[k]); xi[k] = q * (i * a[k] - r * b[k]); w[k] = q * size[k]; plain += q * (r * r + i * i); }
+        let mut best = (0.97 * plain, None);
+        for (ft, fs) in WIDTHS {
+            let kt: Vec<f32> = (0..=(2.5 * ft) as usize).map(|d| (-0.5 * (d as f32 / ft).powi(2)).exp()).collect(); let ks: Vec<f32> = (0..SY).map(|d| (-0.5 * (d as f32 / fs).powi(2)).exp()).collect();
+            let along = |x: &[f32]| -> Vec<f32> { let mut o = vec![0f32; CELLS]; for s in 0..SY { let (o, x) = (&mut o[s * NB..(s + 1) * NB], &x[s * NB..(s + 1) * NB]); for (d, &k) in kt.iter().enumerate() { for t in d..NB { o[t] += k * x[t - d]; } if d > 0 { for t in 0..NB - d { o[t] += k * x[t + d]; } } } }
+                let mut p = vec![0f32; CELLS]; for s in 0..SY { for z in 0..SY { let k = ks[s.abs_diff(z)]; if k < 0.02 { continue; } for (p, o) in p[s * NB..(s + 1) * NB].iter_mut().zip(&o[z * NB..(z + 1) * NB]) { *p += k * o; } } } p };
+            let (r, i, n) = (along(&xr), along(&xi), along(&w)); let mut left = 0f32;
+            for k in 0..CELLS { if weight[k] == 0.0 { continue; } let d = n[k] - w[k] + CALM; let (x, z) = ((r[k] - xr[k]) / d, (i[k] - xi[k]) / d); let (p, q) = (er[k] - a[k] - x * a[k] + z * b[k], ei[k] - b[k] - x * b[k] - z * a[k]); left += weight[k] * (p * p + q * q); }
+            if left < best.0 { best = (left, Some((r, i, n))); }
+        }
+        if let Some((r, i, n)) = best.1 { for k in 0..CELLS { let (x, z) = (1.0 + r[k] / (n[k] + CALM), i[k] / (n[k] + CALM)); let m = (x * x + z * z).max(0.04); let (p, q) = (er[k], ei[k]); er[k] = (p * x + q * z) / m; ei[k] = (q * x - p * z) / m; h[k] *= m; } }
     }
-    pub fn packet(&mut self, a: &[f64], p0: f64, sc: f64, up: f64, out: &mut Vec<u8>, looks: usize) -> [usize; 2] {
-        let nv = 2 * self.da.len(); let (mut y, mut v) = (vec![0f32; nv], vec![0f32; nv]); let mut got = [0usize; 2]; let t0 = std::time::Instant::now(); self.load(a, p0, sc, up); self.tm[0] += t0.elapsed().as_secs_f64(); let t0 = std::time::Instant::now();
-        let Some(mut start) = self.first(p0, sc, &mut y, &mut v) else { return got }; self.bend.reset(); self.tm[2] += t0.elapsed().as_secs_f64(); let mut base = vec![0f32; nv]; let (mut sy, mut sv, mut kn) = (vec![0f32; nv], vec![0f32; nv], vec![0f32; nv]); let al = self.al;
-        for layer in 0..2 {
-            let mut st = vec![0u8; nv]; let gain = if layer == 0 { 1.0 } else { al };
-            if layer == 1 { self.bend.reset(); let b = base.clone(); self.again(p0, sc, &b, &mut start, self.looks_in + 1, &mut y, &mut v); if median(&v) > 2.5 * al * al { break; } self.bend.rest(); }
-            let soft = |y: &[f32], v: &[f32], base: &[f32], known: usize, sy: &mut [f32], sv: &mut [f32]| { if layer == 0 { for i in 0..nv { sy[i] = y[i]; sv[i] = v[i].min(1e3); } }
-                else { let off = if known == 0 { 0.97 * al * al } else { 0.0 }; for i in 0..nv { sy[i] = (y[i] - base[i]) / al; sv[i] = (v[i] - off).clamp(0.03 * al * al, 1e3) / (al * al); } } };
-            for j in 0..MB { let mut good = false;
-                for t in 0..looks { soft(&y, &v, &base, j, &mut sy, &mut sv); if self.grid(layer, j, &sy, &sv, &st, out) { good = true; break; }
-                    if t + 1 < looks { self.guess(&sy, &sv, &st, LEVELS >> j, &mut kn); for i in 0..nv { kn[i] = base[i] + gain * kn[i]; } self.again(p0, sc, &kn, &mut start, self.looks_in, &mut y, &mut v); } }
-                if !good { break; } got[layer] += 1; let c = &self.codes[layer][j]; let half = (LEVELS >> j) / 2;
-                for i in 0..nv { let bit = self.wk.bit(c.perm[i] as usize) as usize; if gray(st[i] as usize, j) != bit { st[i] += half as u8; } }
-                if j + 1 < MB && !(self.lazy && layer == 0) { soft(&y, &v, &base, j + 1, &mut sy, &mut sv); self.guess(&sy, &sv, &st, LEVELS >> (j + 1), &mut kn); for i in 0..nv { kn[i] = base[i] + gain * kn[i]; } self.again(p0, sc, &kn, &mut start, self.looks_in, &mut y, &mut v); } }
-            if got[layer] < MB || al == 0.0 { break; } for i in 0..nv { base[i] = self.lv[st[i] as usize]; } }
-        got
+    /// Try a header at the mean speeds given (next to its own), then at others if none fits well.
+    fn guesses(&mut self, a: &[f64], start: f64, scale: f64, up: f64, first: &[f64], best: &mut Option<Guess>) {
+        let more = (1..=6).flat_map(|k| [-0.005 * k as f64, 0.005 * k as f64]).map(|c| 1.0 + c); let known = first.len();
+        for (i, m) in first.iter().copied().chain(more).enumerate() {
+            if i >= known && best.as_ref().map_or(false, |b| b.good > ENOUGH) { return; }
+            let q = scale * m; let p = start + 16.0 * (scale - q); self.load(a, p, q, up); let c = (1.0 - 1.0 / m) as f32; let mut warp = [0f32; SY];
+            for s in 0..SY { let u = ((288 + s * 272 + 144) as f32 - 1954.0) / 1938.0; warp[s] = c * 969.0 * (u * u - 1.0); }      // the speed at the header, changing evenly to twice as far off at the end
+            if let Some(t) = self.track(p, q, warp) { if best.as_ref().map_or(true, |b| t.0 > b.good) { *best = Some(Guess { good: t.0, start: p, scale: q, warp: t.1, trust: t.2, energy: t.3 }); } if t.0 > SURE { return; } }
+        }
+    }
+    /// `start`, `scale`: from the header. In warbling sound the header's speed is not the packet's: the end
+    /// mark gives other guesses, the speed may change along the packet, and the pilots say which guess is
+    /// right. When none is, there may be a second, stronger copy of the packet in the sound (an echo, a chorus).
+    pub fn packet(&mut self, l: &Layout, a: &[f64], start: f64, scale: f64, looks: usize) -> Option<Packet> {
+        let up = polarity(a, start, scale); let mut best: Option<Guess> = None; let marks = end_marks(a, start, scale); self.guesses(a, start, scale, up, &marks, &mut best);
+        if best.as_ref().map_or(true, |b| b.good < DOUBTFUL) { for (p, q) in copies(a, start, scale, up) { self.guesses(a, p, q, up, &[1.0], &mut best); if best.as_ref().map_or(false, |b| b.good > SURE) { break; } } }
+        let best = best?; let (p0, sc) = (best.start, best.scale); self.load(a, p0, sc, up); self.found = (p0, sc); let mut now = self.first(p0, sc, best.warp, best.trust, best.energy)?; self.bend.reset(); let mut found = levels::read_details(l, &now.y, &now.v);
+        let mut sent = vec![0f32; 2 * CELLS]; let mut trust = vec![0f32; 2 * CELLS]; let (mut re, mut im, mut sure) = (vec![0f32; CELLS], vec![0f32; CELLS], vec![0f32; CELLS]);
+        for look in 0..looks {
+            if look > 1 && found.is_none() { break; }
+            levels::guess(l, &now.y, &now.v, &mut sent, &mut trust);
+            for &k in &l.details { for k in [2 * k as usize, 2 * k as usize + 1] { sent[k] = (now.y[k] / now.v[k].max(0.02)).clamp(-20.0, 20.0).tanh(); trust[k] = sent[k] * sent[k]; } }
+            if let Some(d) = &found { levels::details_values(l, &d.3, &mut sent); for &k in &l.details { trust[2 * k as usize] = 1.0; trust[2 * k as usize + 1] = 1.0; } }
+            for k in 0..CELLS { if self.is_pilot[k] { re[k] = self.pv; im[k] = 0.0; sure[k] = 1.0; } else { re[k] = sent[2 * k]; im[k] = sent[2 * k + 1]; sure[k] = trust[2 * k].min(trust[2 * k + 1]); } }
+            now = self.again(p0, sc, &re, &im, &sure, found.is_some() && look > 0); if found.is_none() { found = levels::read_details(l, &now.y, &now.v); }
+        }
+        let d = found?; Some(Packet { meta: d.0, zone: d.1, bands: d.2, values: now })
     }
 }
-#[inline(always)]
-fn ln1p(e: f32) -> f32 { e * (0.999_9 + e * (-0.496_8 + e * (0.309_5 + e * (-0.165_7 + e * 0.046_3)))) }   // ln(1+e) for 0..1
-#[inline(always)]
-fn gray(i: usize, j: usize) -> usize { ((i ^ (i >> 1)) >> (MB - 1 - j)) & 1 }
-/// End marker: refine where the packet starts and how fast it runs. -> (start, scale, 1 or -1 when the sound is upside down)
-pub fn end_marker(a: &[f64], p0: f64, sc: f64) -> (f64, f64, f64) {
-    let n = a.len(); let mut y = [0f64; 340]; for i in 0..340 { let p = (p0 + (3860.0 + 0.25 * i as f64) * sc).max(0.0); let k = (p as usize).min(n - 2); y[i] = a[k] + (a[k + 1] - a[k]) * (p - k as f64).min(1.0); }
-    let e = |k: usize| -> f64 { match k { 4..=7 => 1.0, 8..=15 => -1.0, 16..=21 => 1.0, 22..=27 => -1.0, _ => 0.0 } }; let mut c = [0f64; 212]; let mut m = 0;
-    for i in 0..212 { for k in 4..28 { c[i] += y[i + 4 * k] * e(k); } if c[i].abs() > c[m].abs() { m = i; } }      // either way up
-    let mut at = 3860.0 + 0.25 * m as f64; if m > 0 && m < 211 { at += 0.125 * (c[m - 1] - c[m + 1]) / (c[m - 1] - 2.0 * c[m] + c[m + 1]); }
-    let s2 = (at - 16.0) * sc / 3876.0; (p0 + 16.0 * sc - 16.0 * s2, s2, if c[m] < 0.0 { -1.0 } else { 1.0 })
+fn at(a: &[f64], p: f64) -> f64 { let n = a.len(); let p = p.clamp(0.0, (n - 2) as f64); let k = p as usize; a[k] + (a[k + 1] - a[k]) * (p - k as f64) }
+/// 1, or -1 when the sound is upside down: from the header word.
+fn polarity(a: &[f64], p0: f64, sc: f64) -> f64 { let mut s = 0.0; for (i, h) in header().iter().enumerate() { s += *h as f64 * at(a, p0 + i as f64 * sc); } if s < 0.0 { -1.0 } else { 1.0 } }
+/// The packet's mean speed next to its header's, best guess first: by the clearest places for the end mark
+/// within 2% of where the header puts it, and by the header alone.
+fn end_marks(a: &[f64], p0: f64, sc: f64) -> Vec<f64> {
+    const REACH: usize = 78; const STEPS: usize = 8 * REACH + 1; const SPAN: usize = STEPS + 128;
+    let from = TAIL_MARK as f64 - REACH as f64; let y: Vec<f64> = (0..SPAN).map(|i| at(a, p0 + (from - 4.0 + 0.25 * i as f64) * sc)).collect();
+    let e = |k: usize| -> f64 { match k { 4..=7 => 1.0, 8..=15 => -1.0, 16..=21 => 1.0, 22..=27 => -1.0, _ => 0.0 } }; let up = polarity(a, p0, sc);
+    let mut c = vec![0f64; STEPS]; for i in 0..STEPS { let (mut x, mut n) = (0.0, 1e-9); for k in 4..28 { let v = y[i + 4 * k]; x += v * e(k); n += v * v; } let far = (i as f64 - (STEPS / 2) as f64) / (STEPS / 2) as f64; c[i] = up * x / (24.0 * n).sqrt() * (1.0 - 0.15 * far * far); }
+    let mut tops: Vec<usize> = (1..STEPS - 1).filter(|&i| c[i] >= c[i - 1] && c[i] > c[i + 1] && c[i] > 0.5).collect(); tops.sort_by(|&i, &j| c[j].total_cmp(&c[i])); tops.truncate(4);
+    let mut o: Vec<f64> = tops.iter().map(|&m| { let d = 0.5 * (c[m - 1] - c[m + 1]) / (c[m - 1] - 2.0 * c[m] + c[m + 1]).min(-1e-9); let end = from + 0.25 * (m as f64 + d); (end - 16.0) / (TAIL_MARK - 16) as f64 }).collect();
+    o.push(1.0); o
+}
+/// Other places near a header where the same header word is, at up to 9% another speed: the clearest three.
+fn copies(a: &[f64], p0: f64, sc: f64, up: f64) -> Vec<(f64, f64)> {
+    const EACH: usize = 4; let from = -600isize; let to = 2800isize; let n = ((to - from) as usize) / EACH; let mut all: Vec<(f64, f64, f64)> = vec![]; let h = header(); let points = HEAD / EACH;
+    let y: Vec<f32> = (0..n + points * 2).map(|i| { let p = p0 + (from + (i * EACH) as isize) as f64 * sc; (0..4).map(|k| at(a, p + (k as f64 - 1.5) * sc)).sum::<f64>() as f32 * up as f32 / 4.0 }).collect();
+    for way in -6..=6 { let m = 1.0 + 0.015 * way as f64; let long = ((HEAD as f64 * m) as usize / EACH).min(points * 2 - 2); let t: Vec<f32> = (0..long).map(|i| { let p = (i * EACH) as f64 / m; let k = (p as usize).min(HEAD - 4); (0..4).map(|j| h[k + j]).sum::<f32>() / 4.0 }).collect(); let e = t.iter().map(|x| x * x).sum::<f32>().sqrt();
+        let c: Vec<f32> = (0..n).map(|i| t.iter().zip(&y[i..]).map(|(x, y)| x * y).sum::<f32>() / e).collect();
+        for i in 1..n - 1 { if c[i] > c[i - 1] && c[i] >= c[i + 1] && c[i] > 0.0 { all.push((c[i] as f64, p0 + (from + (i * EACH) as isize) as f64 * sc, sc * m)); } } }
+    all.sort_by(|x, y| y.0.total_cmp(&x.0)); let mut o: Vec<(f64, f64)> = vec![]; for (_, p, q) in all { if (p - p0).abs() > 24.0 * sc && o.iter().all(|x| (x.0 - p).abs() > 40.0 * sc) { o.push((p, q)); if o.len() == 3 { break; } } } o
 }

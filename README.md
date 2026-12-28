@@ -204,7 +204,7 @@ window to send it. The other sections are folded; click one to open it. A
 folded section names what is not at its default.
 
 **Profile** "Mono · V8" sends a sharper picture on one channel and leaves
-the other for sound. It needs a small library built once on each computer
+the other for sound. It needs Rust and a small library built once on each computer
 (`./scripts/build_v8.sh`); see [docs/V8.md](docs/V8.md).
 
 **The sender from the command line:**

@@ -52,7 +52,7 @@ def find(audio, scale=1.0):
 class PacketTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.sender = v8.Sender(1e6)
+        cls.sender = v8.Sender()
         cls.sources = [scenery(index) for index in range(6)]
         cls.packets = [cls.sender.packet(source, v8.pack_details(1, index))
                        for index, source in enumerate(cls.sources)]
@@ -63,15 +63,15 @@ class PacketTests(unittest.TestCase):
         self.assertEqual(mode, v8.V8_MODE)
         return (receiver or v8.Receiver()).picture(padded, start, found)
 
-    def test_a_clean_packet_gives_the_full_picture(self):
+    def test_a_clean_packet_gives_the_picture(self):
         for index, packet in enumerate(self.packets):
             self.assertEqual(packet.shape, (PACKET,))
             self.assertLess(float(np.max(np.abs(packet))), .9)
             picture = self._read(packet)
-            self.assertEqual(picture.stages, 3)
+            self.assertGreater(picture.signal_db, 40)
             self.assertEqual(picture.details.source_index, index)
             self.assertEqual(picture.details.aspect_code, 1)
-            self.assertLess(error(picture, self.sources[index]), 16)
+            self.assertLess(error(picture, self.sources[index]), 20)
 
     def test_every_packet_stands_alone(self):
         """A receiver that has seen others, in any order, reads each packet
@@ -82,16 +82,64 @@ class PacketTests(unittest.TestCase):
                             for receiver in (None, used))
             np.testing.assert_array_equal(alone.values, among.values)
 
-    def test_noise_takes_detail_and_then_the_packet(self):
+    def test_damage_softens_the_picture_and_does_not_end_it(self):
+        """No cliff: the error grows step by step, far into hopeless sound."""
         rng = np.random.default_rng(4)
-        shown = []
-        for noise in (0, .005, .2):
-            packet = self.packets[2]+rng.normal(0, noise, PACKET)
-            picture = self._read(packet)
-            shown.append(picture.stages if picture else 0)
-        self.assertEqual(shown[0], 3)
-        self.assertEqual(shown[1], 2)
-        self.assertEqual(shown[2], 0)
+        errors = []
+        for noise in (0, .005, .02, .05, .1):
+            pictures = [self._read(packet+rng.normal(0, noise, PACKET))
+                        for packet in self.packets]
+            self.assertTrue(all(pictures))
+            errors.append(np.mean([error(picture, source) for picture, source
+                                   in zip(pictures, self.sources)]))
+        for better, worse in zip(errors, errors[1:]):
+            self.assertLess(better, worse+.2)
+            self.assertLess(worse, 2.2*better)
+
+    def _through(self, change, least=5, worst=45):
+        """All packets as one recording, changed, then read. How many must
+        be read, and the largest brightness error allowed."""
+        audio = change(np.concatenate([np.zeros(600), *self.packets, np.zeros(3000)]))
+        audio = .8*audio/np.abs(audio).max()
+        seen, receiver = {}, v8.Receiver()
+        for start, scale, _, direction, _ in v7.pulse_frame_profile_hits(
+                np.asarray(audio, np.float32), direction='forward'):
+            picture = receiver.picture(audio, start, scale)
+            if picture is not None:
+                index = picture.details.source_index
+                seen[index] = error(picture, self.sources[index])
+        self.assertGreaterEqual(len(seen), least)
+        self.assertLess(max(seen.values()), worst)
+
+    @staticmethod
+    def _delayed(audio, delay):
+        """``delay``: samples, a number or one for every sample."""
+        place = np.arange(len(audio))-delay
+        return np.interp(place, np.arange(len(audio)), audio, left=0)
+
+    def test_a_chorus_leaves_a_picture(self):
+        time = np.arange(PACKET*len(self.packets)+3600)/RATE
+        for share, base, swing in ((.25, 240, 40), (.35, 240, 40), (.7, 240, 40),
+                                   (.3, 24, 9)):
+            with self.subTest(share=share, base=base):
+                delay = base+swing*np.sin(2*np.pi*.7*time)
+                self._through(lambda x: (1-share)*x+share*self._delayed(x, delay))
+
+    def test_warble_leaves_a_picture(self):
+        """Speed swinging by some percent, several times a second."""
+        time = np.arange(PACKET*len(self.packets)+3600)/RATE
+        for percent, rate in ((1, 8), (3, 3), (.3, 40)):
+            with self.subTest(percent=percent, rate=rate):
+                depth = percent/100*RATE/(2*np.pi*rate)
+                self._through(lambda x: self._delayed(
+                    x, depth*(1+np.sin(2*np.pi*rate*time))), least=6)
+
+    def test_dull_sound_and_pumping_leave_a_picture(self):
+        from scipy.signal import butter, sosfilt
+        time = np.arange(PACKET*len(self.packets)+3600)/RATE
+        dull = butter(4, 4000, fs=RATE, output='sos')
+        self._through(lambda x: sosfilt(dull, x), least=6)
+        self._through(lambda x: x*(.7+.3*np.sin(2*np.pi*20*time)), least=6)
 
     def test_level_polarity_speed_and_rate(self):
         from scipy.signal import resample
@@ -102,7 +150,7 @@ class PacketTests(unittest.TestCase):
                 start, scale, mode = find(audio, step)
                 self.assertEqual(mode, v8.V8_MODE)
                 picture = v8.Receiver().picture(audio, start, scale)
-                self.assertGreaterEqual(picture.stages, 3 if step == 1 else 2)
+                self.assertGreater(picture.signal_db, 25)
                 self.assertEqual(picture.details.source_index, 1)
 
     def test_sound_that_is_no_packet_gives_nothing(self):
@@ -113,7 +161,7 @@ class PacketTests(unittest.TestCase):
             for start, scale in ((0., 1.), (-900., 1.), (4900., 1.), (0., 1e-9),
                                  (np.nan, 1.), (0., 50.)):
                 self.assertIsNone(receiver.picture(audio, start, scale))
-        self.assertEqual(self._read(self.packets[0], receiver=receiver).stages, 3)
+        self.assertIsNotNone(self._read(self.packets[0], receiver=receiver))
 
     def test_hard_and_odd_pictures_are_sent(self):
         rng = np.random.default_rng(2)
@@ -125,10 +173,12 @@ class PacketTests(unittest.TestCase):
             packet = self.sender.packet(source, v8.pack_details(code, 7))
             self.assertIsNotNone(self._read(packet))
 
-    def test_a_short_budget_still_sends_a_picture(self):
-        hurried = v8.Sender(1.0)
-        packet = hurried.packet(self.sources[0], v8.pack_details(1, 0))
-        self.assertGreaterEqual(self._read(packet).stages, 1)
+    def test_flat_pictures_keep_their_tone(self):
+        """The average is far stronger than anything else in a picture."""
+        for level in (0, 60, 255):
+            picture = self._read(self.sender.packet(
+                np.full((480, 640, 3), level, np.uint8), v8.pack_details(1, 0)))
+            self.assertAlmostEqual(127.5*(float(luma(picture).mean())+1), level, delta=2)
 
     def test_brightness_and_gamma(self):
         plain, lifted = (self.sender.packet(self.sources[0], v8.pack_details(1, 0),
@@ -136,13 +186,13 @@ class PacketTests(unittest.TestCase):
         self.assertGreater(luma(self._read(lifted)).mean(),
                            luma(self._read(plain)).mean()+.1)
 
-    def test_an_overdriven_recording_keeps_the_tape_picture(self):
+    def test_an_overdriven_recording(self):
         """Clipped at 62% of its peak: the distortion is found and taken off."""
         noise = np.random.default_rng(5)
         for packet in self.packets:
             bent = np.clip(1.6*packet, -.7, .7)+noise.normal(0, .002, PACKET)
             picture = self._read(bent)
-            self.assertGreaterEqual(picture.stages, 2)
+            self.assertGreater(picture.signal_db, 18)
 
     def test_header_is_as_loud_as_v7s_and_the_end_mark_is_not(self):
         """The receiver sets its gain from the header; a loud end mark is bent
@@ -234,20 +284,6 @@ class LiveToolTests(unittest.TestCase):
         for word in command:
             self.assertNotRegex(word, r'^--(no-)?(dct|pixel|luma|clip|encode|'
                                       r'linear|perceptual|capture-filter)')
-
-    def test_the_window_adds_no_ripples(self):
-        """V8 sends pixels; V7's reconstruction is not for them."""
-        from tools.v7_gl_viewer import dct_reconstruct_planes
-        edge = np.full((80, 104), -.9, np.float32)
-        edge[:, 50:] = .9
-        colour = np.zeros((40, 52), np.float32)
-        for plane, shown in zip((edge, colour, colour), dct_reconstruct_planes(
-                (edge, colour, colour), '4x', edge='on', chroma='guided',
-                finished=True)):
-            np.testing.assert_array_equal(shown, plane)
-        hard = dct_reconstruct_planes((edge, colour, colour), 'pixel',
-                                      finished=True)[0]
-        np.testing.assert_allclose(hard[::8, ::8], edge, atol=1e-5)
 
     def test_sender_window_says_what_v8_uses(self):
         from tools import v7_send_gui as gui

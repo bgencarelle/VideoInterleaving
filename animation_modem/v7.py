@@ -3799,6 +3799,9 @@ def pulse_frame_hits(samples, sample_rate=RATE, direction='auto'):
         samples, sample_rate=sample_rate, direction=direction)]
 
 
+HEADER_SKIP = .95               # of a packet, from one header to the next search
+
+
 def pulse_frame_profile_hits(samples, sample_rate=RATE, direction='auto'):
     """Find packet starts and Schmitt-coded profile IDs in either direction.
 
@@ -3829,8 +3832,9 @@ def pulse_frame_profile_hits(samples, sample_rate=RATE, direction='auto'):
                          float(confidence), int(way), profile_code))
         # Keep enough room before the following packet's template. Both wire
         # orientations have one preamble per packet, though their offsets
-        # within that packet differ.
-        scan = max(scan+1, int(packet_start+(PULSE_FRAME-32)*scale))
+        # within that packet differ. In warbling sound a header can read a few
+        # percent faster or slower than its packet runs.
+        scan = max(scan+1, int(packet_start+HEADER_SKIP*PULSE_FRAME*scale))
     return hits
 
 

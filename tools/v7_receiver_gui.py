@@ -203,15 +203,14 @@ ASPECT_OPTION_LABELS = {
 }
 # The setup page: named sections, most used first. A setting is placed by its
 # dest (label for the display options, which have no parser action); one that
-# is named nowhere goes to the last section. V8 pictures are finished pixels
-# and name their own shape, so what only V7 uses stands apart.
+# is named nowhere goes to the last section.
 CONFIG_SECTIONS = (
     ('Receive', ('device', 'read', 'audio_output_device', 'audio_volume',
                  'audio_muted')),
     ('Display', ('Display upscaler', 'Display grain', 'Pixel display',
                  'Output dither', 'show_sync_warning')),
     ('Sound details', ('channels', 'noise_guard', 'freewheel_seconds')),
-    ('V7 only', ('Edge reconstruction', 'Edge strength', 'DCT reconstruction',
+    ('Picture details', ('Edge reconstruction', 'Edge strength', 'DCT reconstruction',
                  'Colour detail', 'aspect_layout', 'temporal_fusion',
                  'Adaptive profile tables (.npz)')),
     ('Startup view', ('fullscreen', 'image_only', 'show_diagnostics')),
@@ -2964,8 +2963,7 @@ class ReceiverGui:
                             edge_strength=self.edge_strength,
                             pixel_shapes=getattr(frame, 'pixel_shapes', None),
                             chroma=self.chroma_mode,
-                            luma_room=getattr(frame, 'luma_room', None),
-                            finished=getattr(frame, 'finished', False))
+                            luma_room=getattr(frame, 'luma_room', None))
                     if (self.display_mode in FILTER_PRECOMPUTE_MODES and
                             self.dct_reconstruction == 'off'):
                         planes = resample_filter_planes(

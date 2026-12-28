@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
 # Compile the V8 library (native/v8) for this machine and check it.
-# Needs Rust, a C compiler, pkg-config and libaom: ./scripts/setup_modem.sh
-# installs them. The senders and receivers also build it on first use.
+# Needs Rust: ./scripts/setup_modem.sh installs it. The senders and receivers also build it on first use.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."

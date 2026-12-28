@@ -65,7 +65,7 @@ FOLDED_PROFILES = ('fold-500', 'mono-colour-500', 'aspect-fold-500',
 ASPECT_PROFILES = ('aspect-fold-500', 'aspect-mono-500', 'stereo-slices',
                    'aspect-mono-nested', 'stereo-nested',
                    'adaptive-mono-nested', 'adaptive-stereo-nested', V8_PROFILE)
-# V8 shrinks and compresses the picture itself: how V7 encodes one does not
+# V8 shrinks and encodes the picture itself: how V7 encodes one does not
 # apply. The settings are kept for V7 and neither shown nor sent.
 V7_ENCODE_FIELDS = frozenset((
     'encode_filter', 'capture_filter', 'perceptual_resize',

@@ -33,6 +33,8 @@ from numba import njit
 SYMBOL, PREFIX, LAG = 144, 16, 128
 V8_SYMBOL, V8_LAG = 272, 256      # V8's blocks have the same kind of repeat;
 V8_WINDOW, V8_BACKDATE = 8, 14    # only 13 in a row, so fewer judged together
+TREBLE = .95                      # share of the last sample taken off each: lifts the
+V8_TREBLE = .6                    # treble, where sound repeats least (V8 has less of it)
 NEAR = (4, 7, 10)                 # neighbours of LAG it is compared with
 WINDOW = 12                       # symbols judged together: 36 ms at 1x
 CLEAR_OF_PEAK = 20                # phases around the peak that belong to it
@@ -103,7 +105,7 @@ def second_look(lines, newest, phase, asides, phases, repeat):
 @njit(cache=True, nogil=True)
 def listen(block, channel, scale, history, line, lines, asides, phases, votes,
            powers, total, work, count, state, scores, levels, symbol,
-           repeat):
+           repeat, treble):
     """Feed one channel of a block; return the symbols judged from it.
 
     ``scale`` is captured samples per nominal sample. ``scores`` receives one
@@ -136,7 +138,7 @@ def listen(block, channel, scale, history, line, lines, asides, phases, votes,
                     b = block[right, channel] if right >= 0 else history[_HISTORY+right]
                 value += a+(b-a)*part
             value *= .5
-            line[waiting] = value-.95*last
+            line[waiting] = value-treble*last
             last = value
             waiting += 1
             at += scale
@@ -250,8 +252,9 @@ class Listener:
     symbols of one format (V7's unless told otherwise)."""
 
     def __init__(self, symbol=SYMBOL, lag=LAG, window=WINDOW,
-                 backdate=BACKDATE):
+                 backdate=BACKDATE, treble=TREBLE):
         self.symbol, self.lag, self.backdate = symbol, lag, backdate
+        self.treble = treble
         self.pace = SLOW*symbol/SYMBOL
         span = symbol+PREFIX+lag+NEAR[-1]  # samples one measurement needs
         self.history = np.zeros((2, _HISTORY))
@@ -288,7 +291,7 @@ class Listener:
                              self.votes[c], self.window[c], self.total[c],
                              self.work, self.count[c], self.state[c],
                              self.scores[c], self.levels[c], self.symbol,
-                             self.lag)
+                             self.lag, self.treble)
         judge(self.scores, self.levels, self.powers, symbols, self.slow,
               self.recent, self.hits, self.pace)
         self.symbols = symbols
@@ -387,7 +390,8 @@ class SoundGuard:
         self.fade = max(1., self.FADE_SECONDS*self.rate)
         self.margin = self.MARGIN_SECONDS*self.rate
         self.listener = Listener()
-        self.v8_listener = Listener(V8_SYMBOL, V8_LAG, V8_WINDOW, V8_BACKDATE)
+        self.v8_listener = Listener(V8_SYMBOL, V8_LAG, V8_WINDOW, V8_BACKDATE,
+                                    V8_TREBLE)
         self._levels = deque(maxlen=256)  # (end, symbols, left, right) of each block
         self.legs = None
         self.side = None

@@ -5,7 +5,6 @@ for a V7 profile, so capture, sound, queues, previews and recovery are shared
 and stay as they are. V8 is a mono wire: picture on one channel, sound on the
 other.
 """
-import os
 import threading
 from types import SimpleNamespace
 
@@ -70,11 +69,7 @@ def build(args, live):
                   getattr(args, 'aspect_layout', 'auto') or 'auto')
     fit_aspect = (None if wire.layout == 'auto' else
                   P.V7_ASPECT_NAMES.index(wire.layout))
-    speed = float(getattr(args, 'speed', 1.0) or 1.0)
-    packet_ms = 1000/(P.PULSE_FPS*speed)
-    budget = float(os.environ.get('V8_BUDGET_MS', 0) or .7*packet_ms)
-    # A file is never late: it always gets the full search.
-    sender = v8.Sender(1e6 if getattr(args, 'write', None) else budget)
+    sender = v8.Sender()
     lock = threading.Lock()                  # the producer; warm-up before it
     tone_controls = live.LiveToneControls(args.brightness, args.gamma)
     registry = live.K.open_registry(())
@@ -119,10 +114,9 @@ def build(args, live):
         return np.concatenate(packets)
 
     def warmup():
-        """Open the coders and run once, so the first pictures are on time."""
-        codes = (range(8) if fit_aspect is None else (fit_aspect,))
+        """Prepare every aspect and run once, so the first pictures are on time."""
         with lock:
-            for code in codes if getattr(args, 'write', None) else ():
+            for code in range(8) if fit_aspect is None else (fit_aspect,):
                 sender.open(code)
         blank = np.zeros((480, 640, 3), np.uint8)
         value, aspect = frame_values(blank)

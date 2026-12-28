@@ -4,7 +4,6 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.73"
 description = "V8 picture packets: sender and receiver"
-build = "build.rs"
 
 [lib]
 crate-type = ["cdylib", "rlib"]

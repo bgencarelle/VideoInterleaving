@@ -49,8 +49,9 @@ _PACKET_SPAN_MARGIN = .9
 _PACKET_DEADLINE = EOF_MARKER_OFFSET + EOF_MARKER_LENGTH + _EOF_RADIUS + 1.0
 # Samples (at the packet's scale) kept before a decoded packet's end: the
 # next packet starts there, and its header is re-measured from 8 samples
-# ahead of that.
-_FLUSH_LEAD = 16.0
+# ahead of that. In warbling sound a header can read 2% slower than its packet
+# runs, which puts that end as far into the next packet.
+_FLUSH_LEAD = 16.0 + .02*PULSE_FRAME
 # A header this close to where the last packet ended, at this nearly the same
 # scale, continues a steady stream (see LiveInput._mid_packet).
 _STEADY_START = 8.0         # samples at the packet's scale

@@ -290,7 +290,7 @@ class V8ScenarioTests(ScenarioTests):
     def setUpClass(cls):
         global MODEM
         cls.v7_signal = MODEM
-        sender = v8.Sender(1e6)
+        sender = v8.Sender()
         rows, columns = np.mgrid[0:240, 0:320]
         packets = []
         for index in range(15):
