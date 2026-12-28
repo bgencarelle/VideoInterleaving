@@ -201,24 +201,25 @@ ASPECT_OPTION_LABELS = {
     'temporal_fusion': {'off': 'Off', 'held': 'On'},
     'aspect_layout': {'auto': 'Auto · sender layout in each packet'},
 }
-# The setup page: named sections, most used first. The first holds exactly
-# what takes effect while receiving; the rest are locked then. A setting is
-# placed by its dest (label for the display options, which have no parser
-# action); one that is named nowhere goes to the last section.
-LIVE_CONTROLS = (
-    'audio_output_device', 'audio_volume', 'audio_muted', 'noise_guard',
-    'freewheel_seconds',
-    'show_sync_warning', 'Pixel display', 'Display upscaler',
-    'DCT reconstruction', 'Edge reconstruction', 'Edge strength',
-    'Colour detail', 'Display grain', 'Output dither')
+# The setup page: named sections, most used first. A setting is placed by its
+# dest (label for the display options, which have no parser action); one that
+# is named nowhere goes to the last section. V8 pictures are finished pixels
+# and name their own shape, so what only V7 uses stands apart.
 CONFIG_SECTIONS = (
-    ('Live controls', LIVE_CONTROLS),
-    ('Input', ('device', 'channels', 'read', 'temporal_fusion')),
-    ('Wire', ('aspect_layout',)),
+    ('Receive', ('device', 'read', 'audio_output_device', 'audio_volume',
+                 'audio_muted')),
+    ('Display', ('Display upscaler', 'Display grain', 'Pixel display',
+                 'Output dither', 'show_sync_warning')),
+    ('Sound details', ('channels', 'noise_guard', 'freewheel_seconds')),
+    ('V7 only', ('Edge reconstruction', 'Edge strength', 'DCT reconstruction',
+                 'Colour detail', 'aspect_layout', 'temporal_fusion',
+                 'Adaptive profile tables (.npz)')),
     ('Startup view', ('fullscreen', 'image_only', 'show_diagnostics')),
     ('Output and logging', ('save_dir', 'no_log', 'log', 'diagnostics',
                             'headless')),
 )
+# What most uses need. Every other section starts folded.
+ALWAYS_OPEN_SECTIONS = ('Receive',)
 # Cell widths in grid columns: long values take the whole line, a few take
 # two cells, everything else (numbers, short pickers, on/off) one.
 FULL_WIDTH_SETTINGS = ('device', 'audio_output_device', 'save_dir', 'read')
@@ -705,6 +706,10 @@ class ReceiverGui:
         self.runtime_options = None
         self.preference_path = Path(preference_path)
         self.preferences = _load_preferences(self.preference_path)
+        opened = self.preferences.get('open_sections')
+        self.open_sections = {title for title in opened
+                              if isinstance(title, str)} if isinstance(
+                                  opened, list) else set()
         self.input_device_identity = self.preferences.get('input_device')
         self.audio_output_identity = self.preferences.get('output_device')
         self.unavailable_input_identity = None
@@ -781,6 +786,7 @@ class ReceiverGui:
         self.gui_resource_next_sample = 0.0
         self.gui_resource_lines = ('thread -- · proc --', 'RSS --')
         first_notice = self.notice
+        self._default_values = [field.value for field in self.fields]
         self._restore_preferences(device_choices, audio_output_choices)
         # The footer starts on the selected setting's help; only a notice
         # from restoring preferences (an unavailable device) replaces it.
@@ -906,6 +912,7 @@ class ReceiverGui:
         values = {
             'input_device': self.input_device_identity,
             'output_device': self.audio_output_identity,
+            'open_sections': sorted(self.open_sections),
         }
         for dest in ('audio_muted', 'audio_volume', 'noise_guard',
                      'freewheel_seconds',
@@ -1793,9 +1800,24 @@ class ReceiverGui:
         y = top
         for kind, payload in items[self.scroll:self.scroll+count]:
             if kind == 'header':
-                draw.text((24, y+6), payload, fill=(240, 245, 249),
+                left, changed = 24, ()
+                if payload not in ALWAYS_OPEN_SECTIONS:
+                    folded = self._folded(payload)
+                    draw.text((left, y+6), '▸' if folded else '▾',
+                              fill=(134, 169, 188), font=small)
+                    left += 16
+                    self.hits[f'section:{payload}'] = (
+                        GUTTER, y, width-GUTTER, y+HEADER_HEIGHT)
+                    changed = self._changed(payload) if folded else ()
+                draw.text((left, y+6), payload, fill=(240, 245, 249),
                           font=small)
-                label_right = 24+int(small.getlength(payload))+12
+                label_right = left+int(small.getlength(payload))+12
+                if changed:
+                    text = _fit_text('changed: '+', '.join(changed), small,
+                                     width-GUTTER-label_right-20)
+                    draw.text((label_right, y+6), text,
+                              fill=(238, 182, 125), font=small)
+                    label_right += int(small.getlength(text))+12
                 draw.line((label_right, y+14, width-GUTTER, y+14),
                           fill=(47, 68, 83), width=1)
             elif kind == 'note':
@@ -2259,10 +2281,30 @@ class ReceiverGui:
                 sections.append((title, indexes))
         return tuple(sections)
 
+    def _folded(self, title):
+        return (title not in ALWAYS_OPEN_SECTIONS and
+                title not in self.open_sections)
+
+    def _toggle_section(self, title):
+        if title in ALWAYS_OPEN_SECTIONS:
+            return
+        self.open_sections.symmetric_difference_update({title})
+        self._persist_preferences()
+        self.dirty = True
+
+    def _changed(self, title):
+        """Labels of the settings that are not at their default, so that a
+        folded section does not hide them."""
+        return [self.fields[index].label
+                for index in dict(self._config_sections()).get(title, ())
+                if index < len(self._default_values) and
+                self.fields[index].value != self._default_values[index]]
+
     def _config_field_indexes(self):
-        """Every setting in page order (also the keyboard order)."""
-        return [index for _title, indexes in self._config_sections()
-                for index in indexes]
+        """Shown settings in page order (also the keyboard order); a folded
+        section's settings are skipped."""
+        return [index for title, indexes in self._config_sections()
+                if not self._folded(title) for index in indexes]
 
     def _columns(self, width):
         """Grid columns that fit the window width."""
@@ -2298,10 +2340,11 @@ class ReceiverGui:
         items = []
         for title, indexes in self._config_sections():
             items.append(('header', title))
-            items.extend(('line', line)
-                         for line in self._pack(indexes, columns))
+            if not self._folded(title):
+                items.extend(('line', line)
+                             for line in self._pack(indexes, columns))
             if title == CONFIG_SECTIONS[0][0] and self.started:
-                items.append(('note', 'Stop to change the settings below'))
+                items.append(('note', 'Stop to change the grey settings'))
         return items
 
     @staticmethod
@@ -2340,7 +2383,11 @@ class ReceiverGui:
         return 0
 
     def _scroll_to(self, index, size=None):
-        """Scroll the setup page so the line holding a field is in view."""
+        """Scroll the setup page so the line holding a field is in view, in
+        its section unfolded."""
+        for title, indexes in self._config_sections():
+            if index in indexes and self._folded(title):
+                self.open_sections.add(title)
         size = size or (self.width, self.height)
         items = self._config_items(size[0])
         room = self._config_room(size)
@@ -2483,6 +2530,8 @@ class ReceiverGui:
             else:
                 self.dropdown = None
                 self.dirty = True
+        elif hit and hit.startswith('section:') and self.page == 'config':
+            self._toggle_section(hit.split(':', 1)[1])
         elif hit and hit.startswith('row:') and self.page == 'config':
             index = int(hit.split(':', 1)[1])
             self.selected = index
@@ -2915,7 +2964,8 @@ class ReceiverGui:
                             edge_strength=self.edge_strength,
                             pixel_shapes=getattr(frame, 'pixel_shapes', None),
                             chroma=self.chroma_mode,
-                            luma_room=getattr(frame, 'luma_room', None))
+                            luma_room=getattr(frame, 'luma_room', None),
+                            finished=getattr(frame, 'finished', False))
                     if (self.display_mode in FILTER_PRECOMPUTE_MODES and
                             self.dct_reconstruction == 'off'):
                         planes = resample_filter_planes(

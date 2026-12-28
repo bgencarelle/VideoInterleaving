@@ -1,6 +1,7 @@
 //! Receiver for one packet: audio samples in, checked bytes out. Uses nothing but the packet itself.
 //! 13 blocks of 256 samples (gap 16), tones 2..=96, 2262 values of 32 levels; five coded grids on the
 //! main side and five on the quiet side underneath.
+use crate::bend::Bend;
 use crate::block::*;
 use crate::format::*;
 use std::f32::consts::PI;
@@ -20,7 +21,7 @@ pub struct Rx {
     // work space
     co: Vec<f32>, x: Vec<f32>, zr: Box<Plane>, zi: Box<Plane>, origin: f64,
     wk: Work, llr: Vec<f32>,
-    pub rounds: [usize; 3], pub lazy: bool, pub give_up: f32, pub tm: [f64; 6], info: f32, looks_in: usize, carry: bool, passes: usize,
+    pub rounds: [usize; 3], pub lazy: bool, pub give_up: f32, pub tm: [f64; 6], info: f32, looks_in: usize, carry: bool, passes: usize, bend: Bend,
 }
 
 #[inline(always)]
@@ -55,7 +56,7 @@ impl Rx {
         for k in 0..CELLS { let (s, c) = (2.0 * PI * (k % NB + B0) as f32 / N as f32 * EY).sin_cos(); twr[k] = c * f.turn_re[k] + s * f.turn_im[k]; twi[k] = s * f.turn_re[k] - c * f.turn_im[k]; }
         Rx { pilot: (0..SY).map(|s| (0..NB).filter(|b| f.pilot[s * NB + b]).collect()).collect(), is_pilot: f.pilot.clone(), twr, twi, da: f.data.clone(), cs: f.cos.clone(), sn: f.sin.clone(),
             codes: codes(), lv: f.levels, pv: PILOT, al: QUIET, co: vec![], x: vec![0.0; SY * N], zr: Box::new([0.0; CELLS]), zi: Box::new([0.0; CELLS]), origin: 0.0, wk: Work::new(), llr: vec![0.0; nv],
-            rounds: [4, 3, 20], lazy: true, give_up: 0.98, tm: [0.0; 6], info: 0.0, looks_in: 1, carry: true, passes: 2 }
+            rounds: [4, 3, 20], lazy: true, give_up: 0.98, tm: [0.0; 6], info: 0.0, looks_in: 1, carry: true, passes: 2, bend: Bend::new(&f) }
     }
     /// Spline coefficients of this packet's stretch of audio.
     fn load(&mut self, a: &[f64], p0: f64, sc: f64, up: f64) {
@@ -190,6 +191,11 @@ impl Rx {
                 let ts = tr.iter().sum::<f32>(); let mut vv = [0f32; NB]; for s in 0..SY { for k in 0..NB { vv[k] += r2[s * NB + k] * tr[s] / ts; } }
                 for k in 0..NB { let mut a = 0f32; for j in 0..7 { a += vv[at(k as isize + j - 3)]; } vb[k] = a / 7.0 + 1e-6; }
                 for s in 0..SY { let mut a = 0f32; for k in 0..NB { a += r2[s * NB + k] / vb[k]; } vs[s] = a / NB as f32; tr[s] = 1.0 / vs[s].max(0.3); } }
+            if ps + 1 == rounds && self.bend.remove(&tr_, &ti, &mut er, &mut ei, &vb, &tr) {
+                for k in 0..CELLS { r2[k] = ((er[k] - tr_[k]) * (er[k] - tr_[k]) + (ei[k] - ti[k]) * (ei[k] - ti[k])) / 2.0; }
+                let ts = tr.iter().sum::<f32>(); let mut vv = [0f32; NB]; for s in 0..SY { for k in 0..NB { vv[k] += r2[s * NB + k] * tr[s] / ts; } }
+                for k in 0..NB { let mut a = 0f32; for j in 0..7isize { let i = k as isize + j - 3; let n = NB as isize; a += vv[(if i < 0 { -i } else if i >= n { 2 * n - 2 - i } else { i }) as usize]; } vb[k] = a / 7.0 + 1e-6; }
+                for s in 0..SY { let mut a = 0f32; for k in 0..NB { a += r2[s * NB + k] / vb[k]; } vs[s] = a / NB as f32; } }
             for s in 0..SY { warp[s] -= d[s]; } }
         if self.carry { *start = warp; }
         for (i, &k) in self.da.iter().enumerate() { let k = k as usize; let n = vb[k % NB] * vs[k / NB].max(0.3); y[2 * i] = er[k]; y[2 * i + 1] = ei[k]; v[2 * i] = n; v[2 * i + 1] = n; }
@@ -221,10 +227,10 @@ impl Rx {
     }
     pub fn packet(&mut self, a: &[f64], p0: f64, sc: f64, up: f64, out: &mut Vec<u8>, looks: usize) -> [usize; 2] {
         let nv = 2 * self.da.len(); let (mut y, mut v) = (vec![0f32; nv], vec![0f32; nv]); let mut got = [0usize; 2]; let t0 = std::time::Instant::now(); self.load(a, p0, sc, up); self.tm[0] += t0.elapsed().as_secs_f64(); let t0 = std::time::Instant::now();
-        let Some(mut start) = self.first(p0, sc, &mut y, &mut v) else { return got }; self.tm[2] += t0.elapsed().as_secs_f64(); let mut base = vec![0f32; nv]; let (mut sy, mut sv, mut kn) = (vec![0f32; nv], vec![0f32; nv], vec![0f32; nv]); let al = self.al;
+        let Some(mut start) = self.first(p0, sc, &mut y, &mut v) else { return got }; self.bend.reset(); self.tm[2] += t0.elapsed().as_secs_f64(); let mut base = vec![0f32; nv]; let (mut sy, mut sv, mut kn) = (vec![0f32; nv], vec![0f32; nv], vec![0f32; nv]); let al = self.al;
         for layer in 0..2 {
             let mut st = vec![0u8; nv]; let gain = if layer == 0 { 1.0 } else { al };
-            if layer == 1 { let b = base.clone(); self.again(p0, sc, &b, &mut start, self.looks_in + 1, &mut y, &mut v); if median(&v) > 2.5 * al * al { break; } }
+            if layer == 1 { self.bend.reset(); let b = base.clone(); self.again(p0, sc, &b, &mut start, self.looks_in + 1, &mut y, &mut v); if median(&v) > 2.5 * al * al { break; } self.bend.rest(); }
             let soft = |y: &[f32], v: &[f32], base: &[f32], known: usize, sy: &mut [f32], sv: &mut [f32]| { if layer == 0 { for i in 0..nv { sy[i] = y[i]; sv[i] = v[i].min(1e3); } }
                 else { let off = if known == 0 { 0.97 * al * al } else { 0.0 }; for i in 0..nv { sy[i] = (y[i] - base[i]) / al; sv[i] = (v[i] - off).clamp(0.03 * al * al, 1e3) / (al * al); } } };
             for j in 0..MB { let mut good = false;

@@ -26,6 +26,9 @@ class DisplayFrame:
     luma_room: object = None
     # End of the packet in capture-sample coordinates, for A/V presentation.
     capture_end: object = None
+    # The values are finished pixels (V8), not a decoded spectrum: they are
+    # only enlarged for display. V7's reconstruction would add ripples.
+    finished: bool = False
 
 
 class LatestFrame:
@@ -43,13 +46,14 @@ class LatestFrame:
             self._notifier = notifier
 
     def publish(self, values, shapes, aspect=0, pixel_shapes=None, luma_room=None,
-                capture_end=None):
+                capture_end=None, finished=False):
         """Publish a frame reference and discard any older unpublished frame."""
         with self._lock:
             self._generation += 1
             self._frame = DisplayFrame(values, shapes, int(aspect),
                                        self._generation, time.monotonic(),
-                                       pixel_shapes, luma_room, capture_end)
+                                       pixel_shapes, luma_room, capture_end,
+                                       bool(finished))
             notifier = self._notifier
         if notifier is not None:
             try:

@@ -3,6 +3,7 @@
 //! The functions below are what Python calls (animation_modem/v8.py). None of them lets a Rust error
 //! cross over: a sender or receiver that hits one says so in its return value.
 pub mod av1;
+mod bend;
 mod block;
 pub mod format;
 pub mod picture;
@@ -12,7 +13,7 @@ use format::*;
 use picture::{Compressor, Restorer, Source, STAGES};
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, from_raw_parts_mut}, time::Instant};
 
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 
@@ -30,7 +31,7 @@ impl Sender {
     fn packet(&mut self, rgb: &[u8], h: usize, w: usize, brightness: f32, gamma: f32, meta: &[u8], budget: f32, out: &mut [f32], info: &mut [f32]) -> Result<(), String> {
         let start = Instant::now(); let aspect = (meta[0] >> 5) as usize; let mut src = Source::new(rgb, h, w, brightness, gamma, aspect); let shrunk = start.elapsed().as_secs_f32() * 1e3;
         let k = self.aspect(aspect); let c = self.aspects[k].1.picture(&mut src, start, budget)?; let squeezed = start.elapsed().as_secs_f32() * 1e3;
-        let mut main = vec![0u8; SIDE[0]]; main[..META].copy_from_slice(meta); main[0] = meta[0] & !8 | (c.plan as u8) << 3;
+        let mut main = vec![0u8; SIDE[0]]; main[..META].copy_from_slice(meta); main[0] = meta[0] & !12 | (c.plan as u8) << 2;
         main[META..META + c.stages[0].len()].copy_from_slice(&c.stages[0]); let p = META + ROOM[0]; main[p..p + c.stages[1].len()].copy_from_slice(&c.stages[1]);
         let mut quiet = vec![0u8; SIDE[1]]; quiet[..c.stages[2].len()].copy_from_slice(&c.stages[2]);
         self.tx.packet(&main, &quiet, out);
@@ -87,10 +88,10 @@ pub unsafe extern "C" fn v8_receive(r: *mut Receiver, audio: *const f64, n: usiz
         from_raw_parts_mut(meta, META).copy_from_slice(&data[..META]); let mut stages = vec![&data[META..META + ROOM[0]]];
         if grids[0] == MB { stages.push(&data[META + ROOM[0]..SIDE[0]]); if grids[1] == MB { stages.push(&data[SIDE[0]..SIDE[0] + SIDE[1]]); } }
         for s in stages.iter_mut() { let n = s.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1); *s = &s[..n]; }
-        r.pictures.picture((data[0] >> 5) as usize, (data[0] >> 3 & 1) as usize, &stages).map(|x| (x.0, x.1, data[0] >> 3 & 1))
+        r.pictures.picture((data[0] >> 5) as usize, (data[0] >> 2 & 3) as usize, &stages).map(|x| (x.0, x.1, data[0] >> 2 & 3))
     }));
     match got {
-        Ok(Some((k, p, plan))) => { info[0] = p.h as f64; info[1] = p.w as f64; info[2] = k as f64; info[5] = plan as f64; for (o, x) in from_raw_parts_mut(planes, p.data.len()).iter_mut().zip(&p.data) { *o = *x as f32 * (2.0 / 1023.0) - 1.0; } k as i32 }
+        Ok(Some((k, p, plan))) => { info[0] = p.h as f64; info[1] = p.w as f64; info[2] = k as f64; info[5] = plan as f64; let n = p.h * p.w; let full = 1023.0; for (i, (o, x)) in from_raw_parts_mut(planes, p.data.len()).iter_mut().zip(&p.data).enumerate() { *o = if i < n { (*x as f32 / picture::LUMA).min(full) } else { *x as f32 } * (2.0 / full) - 1.0; } k as i32 }
         Ok(None) => 0,
         Err(_) => { r.pictures = Restorer::default(); 0 }
     }

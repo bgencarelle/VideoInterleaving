@@ -3,6 +3,9 @@ use crate::block::{Block, NV};
 use crate::format::*;
 use crate::receive::crc;
 
+/// the end mark's level. Not as loud as the header: a hot tape then bends it, and the timing read from it.
+const MARK: f32 = 0.55;
+
 pub struct Tx { f: Format, codes: [Vec<Block>; 2] }
 impl Tx {
     pub fn new() -> Tx { Tx { f: Format::new(), codes: codes() } }
@@ -26,6 +29,6 @@ impl Tx {
             let o = &mut body[s * (GAP + N)..(s + 1) * (GAP + N)]; for t in 0..N { o[GAP + t] = x[t] * (2.0 / N as f32); } for t in 0..GAP { o[t] = o[N + t]; } }
         let n = body.len() as f32; let mean = body.iter().sum::<f32>() / n; let spread = (body.iter().map(|x| (x - mean) * (x - mean)).sum::<f32>() / n).sqrt(); let peak = body.iter().fold(0f32, |m, x| m.max(x.abs()));
         let g = (0.2 / spread).min(0.7 / peak); for x in body.iter_mut() { *x *= g; }
-        let mut p = TAIL_MARK; for (run, v) in [(4, 0.55), (8, -0.55), (6, 0.55), (6, -0.55)] { out[p..p + run].fill(v); p += run; }
+        let mut p = TAIL_MARK; for (run, v) in [(4, MARK), (8, -MARK), (6, MARK), (6, -MARK)] { out[p..p + run].fill(v); p += run; }
     }
 }

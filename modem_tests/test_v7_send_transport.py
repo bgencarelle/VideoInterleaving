@@ -970,7 +970,7 @@ class GuiPreviewSettingTests(unittest.TestCase):
     def test_preview_is_one_dropdown_row_on_the_setup_page(self):
         gui = SenderGui(self.devices)
         gui.settings.update(device=3, source='video', video_source='clip.mp4')
-        self.assertIn('preview', dict(gui.SECTIONS)['Source'])
+        self.assertIn('preview', dict(gui.SECTIONS)['Send'])
         self.assertIn('preview', gui.DROPDOWN_FIELDS)
         self.assertEqual(gui._visible_fields().count('preview'), 1)
         gui._canvas((960, 720))

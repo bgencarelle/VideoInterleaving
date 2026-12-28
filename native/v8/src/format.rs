@@ -59,16 +59,17 @@ pub fn codes() -> [Vec<Block>; 2] { let side = |l: usize| (0..MB).map(|j| Block:
 // ---------------------------------------------------------------- picture shapes
 /// width over height for the eight V7 aspect codes
 const ASPECT: [(usize, usize); 8] = [(1, 1), (4, 3), (3, 2), (16, 9), (1, 1), (3, 4), (2, 3), (9, 16)];
-/// short side of each stage; the second plan is for pictures too busy for the first
-const PLANS: [[usize; 3]; 2] = [[64, 80, 96], [48, 64, 80]];
+/// Short side of each stage. Busier pictures get smaller grids, so that a stage that is all there is looks
+/// soft and even, like a weak TV picture, and not squeezed.
+pub const PLANS: [[usize; 3]; 4] = [[64, 80, 96], [48, 64, 88], [40, 56, 80], [32, 48, 72]];
 /// (height, width) of a stage's picture: multiples of 8
 pub fn size(aspect: usize, plan: usize, stage: usize) -> (usize, usize) {
-    let (w, h) = ASPECT[aspect & 7]; let short = PLANS[plan & 1][stage]; let m = w.min(h);
+    let (w, h) = ASPECT[aspect & 7]; let short = PLANS[plan & 3][stage]; let m = w.min(h);
     let side = |x: usize| (2 * short * x + 8 * m) / (16 * m) * 8; (side(h), side(w))
 }
 /// What every encoder of a stage writes first: (sequence header, one grey picture). Known, so never sent.
 pub fn openings(aspect: usize, plan: usize, stage: usize) -> Option<(&'static [u8], &'static [u8])> {
-    let mut i = 4 * FLOATS; let want = (aspect * 2 + plan) * 3 + stage;
+    let mut i = 4 * FLOATS; let want = (aspect * PLANS.len() + plan) * 3 + stage;
     for k in 0.. { let n = *TABLES.get(i)? as usize; let m = *TABLES.get(i + 1 + n)? as usize; let r = (TABLES.get(i + 1..i + 1 + n)?, TABLES.get(i + 2 + n..i + 2 + n + m)?); if k == want { return Some(r); } i += 2 + n + m; }
     None
 }

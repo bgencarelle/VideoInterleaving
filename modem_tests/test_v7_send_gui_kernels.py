@@ -27,7 +27,8 @@ class KeyStub:
 def _gui(devices):
     gui = SenderGui(devices)
     gui.settings.update(device=3, source='test', profile='fold-500',
-                        dct_encode=True, dct_kernel='reference')
+                        dct_encode=True, dct_kernel='reference',
+                        open_sections=[title for title, _ in gui.SECTIONS])
     return gui
 
 
@@ -576,29 +577,42 @@ class KernelGuiTests(unittest.TestCase):
         gui.settings['pixel_encode'] = True
         self.assertEqual([t for t, _ in gui._live_groups()], ['Tone'])
 
-    def test_sections_fold_and_the_choice_is_remembered(self):
+    def test_sections_start_folded_and_an_opened_one_is_remembered(self):
         gui = _gui(self.devices)
+        gui.settings['open_sections'] = []
         self.assertIn('device', gui._visible_fields())
+        self.assertIn('profile', gui._visible_fields())
+        self.assertNotIn('speed', gui._visible_fields())
         gui._canvas((1100, 800))
-        self.assertIn('section:Output', gui.hits)
-        self.assertNotIn('section:Live controls', gui.hits)
-        left, top, right, bottom = gui.hits['section:Output']
+        for title in gui.ALWAYS_OPEN:
+            self.assertNotIn(f'section:{title}', gui.hits)
+        left, top, right, bottom = gui.hits['section:Sound details']
         glfw = SimpleNamespace(
             PRESS=1, MOUSE_BUTTON_LEFT=0, MOUSE_BUTTON_RIGHT=1,
             get_cursor_pos=lambda _w: ((left+right)/2, (top+bottom)/2))
         gui._on_mouse(glfw, None, 0, 1, 0)
-        self.assertNotIn('device', gui._visible_fields())
-        self.assertEqual(gui.settings['collapsed_sections'], ['Output'])
-        items = gui._setup_items(1100)
-        self.assertIn(('header', 'Output'), items)
+        self.assertIn('speed', gui._visible_fields())
+        self.assertEqual(gui.settings['open_sections'], ['Sound details'])
         saved = json.loads(json.dumps(_serialize_sender_settings(gui.settings)))
         fresh = _gui(self.devices)
+        fresh.settings['open_sections'] = []
         _restore_sender_settings(fresh.settings, saved)
-        self.assertNotIn('device', fresh._visible_fields())
-        _restore_sender_settings(fresh.settings, {'collapsed_sections': 'junk'})
-        self.assertEqual(fresh.settings['collapsed_sections'], ['Output'])
-        gui._toggle_section('Output')
-        self.assertIn('device', gui._visible_fields())
+        self.assertIn('speed', fresh._visible_fields())
+        _restore_sender_settings(fresh.settings, {'open_sections': 'junk'})
+        self.assertEqual(fresh.settings['open_sections'], ['Sound details'])
+        gui._toggle_section('Sound details')
+        self.assertNotIn('speed', gui._visible_fields())
+        self.assertIn(('header', 'Sound details'), gui._setup_items(1100))
+
+    def test_a_folded_section_names_what_is_not_at_its_default(self):
+        gui = _gui(self.devices)
+        gui.settings['open_sections'] = []
+        shown = dict(gui._setup_sections())
+        self.assertEqual(gui._changed(shown['Sound details']), [])
+        gui.settings['speed'] = '2'
+        self.assertEqual(gui._changed(shown['Sound details']), ['Speed'])
+        gui._scroll_to('speed', (1100, 800))
+        self.assertIn('speed', gui._visible_fields())
 
     def test_the_toolbar_says_whether_start_will_work(self):
         gui = _gui(self.devices)

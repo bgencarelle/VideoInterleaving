@@ -73,6 +73,8 @@ V7_ENCODE_FIELDS = frozenset((
     'dct_sharpen_strength', 'dct_clarity', 'dct_chroma_gain', 'dct_preshrink',
     'dct_kernel', 'luma_adjust', 'luma_adjust_linear', 'linear_preshrink',
     'pixel_encode', 'pixel_detail', 'pixel_grid', 'clip_aware'))
+V8_HINT = ('That is all V8 needs. Record it without clipping, noise reduction '
+           'or EQ.')
 V8_ENCODE = {'encode_filter': 'auto', 'capture_filter': 'auto',
              'perceptual_resize': 'off', 'dct_encode': True,
              'dct_sharpen': 'off', 'dct_kernel': 'reference',
@@ -170,7 +172,10 @@ FIELD_HELP = {
     'device': 'Choose the explicit audio output device that feeds the receiver or recording path.',
     'source': ('Choose what the sender captures. Capture begins after Start; '
                'Local output launches its own main.py --mode local window.'),
-    'profile': ('Aspect Fold 500 stereo is recommended. Mono video profiles '
+    'profile': ('Aspect Fold 500 stereo is recommended. V8 gives the sharpest '
+                'picture and uses one channel; it has no encoder settings, '
+                'and the receiver needs the V8 library '
+                '(scripts/build_v8.sh). Mono video profiles '
                 'leave one output free for audio. Stereo slices (new) makes '
                 'each channel a whole picture by itself: either channel '
                 'alone, or a mono sum, still shows the picture, and both '
@@ -584,7 +589,7 @@ SAVED_SETTING_FIELDS = (
     'dct_sharpen_strength', 'dct_clarity', 'dct_chroma_gain', 'dct_preshrink',
     'aspect_layout', 'clip_aware', 'luma_adjust',
     'linear_preshrink', 'pixel_encode', 'pixel_detail', 'pixel_grid',
-    'dct_kernel', 'dct_kernel_params', 'collapsed_sections',
+    'dct_kernel', 'dct_kernel_params', 'open_sections',
     'matched_nested_test', 'nested_test_tables', 'adaptive_sample_revision',
 )
 
@@ -598,7 +603,7 @@ def _serialize_sender_settings(settings):
                      'display': value.display}
         if value is None or isinstance(value, (str, int, float, bool, dict)):
             saved[key] = value
-        elif key == 'collapsed_sections' and isinstance(value, (list, tuple)):
+        elif key == 'open_sections' and isinstance(value, (list, tuple)):
             saved[key] = [str(item) for item in value]
     return saved
 
@@ -638,7 +643,7 @@ def _restore_sender_settings(target, saved):
                                 not isinstance(v, bool) and math.isfinite(v)}
                     for name, values in value.items()
                     if isinstance(values, dict)}
-        elif key == 'collapsed_sections':
+        elif key == 'open_sections':
             if isinstance(value, list):
                 target[key] = [item for item in value if isinstance(item, str)]
         elif key in BOOL_FIELDS:
@@ -1822,14 +1827,17 @@ class SenderGui:
     # choice could only fail validation. --encode-filter remains on the CLI.
     SECTIONS = (
         ('Live controls', LIVE_FIELDS),
-        ('Output', ('output_mode', 'device', 'channels', 'rate', 'speed', 'wav_path')),
-        ('Playback and limits', ('source_passes', 'frames', 'seconds', 'rotation', 'mirror')),
-        ('Source', ('source', 'capture_fps', 'preview', 'video_source',
-                    'video_live', 'camera', 'screen_target')),
-        ('Wire profile', ('profile', 'aspect_layout', 'mono_video_side')),
-        ('Source audio', ('source_audio', 'source_audio_device',
-                          'source_audio_input_side', 'source_audio_gain',
-                          'source_audio_delay_ms')),
+        ('Send', ('output_mode', 'device', 'wav_path', 'source',
+                  'video_source', 'camera', 'screen_target', 'profile',
+                  'mono_video_side', 'preview', 'source_audio',
+                  'source_audio_device', 'source_audio_input_side')),
+        ('Playback', ('source_passes', 'frames', 'seconds', 'rotation',
+                      'mirror', 'video_live')),
+        ('Sound details', ('channels', 'rate', 'speed', 'source_audio_gain',
+                           'source_audio_delay_ms')),
+        ('Capture details', ('capture_fps', 'aspect_layout', 'screen_backend',
+                             'region', 'ffmpeg_input', 'capture_width',
+                             'capture_filter')),
         ('Picture encode', ('dct_encode', 'pixel_encode', 'pixel_detail',
                             'pixel_grid', 'luma_adjust',
                             'linear_preshrink', 'luma_adjust_linear', 'clip_aware',
@@ -1838,9 +1846,9 @@ class SenderGui:
         ('Downscale and sharpness', (
             'dct_kernel', 'dct_preshrink', 'dct_sharpen',
             'dct_sharpen_strength', 'dct_clarity', 'dct_chroma_gain')),
-        ('Capture', ('screen_backend', 'region', 'ffmpeg_input',
-                     'capture_width', 'capture_filter')),
     )
+    # What most sends need. Every other section starts folded.
+    ALWAYS_OPEN = ('Live controls', 'Send')
     # Cell widths in grid columns: long values take the whole line, a few
     # take two cells, everything else (numbers, short pickers, on/off) one.
     FULL_WIDTH_FIELDS = (
@@ -1935,13 +1943,14 @@ class SenderGui:
             'dct_clarity': '0',
             'dct_chroma_gain': '1',
             'dct_preshrink': '4',
-            'collapsed_sections': [],
+            'open_sections': [],
             'dct_kernel': default_kernel_for_profile(DEFAULT_PROFILE),
             'dct_kernel_params': {},
             'matched_nested_test': False,
             'nested_test_tables': str(DEFAULT_TABLE_PATH),
             'aspect_layout': 'auto',
         }
+        self._defaults = dict(self.settings)
         self.notice = 'Choose an output device, capture source, and profile.'
         # Playback of a video file: the sender's last report while it runs,
         # and the saved positions Start resumes from.
@@ -2402,18 +2411,27 @@ class SenderGui:
         return result
 
     def _collapsed(self):
-        return {title for title in self.settings.get('collapsed_sections') or ()
-                if title != 'Live controls'}
+        opened = self.settings.get('open_sections') or ()
+        return {title for title, _group in self.SECTIONS
+                if title not in self.ALWAYS_OPEN and title not in opened}
 
     def _toggle_section(self, title):
-        if title == 'Live controls':
+        if title in self.ALWAYS_OPEN:
             return
-        hidden = self._collapsed()
-        hidden.symmetric_difference_update({title})
-        self.settings['collapsed_sections'] = sorted(hidden)
-        self.scroll = 0 if self.scroll > 0 and title in hidden else self.scroll
+        opened = set(self.settings.get('open_sections') or ())
+        opened.symmetric_difference_update({title})
+        self.settings['open_sections'] = sorted(opened)
         self._persist_preferences()
         self.dirty = True
+
+    def _changed(self, shown):
+        """Labels of the settings that are not at their default, so that a
+        folded section does not hide them."""
+        defaults = {**self._defaults, 'dct_kernel':
+                    default_kernel_for_profile(self.settings['profile'])}
+        return [self._button_label(dest) for dest in shown
+                if dest in defaults and
+                self.settings.get(dest) != defaults[dest]]
 
     def _visible_fields(self):
         """Shown settings in page order (also the keyboard order); a folded
@@ -2471,6 +2489,9 @@ class SenderGui:
             items.extend(('line', line) for line in self._pack(shown, columns))
             if title == 'Live controls' and self.process is not None:
                 items.append(('note', 'Stop to change the settings below'))
+            if (title == 'Send' and
+                    self.settings.get('profile') == V8_PROFILE):
+                items.append(('hint', V8_HINT))
         return items
 
     def _item_height(self, kind):
@@ -2503,7 +2524,12 @@ class SenderGui:
         return 0
 
     def _scroll_to(self, dest, size=None):
-        """Scroll the setup page so the line holding dest is in view."""
+        """Scroll the setup page so the line holding dest is in view, in its
+        section unfolded."""
+        for title, shown in self._setup_sections():
+            if dest in shown and title in self._collapsed():
+                self.settings['open_sections'] = sorted(
+                    {*(self.settings.get('open_sections') or ()), title})
         size = size or (self.width, self.height)
         items = self._setup_items(size[0])
         room = self._setup_room(size)
@@ -3778,7 +3804,8 @@ class SenderGui:
 
     def _render_header(self, draw, small, title, y, width, collapsible=True):
         left = 24
-        if collapsible and title != 'Live controls':
+        folded = False
+        if collapsible and title not in self.ALWAYS_OPEN:
             folded = title in self._collapsed()
             draw.text((left, y+6), '▸' if folded else '▾', font=small,
                       fill=(134, 169, 188))
@@ -3787,6 +3814,14 @@ class SenderGui:
                 self.GUTTER, y, width-self.GUTTER, y+self.HEADER_HEIGHT)
         draw.text((left, y+6), title, font=small, fill=(229, 237, 243))
         label_right = left+int(_width(small, title))+12
+        changed = (self._changed(dict(self._setup_sections()).get(title, ()))
+                   if folded else ())
+        if changed:
+            text = _fit('changed: '+', '.join(changed), small,
+                        width-self.GUTTER-label_right-20)
+            draw.text((label_right, y+6), text, font=small,
+                      fill=(238, 182, 125))
+            label_right += int(_width(small, text))+12
         draw.line((label_right, y+14, width-self.GUTTER, y+14),
                   fill=(47, 68, 83), width=1)
 
@@ -3803,9 +3838,10 @@ class SenderGui:
         for kind, payload in items[self.scroll:self.scroll+count]:
             if kind == 'header':
                 self._render_header(draw, small, payload, y, width)
-            elif kind == 'note':
+            elif kind in ('note', 'hint'):
                 draw.text((24, y+5), payload, font=small,
-                          fill=(238, 182, 125))
+                          fill=(238, 182, 125) if kind == 'note' else
+                          (145, 218, 170))
             else:
                 for dest, column, span in payload:
                     self._render_cell(
@@ -3889,7 +3925,8 @@ class SenderGui:
             self.hits['browse:'+dest] = browse
             edge = browse[0]-8
             field_right = browse[0]-4
-        if dest in self.MATCH_FIELDS:
+        if (dest in self.MATCH_FIELDS and
+                self.settings['profile'] != V8_PROFILE):
             # Not signalled on the wire: the receiver must be set the same.
             tag_width = int(_width(small, 'match'))+14
             tag = (edge-tag_width, top+5, edge, bottom-5)

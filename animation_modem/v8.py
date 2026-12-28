@@ -20,10 +20,9 @@ from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
-VERSION = 1                      # must match VERSION in native/v8/src/lib.rs
+VERSION = 2                      # must match VERSION in native/v8/src/lib.rs
 PACKET = 3920
 META = 5
-STAGE_NAMES = ('none', 'basic', 'tape', 'full')
 # Loop details take turns, one kind per packet (V7 hides them in its checksum).
 LOOP_NONE, LOOP_FRAMES, LOOP_PHASE = 0, 1, 2
 INDEX_DOWN = 0x8000
@@ -126,7 +125,7 @@ def _address(array):
 
 def pack_details(aspect_code, source_index, loop=None, direction=1, turn=0):
     """The five bytes in front of the picture: aspect (3 bits), screen bit,
-    plan (set by the library), loop kind (3 bits), direction and index + 1 as
+    plan (2 bits, set by the library), loop kind (2 bits), direction and index + 1 as
     in V7's metadata, and the loop length or phase."""
     kind, field = LOOP_NONE, 0
     if loop is not None:
@@ -154,7 +153,7 @@ class Details:
 def unpack_details(raw):
     index = raw[1] << 8 | raw[2]
     return Details(raw[0] >> 5, bool(raw[0] >> 4 & 1), (index & 0x7fff)-1,
-                   -1 if index & INDEX_DOWN else 1, raw[0] & 7,
+                   -1 if index & INDEX_DOWN else 1, raw[0] & 3,
                    raw[3] << 8 | raw[4])
 
 

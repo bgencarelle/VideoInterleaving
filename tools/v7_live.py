@@ -3015,6 +3015,17 @@ class _AdaptiveProfileDecoder:
     def profile_name(self):
         return self._mode_names[self.active_mode]
 
+    def picture_input(self, probes, whole):
+        """The input whose level the window shows between packets.
+
+        For a mono profile that is the picture's own channel. The whole input
+        averages in the other one, which when silent reads as twice the gain.
+        """
+        if (self.active_mode in self.mono_status_modes and
+                self.active_side in range(len(probes))):
+            return probes[self.active_side].input
+        return whole
+
     @property
     def candidate_name(self):
         if self.candidate is None:
@@ -4345,7 +4356,8 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                  (f' · candidate {meter["profile_candidate"]} '
                   f'×{meter["profile_streak"]}/3'
                   if meter['profile_candidate'] else '')),
-                f'foundation {meter["quality"]}',
+                (meter['quality'] if meter['quality'].startswith('V8') else
+                 f'foundation {meter["quality"]}'),
                 f'pulse {pulse_text}   speed {speed_text}',
                 f'audio {playback_text}',
                 f'timing {timing_text}',
@@ -4827,9 +4839,13 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
             if (decode_audio is not None and
                     not adaptive_profile.claim(decision)):
                 decode_audio = None
-        meter['input_fps'] = decode_input.incoming_fps(now)
-        meter['polarity'] = decode_input.polarity
-        meter['auto_gain'] = decode_input.gain
+        metered = decode_input
+        if decode_audio is None and profile_probes is not None:
+            metered = adaptive_profile.picture_input(
+                profile_probes, live_input)
+        meter['input_fps'] = metered.incoming_fps(now)
+        meter['polarity'] = metered.polarity
+        meter['auto_gain'] = metered.gain
         if decode_audio is None:
             if audio is not None:
                 live_input.decoded()
@@ -5050,6 +5066,7 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
             meter['playback_speed'] = (
                 incoming_fps/P.PULSE_FPS if incoming_fps > 0 else speed)
             meter['quality'] = (
+                result.diag['v8_quality'] if 'v8_quality' in result.diag else
                 f'head {result.diag.get("head_confidence", 0):.2f}/'
                 f'{result.diag.get("head_coverage", 0):.2f}')
             loop = result.diag.get('loop')
@@ -5127,6 +5144,7 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                         latest, latest_grids, meter['aspect'],
                         pixel_shapes=result.diag.get('pixel_shapes'),
                         luma_room=result.diag.get('luma_room'),
+                        finished=result.diag.get('finished_pixels', False),
                         capture_end=capture_position(
                             absolute_arrival+P.PULSE_FRAME*packet_scale))
                     shown_times.append(time.monotonic())

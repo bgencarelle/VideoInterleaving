@@ -10,7 +10,7 @@ ADAPTIVE_NESTED_MODE = ADAPTIVE_MONO_MODE
 SEND_PROFILES = (
     ('Stereo · Aspect Fold 500 · recommended', 'aspect-fold-500'),
     ('Mono · Aspect Fold 500 · legacy-compatible', 'aspect-mono-500'),
-    ('Mono · V8 · more detail, needs libaom', V8_PROFILE),
+    ('Mono · V8 · sharpest, sound on the other channel', V8_PROFILE),
     ('Mono · Legacy nested', 'aspect-mono-nested'),
     ('Stereo · Legacy nested', 'stereo-nested'),
     ('Mono · Adaptive nested', 'adaptive-mono-nested'),

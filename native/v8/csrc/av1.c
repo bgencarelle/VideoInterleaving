@@ -44,7 +44,7 @@ void *v8_enc_open(int w, int h, int speed, int usage, int tune) {
     if (!aom_img_alloc(&e->picture, AOM_IMG_FMT_I42016, w, h, 16)) { aom_codec_destroy(&e->codec); free(e); return 0; }
     e->picture.bit_depth = BITS;
     const int settings[][2] = {
-        {AOME_SET_CPUUSED, speed}, {AV1E_SET_ENABLE_ORDER_HINT, 0}, {AV1E_SET_ENABLE_CDEF, 0},
+        {AOME_SET_CPUUSED, speed}, {AV1E_SET_ENABLE_ORDER_HINT, 0}, {AV1E_SET_ENABLE_CDEF, 1},
         {AV1E_SET_ENABLE_RESTORATION, 0}, {AV1E_SET_DELTAQ_MODE, 0}, {AV1E_SET_TUNE_CONTENT, AOM_CONTENT_DEFAULT},
         {AOME_SET_TUNING, tune}, {AV1E_SET_ENABLE_GLOBAL_MOTION, 0}, {AV1E_SET_ENABLE_WARPED_MOTION, 0},
         {AV1E_SET_ENABLE_OBMC, 0}, {AV1E_SET_ENABLE_TPL_MODEL, 0}, {AOME_SET_ENABLEAUTOALTREF, 0},

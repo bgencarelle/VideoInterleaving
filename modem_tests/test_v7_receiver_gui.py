@@ -14,7 +14,7 @@ from tools import v7_live
 from tools.v7_gl_viewer import (DISPLAY_MODES, FLOAT_FRAGMENT_SHADER,
                                 DCT_RECONSTRUCTION_MODES,
                                 FRAGMENT_SHADER, VERTEX_SHADER)
-from tools.v7_receiver_gui import (ROOT, OptionField, ReceiverGui, _make_fields,
+from tools.v7_receiver_gui import (ROOT, CONFIG_SECTIONS, OptionField, ReceiverGui, _make_fields,
                                    _image_only_viewport,
                                    FULLSCREEN_TOOLBAR_EDGE,
                                    FULLSCREEN_TOOLBAR_HIDE_SECONDS,
@@ -483,11 +483,9 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         fields = {field.dest: field for field in gui.fields
                   if field.action is not None}
         sections = dict(gui._config_sections())
-        live = {gui.fields[index].dest for index in sections['Live controls']}
-        wire = {gui.fields[index].dest for index in sections['Wire']}
-        self.assertNotIn('aspect_layout', live)
+        only = {gui.fields[index].dest for index in sections['V7 only']}
+        self.assertIn('aspect_layout', only)
         # The tail is the profile's, not a setting (fixes list item 9).
-        self.assertEqual(wire, {'aspect_layout'})
         self.assertNotIn('aspect_tail', fields)
         fields['device'].value = 3
         args = gui._build_arguments()
@@ -499,6 +497,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
     def test_display_grain_is_a_basic_display_choice_off_by_default(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser,
                           (('test input device', 3),))
+        gui.open_sections.update(dict(CONFIG_SECTIONS))
         field = next(item for item in gui.fields
                      if item.label == 'Display grain')
         self.assertEqual(field.value, 'off')
@@ -549,6 +548,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
     def test_pixel_display_is_a_toggle_that_locks_the_other_display_choices(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser,
                           (('test input device', 3),))
+        gui.open_sections.update(dict(CONFIG_SECTIONS))
         by_label = {field.label: field for field in gui.fields}
         pixel = by_label['Pixel display']
         smooth = [by_label[label] for label in (
@@ -596,6 +596,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
     def test_edge_reconstruction_is_a_basic_display_choice_on_by_default(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser,
                           (('test input device', 3),))
+        gui.open_sections.update(dict(CONFIG_SECTIONS))
         field = next(item for item in gui.fields
                      if item.label == 'Edge reconstruction')
         self.assertEqual(field.value, 'on')
@@ -718,12 +719,11 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser, ())
         self.assertFalse(hasattr(gui, 'advanced_options'))
         sections = dict(gui._config_sections())
-        live = {gui.fields[index].dest for index in sections['Live controls']}
-        self.assertIn('device', {gui.fields[index].dest
-                                 for index in sections['Input']})
-        self.assertIn('DCT reconstruction', live)
-        self.assertNotIn('aspect_tail', live)
-
+        self.assertEqual([gui.fields[index].dest for index in sections['Receive']],
+                         ['device', 'read', 'audio_output_device',
+                          'audio_volume', 'audio_muted'])
+        self.assertEqual(gui._config_field_indexes(), sections['Receive'])
+        gui.open_sections.update(sections)
         shown = {gui.fields[index].dest
                  for index in gui._config_field_indexes()}
         self.assertTrue(HIDDEN_DECODE_OPTIONS.isdisjoint(shown))
@@ -738,6 +738,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
     def test_dct_reconstruction_is_a_display_only_basic_choice(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser,
                           (('test input device', 3),))
+        gui.open_sections.update(dict(CONFIG_SECTIONS))
         field = next(field for field in gui.fields
                      if field.label == 'DCT reconstruction')
         self.assertIn(gui.fields.index(field), gui._config_field_indexes())
@@ -940,6 +941,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
 
     def test_compact_setup_uses_space_above_help_and_footer(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser, ())
+        gui.open_sections.update(dict(CONFIG_SECTIONS))
 
         gui._canvas((520, 400))
 
@@ -1422,6 +1424,10 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
                 (('test input device', 3),),
                 preference_path='unused-preferences.json')
 
+    def _open_gui(self):
+        return self._gui({'open_sections': [
+            title for title, _keys in CONFIG_SECTIONS]})
+
     def _show(self, gui, index):
         gui._scroll_to(index, self.SIZE)
         gui._canvas(self.SIZE)
@@ -1467,7 +1473,7 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
             self.assertEqual(self._values(gui), before, field.label)
 
     def test_cells_share_lines_and_do_not_overlap(self):
-        gui = self._gui()
+        gui = self._open_gui()
         items = gui._config_items(self.SIZE[0])
         self.assertTrue(any(kind == 'line' and len(payload) > 1
                             for kind, payload in items))
@@ -1486,13 +1492,14 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
         self.assertLess(gui._columns(640), gui._columns(960))
 
     def test_settings_are_named_sections_without_a_toggle(self):
-        gui = self._gui()
+        gui = self._open_gui()
         gui._canvas(self.SIZE)
         self.assertNotIn('advanced_toggle', gui.hits)
         items = gui._config_items(self.SIZE[0])
         headers = [payload for kind, payload in items if kind == 'header']
-        self.assertEqual(headers, ['Live controls', 'Input', 'Wire',
-                                   'Startup view', 'Output and logging'])
+        self.assertEqual(headers, ['Receive', 'Display', 'Sound details',
+                                   'V7 only', 'Startup view',
+                                   'Output and logging'])
         shown = {index for kind, payload in items if kind == 'line'
                  for index, _column, _span in payload}
         self.assertEqual(shown, set(range(len(gui.fields))))
@@ -1514,7 +1521,7 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
         self.assertIn('option:0', gui.hits)
 
     def test_keyboard_walks_every_setting_and_flips_a_button(self):
-        gui = self._gui()
+        gui = self._open_gui()
         order = gui._config_field_indexes()
         gui.selected = order[0]
         for expected in order[1:]:
@@ -1530,7 +1537,7 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
 
     def test_setup_page_scrolls_by_line_when_it_does_not_fit(self):
         size = (720, 480)
-        gui = self._gui()
+        gui = self._open_gui()
         gui.width, gui.height = size
         items = gui._config_items(size[0])
         room = gui._config_room(size)
@@ -1545,7 +1552,7 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
                 self.assertLessEqual(rect[3], size[1]-gui._footer_height(size[0]))
 
     def test_default_window_can_scroll_through_file_and_input_controls(self):
-        gui = self._gui()
+        gui = self._open_gui()
         items = gui._config_items(self.SIZE[0])
         self.assertIn('read', {field.dest for field in gui.fields})
         self.assertIn('channels', {field.dest for field in gui.fields})
@@ -1569,28 +1576,41 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
         self.assertEqual(title, 'Output and logging')
         self.assertEqual(indexes[-1], len(gui.fields)-1)
 
-    def test_live_section_holds_exactly_what_changes_while_receiving(self):
+    def test_exactly_these_settings_change_while_receiving(self):
         gui = self._gui()
-        title, indexes = gui._config_sections()[0]
-        self.assertEqual(title, 'Live controls')
-        self.assertEqual(
-            {gui.fields[index].dest for index in indexes},
-            {'audio_output_device', 'audio_volume', 'audio_muted',
+        live = {index for index, field in enumerate(gui.fields)
+                if field.dest in {'audio_output_device', 'audio_volume', 'audio_muted',
              'noise_guard', 'freewheel_seconds', 'show_sync_warning', 'Pixel display',
              'Display upscaler', 'DCT reconstruction', 'Display grain',
              'Edge reconstruction', 'Edge strength', 'Colour detail',
-             'Output dither'})
+             'Output dither'}}
+        self.assertEqual(len(live), 14)
         gui.started = True
-        live = set(indexes)
         for index, field in enumerate(gui.fields):
             self.assertEqual(gui._runtime_locked(field), index not in live,
                              field.dest)
         notes = [payload for kind, payload in gui._config_items(self.SIZE[0])
                  if kind == 'note']
-        self.assertEqual(notes, ['Stop to change the settings below'])
+        self.assertEqual(notes, ['Stop to change the grey settings'])
         gui.started = False
         self.assertFalse(any(gui._runtime_locked(field)
                               for field in gui.fields))
+
+    def test_sections_fold_and_name_what_is_not_at_its_default(self):
+        gui = self._gui()
+        upscaler = next(index for index, field in enumerate(gui.fields)
+                        if field.dest == 'Display upscaler')
+        dither = gui._field('Output dither')
+        self.assertNotIn(upscaler, gui._config_field_indexes())
+        self.assertEqual(gui._changed('Display'), [])
+        dither.value = False
+        self.assertEqual(gui._changed('Display'), ['Output dither'])
+        gui._canvas(self.SIZE)
+        self.assertNotIn('section:Receive', gui.hits)
+        with patch('tools.v7_receiver_gui._save_preferences') as save:
+            self._click(gui, gui.hits['section:Display'])
+        self.assertEqual(save.call_args[0][0]['open_sections'], ['Display'])
+        self.assertIn(upscaler, gui._config_field_indexes())
 
     def test_adaptive_table_path_is_locked_while_receiving(self):
         gui = self._gui()
@@ -1611,7 +1631,7 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
         self.assertIn('locked', gui.notice)
 
     def test_grid_collapses_to_one_column_in_a_narrow_window(self):
-        gui = self._gui()
+        gui = self._open_gui()
         self.assertEqual(gui._columns(960), 3)
         self.assertEqual(gui._columns(400), 1)
         for kind, payload in gui._config_items(400):

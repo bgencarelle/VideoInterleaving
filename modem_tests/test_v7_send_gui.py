@@ -28,6 +28,14 @@ from tools.v7_send_gui import (FIELD_HELP, SOURCE_CHOICES, InputDevice,
                                  _clipboard_text, _restore_sender_settings)
 
 
+class OpenSenderGui(SenderGui):
+    """The sender window with every section of the setup page open."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.settings['open_sections'] = [title for title, _ in self.SECTIONS]
+
+
 def section_of(gui, dest):
     """The title of the setup section that holds a setting."""
     return next((title for title, group in gui.SECTIONS if dest in group),
@@ -159,7 +167,7 @@ class SenderGuiTests(unittest.TestCase):
 
         self.assertEqual([device.name for device in devices], ['Output'])
         self.assertEqual(devices[0].index, 1)
-        gui = SenderGui(devices)
+        gui = OpenSenderGui(devices)
         self.assertIsNone(gui.settings['device'])
 
     def test_input_device_picker_lists_only_input_capable_devices(self):
@@ -194,7 +202,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(device_rate_text(self.device),
                          f'{self.device.default_rate/1000:g} kHz · OS setting')
         self.assertEqual(device_rate_text(None), 'OS setting')
-        self.assertIn('rate', SenderGui(self.devices)._visible_fields())
+        self.assertIn('rate', OpenSenderGui(self.devices)._visible_fields())
 
     def test_folded_default_builds_sender_cli_without_verbose_logging(self):
         command = build_command(self.settings, self.devices, self.sd)
@@ -333,7 +341,7 @@ class SenderGuiTests(unittest.TestCase):
         self.sd.check_input_settings.assert_called_once()
 
     def test_mono_video_audio_device_is_available_for_every_capture_source(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(profile='mono-colour-500', source_audio='device')
         for _label, source in (
                 ('Camera', 'camera'), ('Screen', 'screen'),
@@ -346,7 +354,7 @@ class SenderGuiTests(unittest.TestCase):
 
     def test_video_audio_source_and_input_pickers_are_clickable(self):
         audio_device = InputDevice(8, 'Loopback', 2, 48000)
-        gui = SenderGui(self.devices, audio_devices=(audio_device,))
+        gui = OpenSenderGui(self.devices, audio_devices=(audio_device,))
         gui.settings.update(source='video', video_source='clip.mp4',
                             profile='mono-colour-500')
 
@@ -385,7 +393,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui.settings['source_audio_input_side'], 'left')
 
     def test_output_picker_refreshes_hotplugged_devices_without_defaulting(self):
-        gui = SenderGui(())
+        gui = OpenSenderGui(())
         new_device = OutputDevice(7, 'New interface', 2, 48000)
 
         with patch('tools.v7_send_gui.output_devices',
@@ -400,7 +408,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui.dropdown, 'device')
 
     def test_background_device_refresh_adds_devices_without_fallback(self):
-        gui = SenderGui(())
+        gui = OpenSenderGui(())
         gui.settings.update(source='camera',
                             camera='avfoundation:Disconnected camera')
         output = OutputDevice(7, 'New interface', 2, 48000)
@@ -421,7 +429,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertIn('unavailable', gui.notice)
 
     def test_advanced_downscaler_picker_is_visible_and_selectable(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(source='video', profile='fold-500',
                             dct_encode=False)
         gui._scroll_to('perceptual_resize')
@@ -446,7 +454,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui.settings['perceptual_resize'], 'gamma-detail')
 
     def test_pillow_encoder_filter_is_box_for_every_profile(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         # Both choices are Box, so the field is not shown at all.
         self.assertNotIn('encode_filter', gui._visible_fields())
         # Direct DCT encode ignores the capture scaler and width.
@@ -493,7 +501,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(args.capture_filter, 'lanczos')
 
     def test_mono_video_side_selector_is_visible_only_for_that_profile(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         self.assertNotIn('mono_video_side', gui._visible_fields())
 
         gui.settings.update(profile='mono-colour-500', mono_video_side='right')
@@ -630,7 +638,7 @@ class SenderGuiTests(unittest.TestCase):
                     validate_settings(settings, self.devices, self.sd)
 
     def test_direct_dct_fields_are_advanced_and_exclusive_with_downscaler(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings['device'] = 3
         self.assertTrue(gui.settings['dct_encode'])     # the default
         self.assertEqual(section_of(gui, 'dct_encode'), 'Picture encode')
@@ -662,12 +670,12 @@ class SenderGuiTests(unittest.TestCase):
     def test_direct_dct_settings_are_saved_and_restored(self):
         from tools.v7_send_gui import (_restore_sender_settings,
                                        _serialize_sender_settings)
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(dct_encode=True, dct_sharpen='usm',
                             dct_sharpen_strength='0.4', dct_clarity='0.3',
                             dct_chroma_gain='1.2')
         saved = json.loads(json.dumps(_serialize_sender_settings(gui.settings)))
-        restored = SenderGui(self.devices)
+        restored = OpenSenderGui(self.devices)
         _restore_sender_settings(restored.settings, saved)
         for key in ('dct_encode', 'dct_sharpen', 'dct_sharpen_strength',
                     'dct_clarity', 'dct_chroma_gain'):
@@ -689,7 +697,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertNotIn('--aspect-layout', command)
 
     def test_aspect_fold_fields_are_advanced_and_profile_specific(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings['device'] = 3
         gui._assign('profile', 'fold-500')
         self.assertNotIn('aspect_layout', gui._visible_fields())
@@ -700,7 +708,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertNotIn('aspect_tail', visible)
         self.assertIn('dct_encode', visible)
         self.assertEqual(gui._value_label('aspect_layout'), 'Auto · source aspect')
-        self.assertEqual(section_of(gui, 'aspect_layout'), 'Wire profile')
+        self.assertEqual(section_of(gui, 'aspect_layout'), 'Capture details')
 
     def test_aspect_mono_profile_forwards_layout_and_mono_routing_only(self):
         self.settings.update(profile='aspect-mono-500', aspect_layout='4:3',
@@ -714,7 +722,7 @@ class SenderGuiTests(unittest.TestCase):
         v7_live._apply_profile_option(args)
         self.assertTrue(args.aspect_mono and args.experimental_mono_fold)
 
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings['device'] = 3
         gui._assign('profile', 'aspect-mono-500')
         visible = gui._visible_fields()
@@ -729,7 +737,7 @@ class SenderGuiTests(unittest.TestCase):
         self.settings['clip_aware'] = True
         command = build_command(self.settings, self.devices, self.sd)
         self.assertTrue(v7_live.parser().parse_args(command[2:]).clip_aware_encode)
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings['device'] = 3
         self.assertFalse(gui.settings['clip_aware'])
         self.assertEqual(section_of(gui, 'clip_aware'), 'Picture encode')
@@ -747,7 +755,7 @@ class SenderGuiTests(unittest.TestCase):
                     args.linear_preshrink,
                     tuple(sorted(v7_live._dct_encode_options(args).items())))
 
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(device=3, source='video', video_source='clip.mp4')
         command = build_command(gui.settings, self.devices, self.sd)
         bare = ['send', '--device', '3', '--source', 'video']
@@ -777,7 +785,7 @@ class SenderGuiTests(unittest.TestCase):
                              resolved(bare+['--profile', name]))
 
     def test_luma_adjustment_is_on_with_direct_dct_and_reaches_the_cli(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         self.assertTrue(gui.settings['luma_adjust'])
         self.assertIn('luma_adjust', gui._visible_fields())
         gui.settings['dct_encode'] = False
@@ -956,7 +964,7 @@ class SenderGuiTests(unittest.TestCase):
         capture.close.assert_called_once_with()
 
     def test_screen_target_picker_opens_and_selects_screen_targets(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings['source'] = 'screen'
         targets = (
             ScreenTarget('Display 1 · 1920×1080 · (0,0)',
@@ -981,7 +989,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui._value_label('screen_target'), targets[1].label)
 
     def test_capture_picker_enumerates_only_when_opened(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(source='camera')
         with patch('tools.v7_send_gui.enumerate_camera_sources',
                    return_value=(('USB camera', 'v4l2:/dev/video0'),)) as list_devices:
@@ -993,7 +1001,7 @@ class SenderGuiTests(unittest.TestCase):
             list_devices.assert_called_once_with()
 
     def test_empty_camera_picker_shows_a_notice_without_opening_blank_menu(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings['source'] = 'camera'
 
         with patch('tools.v7_send_gui.enumerate_camera_sources',
@@ -1004,7 +1012,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertIn('No camera sources', gui.notice)
 
     def test_keyboard_camera_picker_starts_at_selected_item_and_moves_focus(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(source='camera', camera='avfoundation:Camera 1')
         choices = (('Camera 0', 'avfoundation:Camera 0'),
                    ('Camera 1', 'avfoundation:Camera 1'),
@@ -1029,7 +1037,7 @@ class SenderGuiTests(unittest.TestCase):
                          'avfoundation:Capture card')
 
     def test_camera_start_reenumerates_and_rejects_stale_picker_values(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(source='camera', camera='avfoundation:4')
 
         with patch('tools.v7_send_gui.enumerate_camera_sources',
@@ -1044,7 +1052,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertIn('reopen the camera picker', gui.notice)
 
     def test_camera_start_uses_freshly_enumerated_name_selection(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(source='camera',
                             camera='avfoundation:HDMI Capture Card')
         child = Mock()
@@ -1066,7 +1074,7 @@ class SenderGuiTests(unittest.TestCase):
         thread.return_value.start.assert_called_once_with()
 
     def test_fractional_scroll_moves_sender_dropdown_and_zero_does_nothing(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.dropdown = 'source'
         gui.dropdown_scroll = 2
 
@@ -1077,7 +1085,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui.dropdown_scroll, 1)
 
     def test_video_and_camera_pick_controls_are_visible_and_clickable(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(source='video')
         gui._canvas((960, 720))
         self.assertIn('browse:video_source', gui.hits)
@@ -1109,7 +1117,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui.settings['camera'], 'v4l2:/dev/video0')
 
     def test_video_source_accepts_control_v_and_command_v_paste(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings['source'] = 'video'
         gui.selected = 'video_source'
         gui.editing = True
@@ -1148,7 +1156,7 @@ class SenderGuiTests(unittest.TestCase):
                 gui.editing = True
 
     def test_right_click_pastes_into_video_source_field(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings['source'] = 'video'
         gui._canvas((960, 720))
         rect = gui.hits['field:video_source']
@@ -1207,7 +1215,7 @@ class SenderGuiTests(unittest.TestCase):
             encoding='utf-8', errors='replace', timeout=10, check=False)
 
     def test_pixel_choices_open_as_dropdowns(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(profile='aspect-fold-500', dct_encode=False,
                             pixel_encode=True)
         for dest in ('pixel_detail', 'pixel_grid'):
@@ -1218,7 +1226,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertNotIn('pixel_grid', gui._visible_fields())
 
     def test_capture_fps_is_a_basic_gui_dropdown(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings['source'] = 'camera'
         gui.settings['camera'] = 'v4l2:/dev/video2'
         with patch('tools.v7_send_gui.enumerate_capture_fps', return_value=(
@@ -1329,7 +1337,7 @@ class SenderGuiTests(unittest.TestCase):
                 ['send', '--profile', 'mono-slices'])
 
     def test_profile_picker_lists_every_profile_and_aspect_fold_default(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         self.assertEqual(gui.settings['profile'], 'aspect-fold-500')
         self.assertTrue(gui.settings['dct_encode'])
         self.assertFalse(hasattr(gui, 'advanced'))
@@ -1356,10 +1364,10 @@ class SenderGuiTests(unittest.TestCase):
         self.assertNotIn('--no-eof-marker', send_help)
 
     def test_gui_hides_irrelevant_source_fields_and_renders_canvas(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(device=3, source='screen')
         visible = gui._visible_fields()
-        self.assertEqual(section_of(gui, 'screen_backend'), 'Capture')
+        self.assertEqual(section_of(gui, 'screen_backend'), 'Capture details')
         self.assertIn('screen_target', visible)
         self.assertNotIn('video_source', visible)
         self.assertIn('preview', visible)
@@ -1389,7 +1397,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui._canvas((720, 480)).size, (720, 480))
 
     def test_live_canvas_renders_selected_source_or_resized_preview(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.page = 'live'
         gui.settings['preview'] = 'window'
         gui.settings['preview_stage'] = 'source'
@@ -1418,7 +1426,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertIs(gui.preview_image, source)
 
     def test_preview_receiver_retains_both_stages_for_live_selection(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         process = object()
         receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         receiver.bind(('127.0.0.1', 0))
@@ -1461,7 +1469,7 @@ class SenderGuiTests(unittest.TestCase):
             sender.close()
 
     def test_preview_worker_error_is_propagated_to_the_live_panel(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.events.put(('line', json.dumps({
             'status': 'image_preview_error',
             'message': 'ValueError: invalid frame',
@@ -1472,7 +1480,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui.preview_error, 'ValueError: invalid frame')
 
     def test_invalid_preview_jpeg_reports_decode_error_to_live_panel(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         process = object()
         receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         receiver.bind(('127.0.0.1', 0))
@@ -1500,7 +1508,7 @@ class SenderGuiTests(unittest.TestCase):
             sender.close()
 
     def test_image_preview_receiver_lifecycle_follows_sender_process(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(device=3, source='screen', preview='window',
                             preview_stage='resized')
         child = Mock()
@@ -1523,7 +1531,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertIsNone(gui._preview_socket)
 
     def test_live_change_source_stops_then_opens_source_picker(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.page = 'live'
         gui.process = object()
         gui.settings.update(source='video', video_source='clip.mp4',
@@ -1556,7 +1564,7 @@ class SenderGuiTests(unittest.TestCase):
             path = Path(temporary)/'sender.json'
             output = OutputDevice(3, 'Stable output', 2, 48000, 'Test API')
             audio = InputDevice(8, 'Stable input', 2, 44100, 'Test API')
-            gui = SenderGui((output,), audio_devices=(audio,),
+            gui = OpenSenderGui((output,), audio_devices=(audio,),
                             preference_path=path)
             gui.settings.update(
                 device=3, source='video', video_source='clip with spaces.mp4',
@@ -1566,7 +1574,7 @@ class SenderGuiTests(unittest.TestCase):
                 source_audio_input_side='right')
             gui._persist_preferences()
 
-            restored = SenderGui(
+            restored = OpenSenderGui(
                 (OutputDevice(17, 'Stable output', 2, 96000, 'Test API'),),
                 audio_devices=(InputDevice(
                     23, 'Stable input', 2, 48000, 'Test API'),),
@@ -1590,7 +1598,7 @@ class SenderGuiTests(unittest.TestCase):
                 'settings': {'encoded_preview': True,
                              'source_audio': 'source'},
             }), encoding='utf-8')
-            gui = SenderGui(self.devices, preference_path=path,
+            gui = OpenSenderGui(self.devices, preference_path=path,
                             restore_preferences=True)
 
         self.assertEqual(gui.settings['preview'], 'window')
@@ -1606,7 +1614,7 @@ class SenderGuiTests(unittest.TestCase):
                              'encode_filter': 'nearest',
                              'source_audio': 'off'},
             }), encoding='utf-8')
-            gui = SenderGui(self.devices, preference_path=path,
+            gui = OpenSenderGui(self.devices, preference_path=path,
                             restore_preferences=True)
 
         # Version 4 reset the profile and Direct DCT encode to the new
@@ -1627,7 +1635,7 @@ class SenderGuiTests(unittest.TestCase):
                                   'hostapi': 'Missing API'},
                 'source_audio_device': None,
             }), encoding='utf-8')
-            gui = SenderGui(self.devices, preference_path=path,
+            gui = OpenSenderGui(self.devices, preference_path=path,
                             restore_preferences=True)
 
         self.assertIsNone(gui.settings['device'])
@@ -1643,7 +1651,7 @@ class SenderGuiTests(unittest.TestCase):
                 'version': 1, 'settings': {'source': 'test'},
                 'output_device': 'not-a-device-identity',
             }), encoding='utf-8')
-            gui = SenderGui(self.devices, preference_path=path,
+            gui = OpenSenderGui(self.devices, preference_path=path,
                             restore_preferences=True)
 
         self.assertIsNone(gui.settings['device'])
@@ -1654,7 +1662,7 @@ class SenderGuiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)/'sender.json'
             path.write_text('{broken', encoding='utf-8')
-            gui = SenderGui(self.devices, preference_path=path,
+            gui = OpenSenderGui(self.devices, preference_path=path,
                             restore_preferences=True)
 
         self.assertIsNone(gui.settings['source'])
@@ -1662,7 +1670,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertIsNone(gui.process)
 
     def test_start_runs_cli_as_child_and_stop_requests_graceful_interrupt(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(device=3, source='screen')
         child = Mock()
         child.poll.return_value = None
@@ -1683,7 +1691,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertTrue(gui.stop_requested)
 
     def test_sender_exit_updates_live_state_and_allows_another_start(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.process = Mock()
         gui.events.put(('line', 'V7 send stopped after 12 frames'))
         gui.events.put(('exit', 0))
@@ -1695,7 +1703,7 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui.lines, ['V7 send stopped after 12 frames'])
 
     def test_brightness_and_gamma_can_be_updated_while_sender_runs(self):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         control = Mock()
         gui.process = SimpleNamespace(stdin=control)
         gui.selected = 'brightness'
@@ -1730,7 +1738,7 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
         self.devices = (OutputDevice(3, 'Test output', 2, 48000),)
 
     def _gui(self, **settings):
-        gui = SenderGui(self.devices)
+        gui = OpenSenderGui(self.devices)
         gui.settings.update(device=3, source='video',
                             video_source='clip.mp4', **settings)
         return gui
@@ -1835,6 +1843,7 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
         headers = [payload for kind, payload in items if kind == 'header']
         self.assertEqual(headers[0], 'Live controls')
         self.assertNotIn('Advanced', headers)
+        self.assertEqual(headers[1], 'Send')
         self.assertEqual(headers, [title for title, _shown in
                                    gui._setup_sections()])
         shown = {dest for kind, payload in items if kind == 'line'
@@ -2023,7 +2032,7 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
             self.assertNotIn('match', SenderGui._button_label(
                 self._gui(), dest).lower())
 
-    def test_aspect_layout_is_in_wire_profile_for_aspect_profiles_and_reaches_cli(self):
+    def test_aspect_layout_is_offered_for_aspect_profiles_and_reaches_cli(self):
         sd = Mock()
         sd.check_output_settings.return_value = None
         for profile in ('aspect-fold-500', 'aspect-mono-500',
@@ -2031,7 +2040,7 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
             with self.subTest(profile=profile):
                 gui = self._gui(profile=profile)
                 self.assertEqual(section_of(gui, 'aspect_layout'),
-                                 'Wire profile')
+                                 'Capture details')
                 self.assertIn('aspect_layout', gui._visible_fields())
                 gui._scroll_to('aspect_layout', self.SIZE)
                 gui._canvas(self.SIZE)
@@ -2112,7 +2121,7 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
                              'video_source': 'clip.mp4'},
                 'output_device': {'name': 'Test output', 'hostapi': ''},
             }), encoding='utf-8')
-            gui = SenderGui(self.devices, preference_path=path,
+            gui = OpenSenderGui(self.devices, preference_path=path,
                             restore_preferences=True)
             self.assertEqual(gui.settings['device'], 3)
             self.assertEqual(gui.settings['profile'], 'aspect-mono-500')

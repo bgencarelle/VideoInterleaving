@@ -136,6 +136,23 @@ class PacketTests(unittest.TestCase):
         self.assertGreater(luma(self._read(lifted)).mean(),
                            luma(self._read(plain)).mean()+.1)
 
+    def test_an_overdriven_recording_keeps_the_tape_picture(self):
+        """Clipped at 62% of its peak: the distortion is found and taken off."""
+        noise = np.random.default_rng(5)
+        for packet in self.packets:
+            bent = np.clip(1.6*packet, -.7, .7)+noise.normal(0, .002, PACKET)
+            picture = self._read(bent)
+            self.assertGreaterEqual(picture.stages, 2)
+
+    def test_header_is_as_loud_as_v7s_and_the_end_mark_is_not(self):
+        """The receiver sets its gain from the header; a loud end mark is bent
+        by a hot tape, which spoils the timing."""
+        for packet in self.packets:
+            self.assertAlmostEqual(float(np.max(np.abs(packet[:280]))),
+                                   transport3.HEADER_ARRIVAL_PEAK, delta=.05)
+            self.assertAlmostEqual(float(np.max(np.abs(packet[-90:]))), .55,
+                                   delta=.05)
+
     def test_details_survive_packing(self):
         loop = v7.LoopInfo(300, 41, True)
         for direction in (-1, 1):
@@ -217,6 +234,30 @@ class LiveToolTests(unittest.TestCase):
         for word in command:
             self.assertNotRegex(word, r'^--(no-)?(dct|pixel|luma|clip|encode|'
                                       r'linear|perceptual|capture-filter)')
+
+    def test_the_window_adds_no_ripples(self):
+        """V8 sends pixels; V7's reconstruction is not for them."""
+        from tools.v7_gl_viewer import dct_reconstruct_planes
+        edge = np.full((80, 104), -.9, np.float32)
+        edge[:, 50:] = .9
+        colour = np.zeros((40, 52), np.float32)
+        for plane, shown in zip((edge, colour, colour), dct_reconstruct_planes(
+                (edge, colour, colour), '4x', edge='on', chroma='guided',
+                finished=True)):
+            np.testing.assert_array_equal(shown, plane)
+        hard = dct_reconstruct_planes((edge, colour, colour), 'pixel',
+                                      finished=True)[0]
+        np.testing.assert_allclose(hard[::8, ::8], edge, atol=1e-5)
+
+    def test_sender_window_says_what_v8_uses(self):
+        from tools import v7_send_gui as gui
+        window = gui.SenderGui()
+        for profile, count in (('v8-mono', 1), ('aspect-mono-500', 0)):
+            window._assign('profile', profile)
+            kinds = [kind for kind, _ in window._setup_items(1000)]
+            self.assertEqual(kinds.count('hint'), count)
+            titles = [title for title, _ in window._setup_sections()]
+            self.assertEqual('Picture encode' in titles, not count)
 
 
 if __name__ == '__main__':

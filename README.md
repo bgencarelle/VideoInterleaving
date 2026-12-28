@@ -200,9 +200,10 @@ way, using the best settings found so far.
 ```
 
 Choose the audio output, the source and press Start. Drop a video file on the
-window to send it.
+window to send it. The other sections are folded; click one to open it. A
+folded section names what is not at its default.
 
-**Wire profile** "Mono · V8" sends a sharper picture on one channel and leaves
+**Profile** "Mono · V8" sends a sharper picture on one channel and leaves
 the other for sound. It needs a small library built once on each computer
 (`./scripts/build_v8.sh`); see [docs/V8.md](docs/V8.md).
 
@@ -234,7 +235,7 @@ To list your audio devices:
 ### Playback, recording and WAV files
 
 In the sender window, **Output mode** chooses live sending, sending while
-recording, or offline WAV export. **Playback and limits** provides packet,
+recording, or offline WAV export. The **Playback** section provides packet,
 duration and video-pass limits, rotation and mirroring. Zero means unlimited
 for live runs; one video pass plays once and stops. Existing pause, seek and
 restart controls remain on the live page.
@@ -269,7 +270,7 @@ for results and the `V7_BLAS_THREADS` override.
 ### Ways to send
 
 The default sends the picture on both channels. You can pick another way with
-`--profile` (in the sender window, it is the Wire profile setting):
+`--profile` (in the sender window, it is the Profile setting):
 
 - `aspect-fold-500`: both channels, the default
 - `aspect-mono-500`: picture on one channel, sound on the other

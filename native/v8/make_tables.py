@@ -18,6 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 TABLE = HERE/'src'/'tables.bin'
 BLOCKS, TONES, HEADER = 13, 95, 288
+PLANS = 4                        # PLANS in src/format.rs
 
 
 def numbers():
@@ -26,6 +27,7 @@ def numbers():
     head = np.zeros(HEADER)
     head[16:272] = T3.profile_preamble(T3.V8_MODE)
     head = fftconvolve(head, firwin(63, 14000, fs=48000, window=('kaiser', 8.6)), 'same')
+    head *= T3.HEADER_ARRIVAL_PEAK/np.abs(head).max()      # as loud as V7's
     return b''.join(np.asarray(part, '<f4').tobytes()
                     for part in (turn.real, turn.imag, head))
 
@@ -36,9 +38,9 @@ def openings():
     lib.v8_opening.argtypes = [ctypes.c_size_t]*3+[ctypes.c_char_p]
     lib.v8_opening.restype = ctypes.c_size_t
     out = []
-    for index in range(8*2*3):
+    for index in range(8*PLANS*3):
         room = ctypes.create_string_buffer(512)
-        count = lib.v8_opening(index//6, index//3 % 2, index % 3, room)
+        count = lib.v8_opening(index//(3*PLANS), index//3 % PLANS, index % 3, room)
         if not count:
             raise SystemExit('libaom would not open')
         out.append(room.raw[:count])
@@ -55,7 +57,7 @@ def main():
             bad += known[place:place+1+size] != ours[:1+ours[0]]
             place += 2+size+known[place+1+size]
         print('libaom agrees with the V8 tables' if not bad else
-              f'libaom writes {bad} of 48 headers differently: V8 cannot send from here')
+              f'libaom writes {bad} of {8*PLANS*3} headers differently: V8 cannot send from here')
         return bool(bad)
     base = numbers()
     TABLE.write_bytes(base)

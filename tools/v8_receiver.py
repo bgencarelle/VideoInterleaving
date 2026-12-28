@@ -13,6 +13,7 @@ from animation_modem import v8
 # Coded grids on each side: 1-2 basic picture, 3-5 what tape carries, and the
 # quiet set for clean copies.
 GRIDS = 5
+STAGE_TEXT = ('nothing readable', 'basic picture', 'tape picture', 'full picture')
 
 
 class V8PacketReader:
@@ -92,6 +93,8 @@ class V8PacketReader:
             'head_confidence': found['main_grids']/GRIDS,
             'head_coverage': found['main_grids']/GRIDS,
             'v8_grids': (found['main_grids'], found['quiet_grids']),
+            'v8_quality': (f'V8 {STAGE_TEXT[picture.stages if picture else 0]} · '
+                           f'{found["main_grids"]}+{found["quiet_grids"]} of 5+5'),
             'encoding_name': 'v8', 'noise': None,
             'metadata_valid': picture is not None, 'displayable': False}
         info.update(frames=1, pulse_frames=1,
@@ -104,6 +107,6 @@ class V8PacketReader:
                     aspect_screen=details.screen_aspect,
                     direction=details.direction, loop=self._loop(details),
                     display_grids=picture.shapes, v8_stage=picture.stages,
-                    v8_quality=v8.STAGE_NAMES[picture.stages])
+                    finished_pixels=True)
         return [P.Result(details.source_index+1, 'received', picture.values,
                          diag)], info

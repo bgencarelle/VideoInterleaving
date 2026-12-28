@@ -1,13 +1,17 @@
 //! Pictures: shrinking the source, and one to three compressed stages, each starting from the one before.
 use crate::av1::{Decoder, Encoder, Planes, Role};
-use crate::format::{openings, size, ROOM};
+use crate::format::{openings, size, PLANS, ROOM};
 use std::time::Instant;
 
 pub const STAGES: usize = 3;
-/// 0 best .. 63: at this step or worse the first stage is too crushed, and the smaller plan is used
-const TOO_COARSE: i32 = 57;
-/// packets between tries to go back to the larger plan
-const RETRY: u32 = 12;
+/// 0 best .. 63: at this step or worse the first stage would look squeezed, and a smaller plan is used
+const TOO_COARSE: i32 = 47;
+/// at this step or better a larger plan may do, which is tried every RETRY packets
+const FINE: i32 = 40;
+const RETRY: u32 = 8;
+/// Brightness is coded at this share of its range, so that colour gets a finer step than brightness: at an
+/// equal step small coloured things come out grey in places.
+pub const LUMA: f32 = 0.5;
 const FULL: f32 = 1023.0;
 
 // ---------------------------------------------------------------- shrinking
@@ -26,11 +30,12 @@ fn rough(rgb: &[u8], h: usize, w: usize, tone: &[f32; 256], need: (usize, usize)
     }
     Rough { h: oh, w: ow, high: h as f64 / f as f64, wide: w as f64 / f as f64, c }
 }
-/// Lanczos weights from `len` samples (true length `span`) to `out`: (first sample, weights)
-fn lanczos(len: usize, span: f64, out: usize) -> Vec<(usize, Vec<f32>)> {
-    let step = span / out as f64; let wide = step.max(1.0); let sinc = |x: f64| if x == 0.0 { 1.0 } else { let p = std::f64::consts::PI * x; p.sin() / p };
-    (0..out).map(|i| { let mid = (i as f64 + 0.5) * step; let a = ((mid - 3.0 * wide + 0.5).floor().max(0.0)) as usize; let b = ((mid + 3.0 * wide + 0.5).floor() as usize).clamp(a + 1, len);
-        let w: Vec<f64> = (a..b).map(|j| { let x = (j as f64 + 0.5 - mid) / wide; if x.abs() < 3.0 { sinc(x) * sinc(x / 3.0) } else { 0.0 } }).collect(); let n: f64 = w.iter().sum();
+/// Shrinking weights from `len` samples (true length `span`) to `out`: (first sample, weights). A cubic (B=0,
+/// C=1/2): as sharp as Lanczos on these small pictures, with half its halo.
+fn shrink(len: usize, span: f64, out: usize) -> Vec<(usize, Vec<f32>)> {
+    let step = span / out as f64; let wide = step.max(1.0); let cubic = |x: f64| if x < 1.0 { (1.5 * x - 2.5) * x * x + 1.0 } else if x < 2.0 { ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 } else { 0.0 };
+    (0..out).map(|i| { let mid = (i as f64 + 0.5) * step; let a = (mid - 2.0 * wide).floor().max(0.0) as usize; let b = ((mid + 2.0 * wide).ceil() as usize).clamp(a + 1, len);
+        let w: Vec<f64> = (a..b).map(|j| cubic(((j as f64 + 0.5 - mid) / wide).abs())).collect(); let n: f64 = w.iter().sum();
         (a, w.iter().map(|x| (x / n) as f32).collect()) }).collect()
 }
 fn resize(a: &[f32], w: usize, down: &[(usize, Vec<f32>)], across: &[(usize, Vec<f32>)], out: &mut [f32]) {
@@ -52,8 +57,8 @@ impl Source {
         if let Some(x) = self.sizes.iter().find(|x| x.0 == s) { return x.1.clone(); }
         let r = &self.rough; let mut o = Planes::new(s.0, s.1); let mut t = vec![0f32; s.0 * s.1];
         for p in 0..3 { let (h, w) = o.shape(p); let t = &mut t[..h * w];
-            resize(&r.c[p], r.w, &lanczos(r.h, r.high, h), &lanczos(r.w, r.wide, w), t);
-            for (o, x) in o.plane_mut(p).iter_mut().zip(t.iter()) { *o = (x * (FULL / 255.0) + 0.5).clamp(0.0, FULL) as u16; } }
+            resize(&r.c[p], r.w, &shrink(r.h, r.high, h), &shrink(r.w, r.wide, w), t); let k = FULL / 255.0 * if p == 0 { LUMA } else { 1.0 };
+            for (o, x) in o.plane_mut(p).iter_mut().zip(t.iter()) { *o = (x * k + 0.5).clamp(0.0, FULL) as u16; } }
         self.sizes.push((s, o.clone())); o
     }
 }
@@ -124,24 +129,30 @@ impl PlanDecoder {
 }
 #[derive(Default, Clone)]
 pub struct Compressed { pub plan: usize, pub stages: [Vec<u8>; STAGES], pub tries: u32 }
-pub struct Compressor { aspect: usize, plans: [Option<Plan>; 2], now: usize, count: u32 }
+pub struct Compressor { aspect: usize, plans: [Option<Plan>; PLANS.len()], now: usize, fine: u32 }
 impl Compressor {
-    pub fn new(aspect: usize) -> Compressor { Compressor { aspect, plans: [None, None], now: 0, count: 0 } }
+    pub fn new(aspect: usize) -> Compressor { Compressor { aspect, plans: std::array::from_fn(|_| None), now: 0, fine: 0 } }
     /// Open everything now, so that the first pictures are not late.
-    pub fn open(&mut self) -> Result<(), String> { self.plan(0)?; self.plan(1)?; Ok(()) }
+    pub fn open(&mut self) -> Result<(), String> { for k in 0..PLANS.len() { self.plan(k)?; } Ok(()) }
     fn plan(&mut self, k: usize) -> Result<&mut Plan, String> {
         if self.plans[k].is_none() { let stages = (0..STAGES).map(|i| Stage::open(self.aspect, k, i)).collect::<Result<_, _>>()?; self.plans[k] = Some(Plan { stages, decoder: PlanDecoder::new(self.aspect, k) }); }
         Ok(self.plans[k].as_mut().unwrap())
     }
     pub fn picture(&mut self, src: &mut Source, start: Instant, budget: f32) -> Result<Compressed, String> {
-        self.count += 1; let mut o = Compressed::default(); let late = |part: f32| move || start.elapsed().as_secs_f32() * 1e3 > budget * part;
-        let mut first = None;
-        if self.now == 0 || self.count % RETRY == 0 {
-            let s = &mut self.plan(0)?.stages[0]; let a = src.at(s.size); let r = s.fit(&a, None, &late(0.5), &mut o.tries);
-            match r { Some((q, f)) if q < TOO_COARSE => { first = Some(f); self.now = 0; } _ => self.now = 1 }
+        let mut o = Compressed::default(); let late = |part: f32| move || start.elapsed().as_secs_f32() * 1e3 > budget * part;
+        const LAST: usize = PLANS.len() - 1; let mut first = None; let mut k = self.now; let up = self.fine >= RETRY && k > 0; if up { k -= 1; self.fine = 0; }
+        let mut a;
+        loop {
+            let s = &mut self.plan(k)?.stages[0]; a = src.at(s.size); let r = s.fit(&a, None, &late(0.5), &mut o.tries); let hurry = late(0.4)();
+            match r {
+                Some((q, f)) if q < TOO_COARSE || k == LAST || hurry => { self.fine = if q < FINE { self.fine + 1 } else { 0 }; first = Some(f); if !(hurry && q >= TOO_COARSE) { self.now = k; } else { self.now = (k + 1).min(LAST); } break; }
+                None if k == LAST => { self.now = k; break; }
+                _ => k += 1,
+            }
         }
+        o.plan = k;
         if first.is_none() {
-            o.plan = 1; let s = &mut self.plan(1)?.stages[0]; let mut a = src.at(s.size); first = s.fit(&a, None, &late(0.6), &mut o.tries).map(|x| x.1);
+            let s = &mut self.plan(k)?.stages[0];
             // Noise can be too much even so: then send it blurred, for this stage must always arrive.
             for k in [2usize, 4, 8] { if first.is_some() { break; } let mut b = Planes::new(a.h, a.w);
                 for p in 0..3 { let (h, w) = a.shape(p); let (sh, sw) = ((h / k).max(1), (w / k).max(1)); let mut t = vec![0u16; sh * sw];

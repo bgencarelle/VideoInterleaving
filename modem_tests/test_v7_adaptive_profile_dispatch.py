@@ -1,6 +1,7 @@
 import unittest
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from animation_modem.transport3 import (ADAPTIVE_MONO_MODE,
@@ -35,6 +36,17 @@ class AdaptiveProfileDispatchTests(unittest.TestCase):
             '--experimental-mono-fold'])
         with self.assertRaisesRegex(ValueError, 'retired status ID 4'):
             v7_live._apply_profile_option(args)
+
+    def test_the_gain_shown_is_that_of_the_picture_channel(self):
+        decoder = self.make_dispatcher()
+        probes = [SimpleNamespace(input='left'), SimpleNamespace(input='right')]
+        self.assertEqual(decoder.picture_input(probes, 'both'), 'both')
+        decoder.active_mode, decoder.active_side = ADAPTIVE_MONO_MODE, 1
+        self.assertEqual(decoder.picture_input(probes, 'both'), 'right')
+        decoder.active_side = None
+        self.assertEqual(decoder.picture_input(probes, 'both'), 'both')
+        decoder.active_mode, decoder.active_side = ADAPTIVE_STEREO_MODE, 1
+        self.assertEqual(decoder.picture_input(probes, 'both'), 'both')
 
     @staticmethod
     def make_dispatcher():
