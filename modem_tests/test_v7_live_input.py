@@ -265,6 +265,20 @@ class V7LiveInputTests(unittest.TestCase):
                 self.assertEqual([i for i in indices if i is not None],
                                  list(range(FRAMES)))
 
+    def test_a_wobbling_tape_loses_no_packets(self):
+        """The speed differs between a packet's header and its end, so where
+        the header's speed says it ends is not where the next one starts."""
+        at = np.arange(len(self.eof_wire))
+        for rate_hz, depth in ((4.3, .008), (6.3, .005)):
+            with self.subTest(rate_hz=rate_hz):
+                swing = depth*v7.RATE/(2*np.pi*rate_hz)
+                when = at+swing*np.sin(2*np.pi*rate_hz*at/v7.RATE)
+                audio = np.stack([np.interp(when, at, self.eof_wire[:, leg])
+                                  for leg in (0, 1)], 1).astype(np.float32)
+                _, _, indices, _ = self._run(audio)
+                self.assertGreaterEqual(
+                    len([i for i in indices if i is not None]), FRAMES-1)
+
     def test_inverted_leg_is_corrected_in_the_stored_audio(self):
         live, taken, indices, _ = self._run(self.wire*np.float32([1, -1]))
         self.assertEqual(live.polarity, -1)

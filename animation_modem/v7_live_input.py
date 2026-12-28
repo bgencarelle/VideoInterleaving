@@ -199,6 +199,8 @@ class LiveInput:
         # absolute sample the packet now arriving ends at when it follows on.
         self._last_end = None
         self._packet_until = None
+        # Where the last end marker found really ends (absolute).
+        self._mark_end = None
         self._whole = None         # start of a packet already seen to be whole
         # Absolute frame start, measured scale, pulse confidence and playback
         # direction. The live
@@ -310,7 +312,8 @@ class LiveInput:
         if self._marker_in(audio, start-(self.total-len(audio)), scale):
             self._whole = start
             self._scan_from = max(self._scan_from,
-                                  int(self._packet_until-_FLUSH_LEAD*scale))
+                                  int(min(self._packet_until, self._mark_end) -
+                                      _FLUSH_LEAD*scale))
 
     def _follow_on(self):
         """Whether the packet now arriving continues a steady stream."""
@@ -538,8 +541,11 @@ class LiveInput:
                 break
             self._awaiting.popleft()
             # Only a packet whose own marker was found has a known end.
-            self._flush_to = start+PULSE_FRAME*scale if found else None
-            self._last_end = (self._flush_to, scale) if found else None
+            end = start+PULSE_FRAME*scale
+            self._last_end = (end, scale) if found else None
+            # On tape whose speed drifts, the packet can end well before its
+            # header's speed says; the next one starts where it really ends.
+            self._flush_to = min(end, self._mark_end) if found else None
             self._level_from_packet(audio, start-origin, scale, found)
             ready += 1
         return ready
@@ -558,7 +564,11 @@ class LiveInput:
         # From the packet's header on: the mark is judged against it.
         cut = max(0, int(start)-8)
         window = _mono_gain(audio[cut:], np.float32(self.gain))
-        return _measure_eof_marker(window, start-cut, scale) is not None
+        mark = _measure_eof_marker(window, start-cut, scale)
+        if mark is None:
+            return False
+        self._mark_end = self.total-len(audio)+cut+mark['end']
+        return True
 
     def incoming_fps(self, now):
         """Readable frames per second arriving on the input.
