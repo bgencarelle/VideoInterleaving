@@ -37,7 +37,8 @@ from tools.v7_send_defaults import (DEFAULT_PROFILE, NESTED_BASE_PROFILES,
                                     PROFILE_DEFAULT_KERNELS, SENDER_DEFAULTS,
                                     default_kernel_for_profile)
 from tools.v7_nested_gui_patch import DEFAULT_TABLE_PATH
-from tools.v7_profile_registry import SEND_PROFILES as PROFILE_CHOICES
+from tools.v7_profile_registry import (SEND_PROFILES as PROFILE_CHOICES,
+                                       V8_PROFILE)
 
 
 # The selectable profiles: the legacy-compatible aspect wires and the matched
@@ -56,14 +57,26 @@ def valid_profiles():
     return tuple(value for _label, value in PROFILE_CHOICES)+(
         DEPRECATED_PROFILES if allowed else ())
 MONO_PROFILES = ('mono-colour-500', 'aspect-mono-500', 'aspect-mono-nested',
-                 'adaptive-mono-nested')
+                 'adaptive-mono-nested', V8_PROFILE)
 FOLDED_PROFILES = ('fold-500', 'mono-colour-500', 'aspect-fold-500',
                    'aspect-mono-500', 'stereo-slices', 'aspect-mono-nested',
                    'stereo-nested', 'adaptive-mono-nested',
-                   'adaptive-stereo-nested')
+                   'adaptive-stereo-nested', V8_PROFILE)
 ASPECT_PROFILES = ('aspect-fold-500', 'aspect-mono-500', 'stereo-slices',
                    'aspect-mono-nested', 'stereo-nested',
-                   'adaptive-mono-nested', 'adaptive-stereo-nested')
+                   'adaptive-mono-nested', 'adaptive-stereo-nested', V8_PROFILE)
+# V8 shrinks and compresses the picture itself: how V7 encodes one does not
+# apply. The settings are kept for V7 and neither shown nor sent.
+V7_ENCODE_FIELDS = frozenset((
+    'encode_filter', 'capture_filter', 'perceptual_resize',
+    'perceptual_detail_strength', 'dct_encode', 'dct_sharpen',
+    'dct_sharpen_strength', 'dct_clarity', 'dct_chroma_gain', 'dct_preshrink',
+    'dct_kernel', 'luma_adjust', 'luma_adjust_linear', 'linear_preshrink',
+    'pixel_encode', 'pixel_detail', 'pixel_grid', 'clip_aware'))
+V8_ENCODE = {'encode_filter': 'auto', 'capture_filter': 'auto',
+             'perceptual_resize': 'off', 'dct_encode': True,
+             'dct_sharpen': 'off', 'dct_kernel': 'reference',
+             'luma_adjust': False, 'pixel_encode': False, 'clip_aware': False}
 ASPECT_LAYOUT_CHOICES = (
     ('Auto · source aspect', 'auto'),
     ('1:1', '1:1'), ('4:3', '4:3'), ('3:2', '3:2'), ('16:9', '16:9'),
@@ -352,7 +365,7 @@ def profile_kernel_names(profile, registry=None):
     """Kernel names with declared defaults for this exact sender profile."""
     registry = registry or kernel_registry()
     offered_profiles = {value for _label, value in PROFILE_CHOICES}
-    if profile not in offered_profiles:
+    if profile not in offered_profiles or profile == V8_PROFILE:
         return tuple(registry.names())
     profile_names = kernel_profiles(profile)
     return tuple(name for name in registry.names()
@@ -1189,6 +1202,12 @@ def validate_settings(settings, devices, sd_module=None, audio_devices=()):
     profile = settings.get('profile')
     if profile not in valid_profiles():
         raise ValueError('Choose a supported wire profile.')
+    if profile == V8_PROFILE:
+        settings = {**settings, **V8_ENCODE}
+        from animation_modem.v8 import available
+        ready, reason = available()
+        if not ready:
+            raise ValueError(reason)
     from animation_modem.audio_common import pair
     try:
         output_pair = pair(str(settings.get('channels', '1,2')))
@@ -1571,6 +1590,7 @@ def build_command(settings, devices, sd_module=None, python=None,
 
     if checked['speed'] != 1.0:
         command.extend(('--speed', str(checked['speed'])))
+    v8 = checked['profile'] == V8_PROFILE
     if checked['encode_filter'] != (
             'box' if checked['profile'] in FOLDED_PROFILES else 'nearest'):
         command.extend(('--encode-filter', checked['encode_filter']))
@@ -1583,7 +1603,9 @@ def build_command(settings, devices, sd_module=None, python=None,
         if checked['perceptual_detail_strength'] != 0.25:
             command.extend(('--perceptual-detail-strength',
                             str(checked['perceptual_detail_strength'])))
-    if checked['pixel_encode']:
+    if v8:
+        pass                             # it has no encode settings
+    elif checked['pixel_encode']:
         # Its own encode: the sender reads the full-size source for it and
         # sends the pixels as they are (no kernel, no luma adjustment).
         command.append('--pixel-encode')
@@ -1662,7 +1684,7 @@ def build_command(settings, devices, sd_module=None, python=None,
     if checked['source'] in ('screen', 'video', 'mouse-follow'):
         command.extend(('--capture-width', str(checked['capture_width'])))
     capture_filter = settings.get('capture_filter', 'auto')
-    if capture_filter != 'auto':
+    if capture_filter != 'auto' and not v8:
         command.extend(('--capture-filter', capture_filter))
     command.append('--gui-control')
     # The pane and the pop-out show the same pictures from one channel.
@@ -2533,6 +2555,9 @@ class SenderGui:
 
     def _shown_fields(self, fields):
         source = self.settings['source']
+        if self.settings['profile'] == V8_PROFILE:
+            fields = [dest for dest in fields if dest not in V7_ENCODE_FIELDS and
+                      not (dest == 'capture_width' and source != 'mouse-follow')]
         fields = [dest for dest in fields if not (
             dest == 'preview' and self.settings.get('output_mode') == 'export' or
             dest == 'wav_path' and self.settings.get('output_mode', 'live') == 'live' or
@@ -3928,6 +3953,7 @@ class SenderGui:
         facts = [source, profile.split(' · ')[0],
                  (device.name if device else 'No output') + ' · ' +
                  device_rate_text(device),
+                 'V8' if settings.get('profile') == V8_PROFILE else
                  'Pixel' if settings.get('pixel_encode') else
                  'Direct DCT' if settings.get('dct_encode') else 'Resize']
         if settings.get('profile') in ASPECT_PROFILES:

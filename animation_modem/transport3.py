@@ -17,6 +17,7 @@ PREAMBLE_BITS = (0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0, 0)
 ADAPTIVE_MONO_MODE = 2
 ADAPTIVE_STEREO_MODE = 4  # reuses the retired MONO_500 wire identity
 ADAPTIVE_NESTED_MODE = ADAPTIVE_MONO_MODE  # compatibility alias
+V8_MODE = 6  # V8 mono picture packets (docs/V8.md)
 PREAMBLE_AMPLITUDE = 0.55
 SHORT, LONG = HALF, 2 * HALF
 EDGE_HYSTERESIS = 0.2
@@ -25,7 +26,7 @@ EDGE_HYSTERESIS = 0.2
 # The Schmitt band is EDGE_HYSTERESIS of it.
 HEADER_ARRIVAL_PEAK = 10**(-1/20)
 
-# Six coded-profile IDs use constant-weight biphase words. ID 4's former
+# Seven coded-profile IDs use constant-weight biphase words. ID 4's former
 # MONO_500 meaning is retired and reused for adaptive nested stereo. Every
 # word keeps the same first/last edge and the same edge count, so pulse timing
 # geometry is unchanged; the interval pattern carries the profile ID.  ID 1 is
@@ -38,6 +39,7 @@ PROFILE_PREAMBLE_BITS = {
     3: (0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0),  # Mono-off / aspect-mono-500
     ADAPTIVE_STEREO_MODE: (0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0),  # adaptive nested stereo; retired MONO_500 ID
     5: (0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0),  # Mono-1000
+    V8_MODE: (0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0),  # V8 mono
 }
 
 

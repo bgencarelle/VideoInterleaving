@@ -19,6 +19,9 @@ On tape the picture channel also leaks faintly into the sound channel, where
 it shows in every pause of the sound. ``judge`` therefore compares levels: a
 repeat much weaker than the modem signal in the other channel is leakage, no
 reason to stop the sound.
+
+V8's blocks repeat in the same way with 272 samples to a block and 256 between
+the repeats, so a second ``Listener`` watches for those.
 """
 
 import threading
@@ -28,8 +31,9 @@ import numpy as np
 from numba import njit
 
 SYMBOL, PREFIX, LAG = 144, 16, 128
+V8_SYMBOL, V8_LAG = 272, 256      # V8's blocks have the same kind of repeat;
+V8_WINDOW, V8_BACKDATE = 8, 14    # only 13 in a row, so fewer judged together
 NEAR = (4, 7, 10)                 # neighbours of LAG it is compared with
-SPAN = SYMBOL+PREFIX+LAG+NEAR[-1]  # samples one symbol's measurement needs
 WINDOW = 12                       # symbols judged together: 36 ms at 1x
 CLEAR_OF_PEAK = 20                # phases around the peak that belong to it
 SLOW = 1/64                       # smoothing per symbol of the slow score
@@ -50,21 +54,22 @@ _HISTORY = 16
 
 
 @njit(cache=True, nogil=True)
-def second_look(lines, newest, phase, asides, phases):
+def second_look(lines, newest, phase, asides, phases, repeat):
     """Return the best repeat, at this phase, of the lags NEAR to either side
-    of LAG, and the greatest likeness between symbols 1 to LATER apart.
+    of ``repeat``, and the greatest likeness between symbols 1 to LATER apart.
 
     The phase of modem signal stays put, so each symbol's part is kept in
     ``asides`` with the phase it is for (``phases``) and computed once.
     """
     lags = 2*len(NEAR)
-    for age in range(WINDOW):
-        w = (newest-age) % WINDOW
+    window = len(lines)
+    for age in range(window):
+        w = (newest-age) % window
         if phases[w] == phase:
             continue
         phases[w] = phase
         for k in range(lags):
-            lag = LAG+(NEAR[k//2] if k % 2 else -NEAR[k//2])
+            lag = repeat+(NEAR[k//2] if k % 2 else -NEAR[k//2])
             same = 0.
             size = 1.6e-7
             for i in range(phase, phase+PREFIX):
@@ -72,13 +77,13 @@ def second_look(lines, newest, phase, asides, phases):
                 same += a*b
                 size += .5*(a*a+b*b)
             asides[w, k] = same/size
-        for g in range(1, min(LATER, WINDOW-1-age)+1):
-            before = (w-g) % WINDOW
+        for g in range(1, min(LATER, window-1-age)+1):
+            before = (w-g) % window
             same = 0.
             size = 1.6e-7
             for i in range(phase, phase+PREFIX):
                 a, b = lines[w, i], lines[before, i]
-                c, d = lines[w, i+LAG], lines[before, i+LAG]
+                c, d = lines[w, i+repeat], lines[before, i+repeat]
                 same += a*b+c*d
                 size += .5*(a*a+b*b+c*c+d*d)
             asides[w, lags+g-1] = same/size
@@ -86,18 +91,19 @@ def second_look(lines, newest, phase, asides, phases):
     for k in range(lags+LATER):
         g = max(0, k-lags+1)                 # the oldest have no such symbol
         total = 0.
-        for age in range(WINDOW-g):
-            total += asides[(newest-age) % WINDOW, k]
+        for age in range(window-g):
+            total += asides[(newest-age) % window, k]
         if k < lags:
-            aside = max(aside, abs(total)/WINDOW)
+            aside = max(aside, abs(total)/window)
         else:
-            alike = max(alike, total/(WINDOW-g))
+            alike = max(alike, total/(window-g))
     return aside, alike
 
 
 @njit(cache=True, nogil=True)
 def listen(block, channel, scale, history, line, lines, asides, phases, votes,
-           powers, total, work, count, state, scores, levels):
+           powers, total, work, count, state, scores, levels, symbol,
+           repeat):
     """Feed one channel of a block; return the symbols judged from it.
 
     ``scale`` is captured samples per nominal sample. ``scores`` receives one
@@ -107,6 +113,8 @@ def listen(block, channel, scale, history, line, lines, asides, phases, votes,
     count: samples waiting, oldest vote. state: position of the next nominal
     sample in this block, last sample.
     """
+    span = symbol+PREFIX+repeat+NEAR[-1]
+    window = len(votes)
     n = len(block)
     waiting, oldest = count[0], count[1]
     at, last = state[0], state[1]
@@ -114,7 +122,7 @@ def listen(block, channel, scale, history, line, lines, asides, phases, votes,
     limit = len(scores)
     products, energy, sames, sizes = work[0], work[1], work[2], work[3]
     while True:
-        while waiting < SPAN and at < n:
+        while waiting < span and at < n:
             value = 0.
             for tap in range(2):
                 place = at-(.5*scale if tap else 0.)
@@ -132,13 +140,13 @@ def listen(block, channel, scale, history, line, lines, asides, phases, votes,
             last = value
             waiting += 1
             at += scale
-        if waiting < SPAN or judged >= limit:
+        if waiting < span or judged >= limit:
             break
-        for i in range(SPAN):
+        for i in range(span):
             lines[oldest, i] = line[i]
         phases[oldest] = -1
-        for i in range(SYMBOL+PREFIX):
-            a, b = line[i], line[i+LAG]
+        for i in range(symbol+PREFIX):
+            a, b = line[i], line[i+repeat]
             products[i] = a*b
             energy[i] = .5*(a*a+b*b)
         same = 0.
@@ -146,54 +154,55 @@ def listen(block, channel, scale, history, line, lines, asides, phases, votes,
         for i in range(PREFIX):
             same += products[i]
             size += energy[i]
-        for p in range(SYMBOL):
+        for p in range(symbol):
             sames[p] = same
             sizes[p] = size
             same += products[p+PREFIX]-products[p]
             size += energy[p+PREFIX]-energy[p]
-        for p in range(SYMBOL):
+        for p in range(symbol):
             vote = sames[p]/sizes[p]
             total[p] += vote-votes[oldest, p]
             votes[oldest, p] = vote
         power = 0.
-        for i in range(SYMBOL):
+        for i in range(symbol):
             power += line[i]*line[i]
         # Averaged as logarithms, so that a drum beat in one symbol does not
         # hide the leakage in the others: each has one vote, as in the score.
         powers[oldest] = np.log(power+1e-12)
         oldest += 1
-        if oldest == WINDOW:
+        if oldest == window:
             oldest = 0
             total[:] = 0.                  # no rounding error builds up
-            for w in range(WINDOW):
-                for p in range(SYMBOL):
+            for w in range(window):
+                for p in range(symbol):
                     total[p] += votes[w, p]
         peak = 0
-        for p in range(1, SYMBOL):
+        for p in range(1, symbol):
             if total[p] > total[peak]:
                 peak = p
         rest = 0.
-        for p in range(max(0, peak+CLEAR_OF_PEAK+1-SYMBOL),
+        for p in range(max(0, peak+CLEAR_OF_PEAK+1-symbol),
                        peak-CLEAR_OF_PEAK):
             rest = max(rest, abs(total[p]))
         for p in range(peak+CLEAR_OF_PEAK+1,
-                       min(SYMBOL, peak-CLEAR_OF_PEAK+SYMBOL)):
+                       min(symbol, peak-CLEAR_OF_PEAK+symbol)):
             rest = max(rest, abs(total[p]))
-        score = max(0., (total[peak]-rest)/WINDOW)
+        score = max(0., (total[peak]-rest)/window)
         if score > SECOND_LOOK:
             aside, alike = second_look(
-                lines, (oldest-1) % WINDOW, peak, asides, phases)
+                lines, (oldest-1) % window, peak, asides, phases,
+                repeat)
             score = (0. if alike > ALIKE else
-                     max(0., min(score, total[peak]/WINDOW-aside)))
+                     max(0., min(score, total[peak]/window-aside)))
         scores[judged] = score
         power = 0.
-        for w in range(WINDOW):
+        for w in range(window):
             power += powers[w]
-        levels[judged] = power/WINDOW
+        levels[judged] = power/window
         judged += 1
-        for i in range(SPAN-SYMBOL):
-            line[i] = line[i+SYMBOL]
-        waiting = SPAN-SYMBOL
+        for i in range(span-symbol):
+            line[i] = line[i+symbol]
+        waiting = span-symbol
     keep = min(n, _HISTORY)
     for i in range(_HISTORY-keep):
         history[i] = history[i+keep]
@@ -205,13 +214,13 @@ def listen(block, channel, scale, history, line, lines, asides, phases, votes,
 
 
 @njit(cache=True, nogil=True)
-def judge(scores, levels, powers, symbols, slow, recent, hits):
+def judge(scores, levels, powers, symbols, slow, recent, hits, pace):
     """Turn both channels' scores into evidence of modem signal.
 
     ``slow``: each channel's running average score, and ``recent``: which of
     its last 8 symbols scored over MODEM_SCORE, both updated. ``hits``: first
     and last symbol of each channel that is modem signal (-1: none).
-    ``powers``: each channel's summed level.
+    ``powers``: each channel's summed level. ``pace``: smoothing of ``slow``.
     """
     hits[:] = -1
     for j in range(symbols):
@@ -221,7 +230,7 @@ def judge(scores, levels, powers, symbols, slow, recent, hits):
             if (max(slow[o], scores[o, j]) >= WORN_SCORE and
                     levels[c, j] < levels[o, j]+LEAK):
                 score = 0.                       # leakage from the other
-            slow[c] += SLOW*(score-slow[c])
+            slow[c] += pace*(score-slow[c])
             recent[c] = (recent[c] << 1 | (score > MODEM_SCORE)) & 0xff
             enough = 0
             for bit in range(8):
@@ -237,18 +246,23 @@ def judge(scores, levels, powers, symbols, slow, recent, hits):
 
 
 class Listener:
-    """The running measurement of both channels of a stereo capture."""
+    """The running measurement of both channels of a stereo capture, for the
+    symbols of one format (V7's unless told otherwise)."""
 
-    def __init__(self):
+    def __init__(self, symbol=SYMBOL, lag=LAG, window=WINDOW,
+                 backdate=BACKDATE):
+        self.symbol, self.lag, self.backdate = symbol, lag, backdate
+        self.pace = SLOW*symbol/SYMBOL
+        span = symbol+PREFIX+lag+NEAR[-1]  # samples one measurement needs
         self.history = np.zeros((2, _HISTORY))
-        self.line = np.zeros((2, SPAN))
-        self.lines = np.zeros((2, WINDOW, SPAN))
-        self.asides = np.zeros((2, WINDOW, 2*len(NEAR)+LATER))
-        self.phases = np.full((2, WINDOW), -1, np.int64)
-        self.work = np.zeros((4, SYMBOL+PREFIX))
-        self.votes = np.zeros((2, WINDOW, SYMBOL))
-        self.window = np.zeros((2, WINDOW))
-        self.total = np.zeros((2, SYMBOL))
+        self.line = np.zeros((2, span))
+        self.lines = np.zeros((2, window, span))
+        self.asides = np.zeros((2, window, 2*len(NEAR)+LATER))
+        self.phases = np.full((2, window), -1, np.int64)
+        self.work = np.zeros((4, symbol+PREFIX))
+        self.votes = np.zeros((2, window, symbol))
+        self.window = np.zeros((2, window))
+        self.total = np.zeros((2, symbol))
         self.count = np.zeros((2, 2), np.int64)
         self.state = np.zeros((2, 2))
         self.scores = np.zeros((2, 1024))
@@ -273,9 +287,10 @@ class Listener:
                              self.lines[c], self.asides[c], self.phases[c],
                              self.votes[c], self.window[c], self.total[c],
                              self.work, self.count[c], self.state[c],
-                             self.scores[c], self.levels[c])
+                             self.scores[c], self.levels[c], self.symbol,
+                             self.lag)
         judge(self.scores, self.levels, self.powers, symbols, self.slow,
-              self.recent, self.hits)
+              self.recent, self.hits, self.pace)
         self.symbols = symbols
         return symbols
 
@@ -285,8 +300,8 @@ class Listener:
         recognised, or None."""
         judged = self.feed(block, scale)
         newest = (end+float(self.state[0, 0]) -
-                  (int(self.count[0, 0])-(SYMBOL-1))*scale)
-        symbol = SYMBOL*scale
+                  (int(self.count[0, 0])-(self.symbol-1))*scale)
+        symbol = self.symbol*scale
         spans = [None, None]
         for c in range(2):
             first, last = int(self.hits[c, 0]), int(self.hits[c, 1])
@@ -294,7 +309,7 @@ class Listener:
                 if not judged or self.slow[c] < WORN_SCORE:
                     continue
                 first = last = judged-1  # too noisy to be sure at once, but it adds up
-            spans[c] = (newest-(judged-1-first+BACKDATE)*symbol,
+            spans[c] = (newest-(judged-1-first+self.backdate)*symbol,
                         newest-(judged-1-last)*symbol)
         return spans
 
@@ -372,6 +387,7 @@ class SoundGuard:
         self.fade = max(1., self.FADE_SECONDS*self.rate)
         self.margin = self.MARGIN_SECONDS*self.rate
         self.listener = Listener()
+        self.v8_listener = Listener(V8_SYMBOL, V8_LAG, V8_WINDOW, V8_BACKDATE)
         self._levels = deque(maxlen=256)  # (end, symbols, left, right) of each block
         self.legs = None
         self.side = None
@@ -388,20 +404,22 @@ class SoundGuard:
             # Audio is missing: nothing is known across the gap.
             with self.lock:
                 self.listener.reset()
+                self.v8_listener.reset()
                 self._levels.clear()
                 self.legs = self.side = None
                 self.spans = []
         self._next = end
         scale = self.scale
-        heard = self.listener.heard(block, end, scale)
+        heard = (*enumerate(self.listener.heard(block, end, scale)),
+                 *enumerate(self.v8_listener.heard(block, end, scale)))
         with self.lock:
             self._levels.append((
                 end, self.listener.symbols, *self.listener.powers.tolist()))
             self._legs(int(start))
-            for leg, span in enumerate(heard):
+            for leg, span in heard:
                 if span is not None:
                     self._evidence(leg, span[0], span[1], end)
-                    self.legs[leg].heard = span[1]
+                    self.legs[leg].heard = max(self.legs[leg].heard, span[1])
             self._choose(end)
 
     def packet(self, leg, start, end, now, scale=None):
@@ -457,7 +475,11 @@ class SoundGuard:
     @property
     def need(self):
         """Hold, in samples, that lets the audio's own evidence cut in time."""
-        return BACKDATE*SYMBOL*self.scale
+        return max(BACKDATE*SYMBOL, V8_BACKDATE*V8_SYMBOL)*self.scale
+
+    def _slow(self, leg):
+        """The running score of a channel, as whichever format fits it best."""
+        return max(self.listener.slow[leg], self.v8_listener.slow[leg])
 
     # -- the rule -----------------------------------------------------------
 
@@ -474,7 +496,7 @@ class SoundGuard:
     def _leaked(self, leg, start, end):
         """Whether what the decoder read on ``leg`` is the other channel's
         signal, leaking. The decoder reads leakage in the sound's pauses."""
-        if self.listener.slow[1-leg] < WORN_SCORE:
+        if self._slow(1-leg) < WORN_SCORE:
             return False
         own = other = 0.
         symbols = 0
@@ -518,7 +540,7 @@ class SoundGuard:
                           if item.proven else
                           self._stretch(self.CLEAR_SECONDS, 4))
                 if (quiet >= needed and
-                        self.listener.slow[leg] < CLEAR_SCORE):
+                        self._slow(leg) < CLEAR_SCORE):
                     item.open = item.proven = True
         if self.side is not None and self.legs[self.side].open:
             return                   # keep playing what is playing

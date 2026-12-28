@@ -1253,7 +1253,8 @@ def _mix_mono_video_audio(modem, frames, source, delay, video_side,
 # deprecated: no longer valid choices, though their wires
 # stay (the nested folds ride on them and the receiver still reads them).
 from tools.v7_profile_registry import (ADAPTIVE_PROFILES,
-                                       SEND_PROFILES as PROFILE_REGISTRY)
+                                       SEND_PROFILES as PROFILE_REGISTRY,
+                                       V8_PROFILE)
 
 SEND_PROFILES = tuple(value for _label, value in PROFILE_REGISTRY)
 DEPRECATED_SEND_PROFILES = ('fold-500', 'mono-colour-500', 'stereo-slices')
@@ -1511,6 +1512,9 @@ def build_send_encoder(args):
     the live sender reports and controls.
     """
     _apply_profile_option(args)
+    if getattr(args, 'profile', None) == V8_PROFILE:
+        from tools.v8_sender import build as build_v8
+        return build_v8(args, sys.modules[__name__])
     if (getattr(args, 'adaptive_nested_family', False) and
             not getattr(args, 'adaptive_nested_installed', False)):
         from tools.v7_nested_gui_patch import install_sender
@@ -1899,7 +1903,7 @@ def _run_send_session(args):
             print(message, flush=True)
     for path, message in kernel_registry.errors:
         say_kernel(f'DCT kernel {Path(path).name} skipped: {message}')
-    if getattr(args, 'dct_encode', False):
+    if getattr(args, 'dct_encode', False) and model is not None:
         say_kernel('DCT kernels: ' + ', '.join(kernel_registry.names()),
                    **kernel_controls.listing())
     # One transport for the whole send: a control reader left over from a
@@ -2346,18 +2350,21 @@ def _run_send_session(args):
             # Compile the per-frame image and pulse encoder path before the
             # first real packet. Numba's first-call work must not become a gap
             # in the recorded modem waveform.
-            warm_frame = np.zeros(
-                (P.PREPARED_SIZE[1], P.PREPARED_SIZE[0], 3), dtype=np.uint8)
-            warm_tones = tone_controls.snapshot()
-            warm_values, _ = _values(
-                model, warm_frame, args.encode_filter,
-                warm_tones['brightness'], warm_tones['gamma'],
-                getattr(args, 'perceptual_resize', 'off'),
-                getattr(args, 'perceptual_detail_strength', 0.25),
-                dct_encode=getattr(args, 'dct_encode', False),
-                dct_options=dct_options)
-            encode_batch([warm_values], [0], 1)
-            if getattr(args, 'dct_encode', False):
+            if model is None:
+                encoder.warmup()             # V8 brings its own
+            else:
+                warm_frame = np.zeros(
+                    (P.PREPARED_SIZE[1], P.PREPARED_SIZE[0], 3), dtype=np.uint8)
+                warm_tones = tone_controls.snapshot()
+                warm_values, _ = _values(
+                    model, warm_frame, args.encode_filter,
+                    warm_tones['brightness'], warm_tones['gamma'],
+                    getattr(args, 'perceptual_resize', 'off'),
+                    getattr(args, 'perceptual_detail_strength', 0.25),
+                    dct_encode=getattr(args, 'dct_encode', False),
+                    dct_options=dct_options)
+                encode_batch([warm_values], [0], 1)
+            if getattr(args, 'dct_encode', False) and model is not None:
                 from animation_modem.v7_source_dct import warmup_direct_dct
                 warmup_direct_dct(model.coder.grids, model.coder.shapes)
                 # Run every kernel once so a live switch never meets a first
@@ -2950,10 +2957,14 @@ class _AdaptiveProfileDecoder:
         self.adaptive_slice_wire.pulse_profile_code = self.adaptive_stereo_mode
         self.stereo_slice_modes = frozenset((self.adaptive_stereo_mode,))
         self.mono_wires[self.adaptive_mono_mode] = self.adaptive_mono_wire
-        self.mono_status_modes = frozenset(self.mono_wires)
+        # V8 packets are mono too, but have their own reader (tools/v8_receiver.py).
+        from tools.v8_receiver import V8PacketReader
+        self.v8_mode = V8PacketReader.status_mode
+        self.v8_reader = V8PacketReader()
+        self.mono_status_modes = frozenset((*self.mono_wires, self.v8_mode))
         self.stereo_status_modes = frozenset((self.aspect_mode, *self.stereo_slice_modes))
         self.supported_modes = frozenset(
-            (FOLD_500, self.aspect_mode, *self.mono_wires,
+            (FOLD_500, self.aspect_mode, *self.mono_status_modes,
              *self.stereo_slice_modes))
         self._mode_names = {
             FOLD_500: 'fold-500',
@@ -2962,6 +2973,7 @@ class _AdaptiveProfileDecoder:
             self.aspect_mono_mode: 'aspect-mono-500',
             self.adaptive_mono_mode: 'adaptive-mono-nested',
             self.adaptive_stereo_mode: 'adaptive-stereo-nested',
+            self.v8_mode: V8_PROFILE,
         }
         self.active_mode = self.base_mode
         self.active_side = None
@@ -3058,6 +3070,9 @@ class _AdaptiveProfileDecoder:
         mono = getattr(self, 'adaptive_mono_wire', None)
         if mono is not None and hasattr(mono, 'reset_nested'):
             mono.reset_nested()
+        reader = getattr(self, 'v8_reader', None)
+        if reader is not None:
+            reader.reset()
 
     def _reset_capture_positions(self):
         """Forget capture-sample positions after the input stream reopens.
@@ -3493,6 +3508,8 @@ class _AdaptiveProfileDecoder:
             wire = self.adaptive_mono_wire
             layout = result.diag.get('aspect_layout')
             return wire.values(wire.model_for(model, layout), result)
+        if mode == getattr(self, 'v8_mode', None):
+            return result.coeffs             # already a picture
         if mode in self.mono_status_modes:
             wire = self.mono_wires[mode]
             return wire.values(wire.model_for(model), result)
@@ -4839,7 +4856,7 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
             pulse_hits, audio_start, decoded_through)
         pulse_starts = decode_input.pulse_starts(decode_audio)
         absolute_arrival = int(round(audio_start+packet_start))
-        decoded_through = absolute_arrival
+        previously_decoded, decoded_through = decoded_through, absolute_arrival
         # LiveInput levels the input before it searches for headers (a quiet
         # capture is otherwise never found); decode with that same gain.
         auto_gain = decode_input.gain
@@ -4854,7 +4871,13 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                 force_float32=args.force_float32, state=pulse_state,
                 sample_rate=capture_rate, pilot_timing=args.pilot_timing,
                 tone_equalization=args.tone_equalization)
-            if packet_direction < 0:
+            if (adaptive_profile is not None and profile_probes is not None and
+                    adaptive_profile.dispatch_mode == adaptive_profile.v8_mode):
+                results, info = adaptive_profile.v8_reader.decode(
+                    decode_audio, pulse_hits,
+                    select_packet_hit(pulse_hits, audio_start, previously_decoded),
+                    capture_rate)
+            elif packet_direction < 0:
                 results, info = P.decode_reverse_packet(
                     model, decode_audio, packet_start, packet_scale, **options)
             else:

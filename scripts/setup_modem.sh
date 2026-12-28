@@ -32,7 +32,8 @@ fi
 
 step() { printf '\n==> %s\n' "$*"; }
 
-# --- 1. System packages: Python 3.11+, Tk, PortAudio, libsndfile, GLFW/Mesa, FFmpeg ---
+# --- 1. System packages: Python 3.11+, Tk, PortAudio, libsndfile, GLFW/Mesa, FFmpeg,
+#        and for V8 Rust and libaom ---
 if [ "$SKIP_SYSTEM" = false ]; then
     step "Installing system packages"
     if [[ "$OSTYPE" == darwin* ]]; then
@@ -43,19 +44,23 @@ if [ "$SKIP_SYSTEM" = false ]; then
             echo "Install Homebrew (https://brew.sh) and rerun." >&2
             exit 1
         fi
-        "$brew_bin" install python@3.12 python-tk@3.12 portaudio libsndfile glfw ffmpeg
+        "$brew_bin" install python@3.12 python-tk@3.12 portaudio libsndfile glfw ffmpeg \
+            aom rust pkgconf
         export PATH="$("$brew_bin" --prefix)/opt/python@3.12/bin:$PATH"
     elif command -v apt-get >/dev/null 2>&1; then
         sudo apt-get update -qq
         sudo apt-get install -y python3 python3-venv python3-dev python3-pip python3-tk \
             build-essential libportaudio2 libsndfile1 libasound2-dev \
-            libglfw3 libgl1-mesa-dri libegl1 ffmpeg
+            libglfw3 libgl1-mesa-dri libegl1 ffmpeg \
+            libaom-dev cargo rustc pkg-config
     elif command -v dnf >/dev/null 2>&1; then
         sudo dnf install -y python3 python3-devel python3-pip python3-tkinter gcc gcc-c++ \
-            portaudio libsndfile alsa-lib-devel glfw mesa-dri-drivers ffmpeg-free
+            portaudio libsndfile alsa-lib-devel glfw mesa-dri-drivers ffmpeg-free \
+            libaom-devel cargo rust pkgconf
     elif command -v pacman >/dev/null 2>&1; then
         sudo pacman -S --needed --noconfirm python python-pip tk base-devel \
-            portaudio libsndfile alsa-lib glfw mesa ffmpeg
+            portaudio libsndfile alsa-lib glfw mesa ffmpeg \
+            aom rust pkgconf
     else
         echo "No supported package manager (apt, dnf, pacman, Homebrew) found." >&2
         echo "Install Python 3.11+, Tk, PortAudio, libsndfile and GLFW yourself, then rerun with --skip-system." >&2
@@ -97,7 +102,13 @@ step "Installing Python packages"
 "$VPY" -m pip install -r "$PROJECT_DIR/requirements-modem.txt" \
     glfw moderngl "mss>=9" psutil
 
-# --- 5. Check ---
+# --- 5. The V8 library (Rust and libaom; V7 works without it) ---
+step "Building the V8 library"
+if ! "$PROJECT_DIR/scripts/build_v8.sh"; then
+    echo "WARNING: V8 did not build; V7 is not affected. See docs/V8.md." >&2
+fi
+
+# --- 6. Check ---
 step "Checking"
 "$VPY" "$PROJECT_DIR/utilities/check_modem_setup.py"
 if "$VPY" -c 'import glfw, moderngl, tkinter' 2>/dev/null; then

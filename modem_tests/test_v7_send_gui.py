@@ -108,8 +108,9 @@ class SenderGuiTests(unittest.TestCase):
     def test_the_picker_offers_aspect_legacy_nested_and_adaptive_profiles(self):
         self.assertEqual(
             tuple(value for _label, value in PRIMARY_PROFILE_CHOICES),
-            ('aspect-fold-500', 'aspect-mono-500', 'aspect-mono-nested',
-             'stereo-nested', 'adaptive-mono-nested', 'adaptive-stereo-nested'))
+            ('aspect-fold-500', 'aspect-mono-500', 'v8-mono',
+             'aspect-mono-nested', 'stereo-nested', 'adaptive-mono-nested',
+             'adaptive-stereo-nested'))
 
     def test_deprecated_profiles_are_refused_outside_the_test_switch(self):
         from tools import v7_send_gui as gui
@@ -1332,8 +1333,8 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui.settings['profile'], 'aspect-fold-500')
         self.assertTrue(gui.settings['dct_encode'])
         self.assertFalse(hasattr(gui, 'advanced'))
-        expected = ('aspect-fold-500', 'aspect-mono-500', 'aspect-mono-nested',
-                    'stereo-nested', 'adaptive-mono-nested',
+        expected = ('aspect-fold-500', 'aspect-mono-500', 'v8-mono',
+                    'aspect-mono-nested', 'stereo-nested', 'adaptive-mono-nested',
                     'adaptive-stereo-nested')
         self.assertEqual(tuple(value for _label, value in
                                gui._choices('profile')), expected)

@@ -1,0 +1,249 @@
+"""V8 picture packets: the Python side of the compiled library in native/v8.
+
+``Sender`` turns an RGB picture into one 3,920-sample packet; ``Receiver``
+turns the sound of one packet back into brightness and colour planes. Each
+packet is a complete picture. All arithmetic is compiled; this file finds (or
+builds) the library, packs the packet's details and hands arrays over.
+"""
+import ctypes
+from dataclasses import dataclass
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import threading
+
+import numpy as np
+
+from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
+
+PROFILE = 'v8-mono'
+FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
+VERSION = 1                      # must match VERSION in native/v8/src/lib.rs
+PACKET = 3920
+META = 5
+STAGE_NAMES = ('none', 'basic', 'tape', 'full')
+# Loop details take turns, one kind per packet (V7 hides them in its checksum).
+LOOP_NONE, LOOP_FRAMES, LOOP_PHASE = 0, 1, 2
+INDEX_DOWN = 0x8000
+
+_lock = threading.Lock()
+_library = None
+
+
+class V8Unavailable(RuntimeError):
+    """The compiled library is missing and could not be built."""
+
+
+def library_path():
+    name = {'darwin': 'libv8modem.dylib', 'win32': 'v8modem.dll'}.get(
+        sys.platform, 'libv8modem.so')
+    return FOLDER/'target'/'release'/name
+
+
+def _stale(path):
+    if not path.exists():
+        return True
+    built = path.stat().st_mtime
+    sources = [FOLDER/'Cargo.toml', FOLDER/'build.rs',
+               *(FOLDER/'src').iterdir(), *(FOLDER/'csrc').iterdir()]
+    return any(source.stat().st_mtime > built for source in sources)
+
+
+def build(quiet=True):
+    """Compile the library for this machine. Nothing is downloaded."""
+    cargo = shutil.which('cargo')
+    if cargo is None:
+        raise V8Unavailable('V8 needs Rust, libaom and pkg-config: run '
+                            './scripts/setup_modem.sh, then ./scripts/build_v8.sh')
+    environment = dict(os.environ)
+    environment['RUSTFLAGS'] = (environment.get('RUSTFLAGS', '')+
+                                ' -C target-cpu=native').strip()
+    done = subprocess.run([cargo, 'build', '--release', '--offline'],
+                          cwd=FOLDER, env=environment, text=True,
+                          capture_output=quiet)
+    if done.returncode:
+        detail = (done.stderr or '').strip().splitlines()[-12:]
+        raise V8Unavailable('V8 did not build:\n'+'\n'.join(detail))
+    return library_path()
+
+
+def library(may_build=True):
+    """The loaded library, built first when missing or older than its source.
+    With ``may_build`` false (a receiver that is running) it must be there."""
+    global _library
+    with _lock:
+        if _library is None:
+            path = library_path()
+            if not may_build and not path.exists():
+                raise V8Unavailable('This is a V8 signal and the V8 library is '
+                                    'not built here: run ./scripts/build_v8.sh')
+            if may_build and _stale(path):
+                try:
+                    build()
+                except V8Unavailable:
+                    if not path.exists():
+                        raise
+            lib = ctypes.CDLL(str(path))
+            pointer, size, real = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_float
+            for name, result, arguments in (
+                    ('v8_version', ctypes.c_uint32, ()),
+                    ('v8_sender_new', pointer, ()),
+                    ('v8_sender_free', None, (pointer,)),
+                    ('v8_sender_open', ctypes.c_int32, (pointer, ctypes.c_uint32)),
+                    ('v8_send', ctypes.c_int32,
+                     (pointer, pointer, size, size, real, real, pointer, real,
+                      pointer, pointer)),
+                    ('v8_sender_error', size, (pointer, pointer, size)),
+                    ('v8_receiver_new', pointer, ()),
+                    ('v8_receiver_free', None, (pointer,)),
+                    ('v8_most_pixels', size, ()),
+                    ('v8_receive', ctypes.c_int32,
+                     (pointer, pointer, size, ctypes.c_double, ctypes.c_double,
+                      size, pointer, pointer, pointer))):
+                function = getattr(lib, name)
+                function.restype, function.argtypes = result, arguments
+            if lib.v8_version() != VERSION:
+                raise V8Unavailable('The V8 library is from another version: '
+                                    'run ./scripts/build_v8.sh')
+            _library = lib
+        return _library
+
+
+def available():
+    """(True, '') or (False, why not)."""
+    try:
+        library()
+    except (V8Unavailable, OSError) as exc:
+        return False, str(exc)
+    return True, ''
+
+
+def _address(array):
+    return array.ctypes.data_as(ctypes.c_void_p)
+
+
+def pack_details(aspect_code, source_index, loop=None, direction=1, turn=0):
+    """The five bytes in front of the picture: aspect (3 bits), screen bit,
+    plan (set by the library), loop kind (3 bits), direction and index + 1 as
+    in V7's metadata, and the loop length or phase."""
+    kind, field = LOOP_NONE, 0
+    if loop is not None:
+        kind, field = ((LOOP_PHASE, loop.phase_field) if turn % 2 else
+                       (LOOP_FRAMES, loop.frames_field))
+    index = int(source_index)+1
+    if not 1 <= index <= 0x7fff:
+        raise ValueError('source_index must be 0..32766')
+    if int(direction) < 0:
+        index |= INDEX_DOWN
+    return bytes([(int(aspect_code) & 7) << 5 | (int(aspect_code) >> 3 & 1) << 4 | kind,
+                  index >> 8, index & 255, field >> 8, field & 255])
+
+
+@dataclass(frozen=True)
+class Details:
+    aspect_code: int
+    screen_aspect: bool
+    source_index: int
+    direction: int
+    loop_kind: int
+    loop_field: int
+
+
+def unpack_details(raw):
+    index = raw[1] << 8 | raw[2]
+    return Details(raw[0] >> 5, bool(raw[0] >> 4 & 1), (index & 0x7fff)-1,
+                   -1 if index & INDEX_DOWN else 1, raw[0] & 7,
+                   raw[3] << 8 | raw[4])
+
+
+class Sender:
+    """Pictures in, packets out. Not for two threads at once."""
+
+    def __init__(self, budget_ms=60.0):
+        self._lib = library()
+        self._sender = self._lib.v8_sender_new()
+        self.budget_ms = float(budget_ms)
+        self.info = {}
+
+    def close(self):
+        if self._sender:
+            self._lib.v8_sender_free(self._sender)
+            self._sender = None
+
+    __del__ = close
+
+    def _fail(self):
+        room = np.zeros(300, np.uint8)
+        count = self._lib.v8_sender_error(self._sender, _address(room), room.size)
+        raise RuntimeError('V8 sender: '+bytes(room[:count]).decode(errors='replace'))
+
+    def open(self, aspect_code):
+        """Open the coders for an aspect before its first picture is due."""
+        if self._lib.v8_sender_open(self._sender, int(aspect_code) & 7):
+            self._fail()
+
+    def packet(self, rgb, details, brightness=1.0, gamma=1.0):
+        rgb = np.ascontiguousarray(rgb, np.uint8)
+        if rgb.ndim != 3 or rgb.shape[2] != 3:
+            raise ValueError('V8 needs an RGB picture')
+        meta = np.frombuffer(details, np.uint8)
+        audio, info = np.empty(PACKET, np.float32), np.zeros(8, np.float32)
+        if self._lib.v8_send(self._sender, _address(rgb), rgb.shape[0], rgb.shape[1],
+                             brightness, gamma, _address(meta), self.budget_ms,
+                             _address(audio), _address(info)):
+            self._fail()
+        self.info = {'plan': int(info[0]), 'bytes': tuple(int(x) for x in info[1:4]),
+                     'tries': int(info[4]), 'shrink_ms': float(info[5]),
+                     'compress_ms': float(info[6]), 'ms': float(info[7])}
+        return audio
+
+
+@dataclass(frozen=True)
+class Picture:
+    values: np.ndarray            # brightness, then two colour planes, -1..1
+    shapes: tuple                 # their (rows, columns)
+    stages: int                   # 1 basic, 2 what tape carries, 3 full
+    details: Details
+    info: dict
+
+
+class Receiver:
+    """The sound of one packet in, one picture out. Not for two threads at once."""
+
+    def __init__(self, looks=5):
+        self._lib = library()
+        self._receiver = self._lib.v8_receiver_new()
+        self._planes = np.empty(self._lib.v8_most_pixels(), np.float32)
+        self.looks = int(looks)
+        self.info = {}
+
+    def close(self):
+        if self._receiver:
+            self._lib.v8_receiver_free(self._receiver)
+            self._receiver = None
+
+    __del__ = close
+
+    def picture(self, audio, start, scale):
+        """``start`` and ``scale``: the header hit in ``audio``, as
+        transport3.measure_pulses gives it (template start, captured samples
+        per nominal one). None when not even the basic picture can be read."""
+        audio = np.ascontiguousarray(audio, np.float64)
+        if audio.ndim == 2:
+            audio = np.ascontiguousarray(audio[:, 0])
+        meta, info = np.zeros(META, np.uint8), np.zeros(8)
+        stages = self._lib.v8_receive(self._receiver, _address(audio), len(audio),
+                                      float(start), float(scale), self.looks,
+                                      _address(meta), _address(self._planes),
+                                      _address(info))
+        self.info = {'main_grids': int(info[3]), 'quiet_grids': int(info[4]),
+                     'plan': int(info[5]), 'start': float(info[6]),
+                     'scale': float(info[7])}
+        if not stages:
+            return None
+        rows, cols = int(info[0]), int(info[1])
+        return Picture(self._planes[:rows*cols*3//2].copy(),
+                       ((rows, cols), (rows//2, cols//2), (rows//2, cols//2)),
+                       stages, unpack_details(bytes(meta)), self.info)

@@ -202,6 +202,10 @@ way, using the best settings found so far.
 Choose the audio output, the source and press Start. Drop a video file on the
 window to send it.
 
+**Wire profile** "Mono · V8" sends a sharper picture on one channel and leaves
+the other for sound. It needs a small library built once on each computer
+(`./scripts/build_v8.sh`); see [docs/V8.md](docs/V8.md).
+
 **The sender from the command line:**
 
 ```bash

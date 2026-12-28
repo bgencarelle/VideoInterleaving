@@ -11,6 +11,9 @@
   sender/receiver (`tools/v7_live.py`, `vi.modem-*`) are different pipelines.
   Read `docs/MODEM_MODE.md` for the baked mode and
   `docs/transport_v7_spec.md` for V7 wire/live behavior.
+- V8 (`--profile v8-mono`) is a separate wire beside V7: Rust and C in
+  `native/v8/`, bound by `animation_modem/v8.py`. Read `docs/V8.md`. Rebuild
+  with `./scripts/build_v8.sh`; every packet is a complete picture.
 - `animation_modem/` is a transport package: do not add imports from app UI,
   settings, or status modules.
 - `main.py` parses CLI arguments at module import and may exit. Tests importing

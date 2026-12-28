@@ -12,7 +12,7 @@ import numpy as np
 
 from scipy.signal import lfilter, resample_poly
 
-from animation_modem import v7
+from animation_modem import v7, v8
 from tools.v7_receiver_audio import AudioPassthrough
 from tools.v7_sound_guard import (BACKDATE, CLEAR_SCORE, MODEM_SCORE, WINDOW,
                                   Listener, SoundGuard)
@@ -135,6 +135,8 @@ def sound_share(player, audio, first, last, channel):
 
 
 class ScenarioTests(unittest.TestCase):
+    SPEEDS = (.5, 48000/44100, .97, 1.5)
+
     # name, parts, formats as the decoder confirms them (s), and where sound
     # must be heard: (from, to, channel).
     TABLE = (
@@ -262,7 +264,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_other_capture_rates_and_speeds(self):
         audio, _ = scene((2.5, 's', 'M'), (1, 'M', 'M'))
-        for step in (.5, 48000/44100, .97, 1.5):
+        for step in self.SPEEDS:
             with self.subTest(step=step):
                 at = np.arange(0, len(audio)-1, step)
                 stretched = np.stack([
@@ -275,6 +277,34 @@ class ScenarioTests(unittest.TestCase):
                 before = player.played[int(1.5*RATE/step):switch -
                                        int(.1*RATE/step)]
                 self.assertGreater(float(np.sqrt(np.mean(before**2))), .03)
+
+
+@unittest.skipUnless(v8.available()[0], 'the V8 library is not built')
+class V8ScenarioTests(ScenarioTests):
+    """The same situations with V8 as the modem signal."""
+
+    # Over 1.33x its upper tones no longer fit a 48 kHz capture.
+    SPEEDS = (.5, 48000/44100, .97, 1.3)
+
+    @classmethod
+    def setUpClass(cls):
+        global MODEM
+        cls.v7_signal = MODEM
+        sender = v8.Sender(1e6)
+        rows, columns = np.mgrid[0:240, 0:320]
+        packets = []
+        for index in range(15):
+            picture = np.stack([
+                127+100*np.sin(rows/(9+k)+index)*np.cos(columns/(14-k)-index)
+                for k in range(3)], 2).astype(np.uint8)
+            packets.append(sender.packet(picture, v8.pack_details(1, index)))
+        one = np.concatenate(packets*9)
+        MODEM = np.ascontiguousarray(np.stack([one, one], 1))
+
+    @classmethod
+    def tearDownClass(cls):
+        global MODEM
+        MODEM = cls.v7_signal
 
 
 class TortureTests(unittest.TestCase):
