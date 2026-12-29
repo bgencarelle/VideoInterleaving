@@ -1,10 +1,11 @@
-//! The picture: one to three AV1 frames, each starting from the one before, all in the same packet. A frame is used
-//! only when every byte of it arrived, so what is shown is always whole: just smaller and softer on worse sound.
+//! The picture, in three parts that all belong to the same packet: a small AV1 picture (the base), the numbers of the
+//! map on top of it (detail.rs), and one more AV1 picture that starts from the two and holds the finest detail.
 use crate::av1::{Decoder, Encoder, Planes, Role};
-use crate::format::{openings, size, PLANS, ROOM, STAGES};
+use crate::detail::{self, Map};
+use crate::format::{openings, size, BASE, FINEST, KINDS, MAP, PLANS, ROOM};
 use crate::picture::Source;
 
-/// at this step or worse the first stage would look squeezed, and a smaller plan is used
+/// at this step or worse the base would look squeezed, and a smaller plan is used
 const TOO_COARSE: i32 = 53;
 /// at this step (0 best .. 63) or better a larger plan may do, which is tried every RETRY packets
 const FINE: i32 = 45;
@@ -24,6 +25,7 @@ fn enlarged(a: &Planes, s: (usize, usize)) -> Planes {
     let mut o = Planes::new(s.0, s.1); for p in 0..3 { let ((h, w), (hh, ww)) = (a.shape(p), o.shape(p)); enlarge(a.plane(p), h, w, hh, ww, o.plane_mut(p)); } o
 }
 
+pub fn role(kind: usize) -> Role { if kind == BASE { Role::First } else { Role::Later } }
 struct Stage { encoder: Encoder, size: (usize, usize), room: usize, step: i32, busy: f32 }
 /// How much there is to send: the small steps between neighbours in what is still missing.
 fn busy(a: &Planes, b: Option<&Planes>) -> f32 {
@@ -32,12 +34,12 @@ fn busy(a: &Planes, b: Option<&Planes>) -> f32 {
     (s / ((h - 1) * (w - 1)) as f64) as f32 + 0.01
 }
 impl Stage {
-    fn open(aspect: usize, plan: usize, stage: usize) -> Result<Stage, String> {
-        let s = size(aspect, plan, stage); let role = if stage == 0 { Role::First } else { Role::Later { careful: stage == 1 } };
+    fn open(aspect: usize, plan: usize, kind: usize) -> Result<Stage, String> {
+        let s = size(aspect, plan, kind); let role = role(kind);
         let encoder = Encoder::open(s.0, s.1, role).ok_or("libaom would not open")?;
-        let known = openings(aspect, plan, stage).ok_or("tables.bin is incomplete")?;
+        let known = openings(aspect, plan, kind).ok_or("tables.bin is incomplete")?;
         if encoder.seq != known.0 { return Err("this libaom version writes a different AV1 header than V8 expects; run native/v8/make_tables.py --check".into()); }
-        Ok(Stage { encoder, size: s, room: ROOM[stage], step: 36, busy: 0.0 })
+        Ok(Stage { encoder, size: s, room: ROOM[kind], step: 36, busy: 0.0 })
     }
     /// The best quality that fits, in a few tries. `late` says when time is up: then the best so far will do.
     fn fit(&mut self, a: &Planes, from: Option<&Planes>, late: &dyn Fn() -> bool, tries: &mut u32) -> Option<(i32, Vec<u8>)> {
@@ -62,61 +64,63 @@ impl Stage {
         self.step = best.as_ref().map_or(36, |b| b.0); best
     }
 }
-
-
-struct Plan { aspect: usize, stages: Vec<Stage>, decoders: Decoders }
-/// Bytes of the pictures; empty where none fitted.
+/// The parts of one picture, ready for a packet: the base, the step of every value (detail.rs), and the finest detail
+/// (empty when there was no time for it).
+pub struct Compressed { pub plan: usize, pub base: Vec<u8>, pub steps: Vec<u8>, pub finest: Vec<u8>, pub tries: u32 }
 #[derive(Default)]
-pub struct Compressed { pub plan: usize, pub stages: [Vec<u8>; STAGES], pub tries: u32 }
-pub struct Compressor { aspect: usize, plans: [Option<Plan>; PLANS.len()], now: usize, fine: u32 }
+struct Plan { stages: [Option<Stage>; KINDS], decoders: Decoders }
+pub struct Compressor { aspect: usize, plans: [Plan; PLANS.len()], now: usize, fine: u32 }
 impl Compressor {
-    pub fn new(aspect: usize) -> Compressor { Compressor { aspect, plans: std::array::from_fn(|_| None), now: 0, fine: 0 } }
+    pub fn new(aspect: usize) -> Compressor { Compressor { aspect, plans: Default::default(), now: 0, fine: 0 } }
     /// Open everything now, so that the first pictures are not late.
-    pub fn open(&mut self) -> Result<(), String> { for k in 0..PLANS.len() { self.plan(k)?; } Ok(()) }
-    fn plan(&mut self, k: usize) -> Result<&mut Plan, String> {
-        if self.plans[k].is_none() { let stages = (0..STAGES).map(|i| Stage::open(self.aspect, k, i)).collect::<Result<_, _>>()?; self.plans[k] = Some(Plan { aspect: self.aspect, stages, decoders: Decoders::default() }); }
-        Ok(self.plans[k].as_mut().unwrap())
-    }
-    /// `late(x)`: is this share of the time gone?
-    pub fn picture(&mut self, src: &Source, late: &dyn Fn(f32) -> bool) -> Result<Compressed, String> {
-        let mut o = Compressed::default(); const LAST: usize = PLANS.len() - 1; let mut k = self.now; if self.fine >= RETRY && k > 0 { k -= 1; self.fine = 0; }
-        let mut first = None;
+    pub fn open(&mut self) -> Result<(), String> { for k in 0..PLANS.len() { for i in 0..KINDS { self.stage(k, i)?; } } Ok(()) }
+    fn stage(&mut self, k: usize, i: usize) -> Result<&mut Stage, String> { let s = &mut self.plans[k].stages[i]; if s.is_none() { *s = Some(Stage::open(self.aspect, k, i)?); } Ok(s.as_mut().unwrap()) }
+    /// The base, and the plan it asked for. `late(x)`: is this share of the time gone?
+    fn base(&mut self, src: &Source, late: &dyn Fn(f32) -> bool, tries: &mut u32) -> Result<(usize, Vec<u8>), String> {
+        const LAST: usize = PLANS.len() - 1; let mut k = self.now; if self.fine >= RETRY && k > 0 { k -= 1; self.fine = 0; }
         loop {
-            let s = &mut self.plan(k)?.stages[0]; let a = src.planes(s.size); let r = s.fit(&a, None, &|| late(0.4), &mut o.tries); let hurry = late(0.3);
+            let s = self.stage(k, BASE)?; let a = src.planes(s.size); let r = s.fit(&a, None, &|| late(0.4), tries); let hurry = late(0.3);
             match r {
-                Some((q, f)) if q < TOO_COARSE || k == LAST || hurry => { self.fine = if q < FINE { self.fine + 1 } else { 0 }; self.now = if hurry && q >= TOO_COARSE { (k + 1).min(LAST) } else { k }; first = Some(f); break; }
+                Some((q, f)) if q < TOO_COARSE || k == LAST || hurry => { self.fine = if q < FINE { self.fine + 1 } else { 0 }; self.now = if hurry && q >= TOO_COARSE { (k + 1).min(LAST) } else { k }; return Ok((k, f)); }
                 None if k == LAST => { self.now = k; break; }
                 _ => k += 1,
             }
         }
-        o.plan = k; let plan = self.plan(k)?;
-        // Noise can be too much even so: then this stage, which must always arrive, is sent blurred.
-        for part in [2, 4, 8] { if first.is_none() { let s = plan.stages[0].size; let a = enlarged(&src.planes((s.0 / part / 2 * 2, s.1 / part / 2 * 2)), s); first = plan.stages[0].fit(&a, None, &|| late(0.5), &mut o.tries).map(|x| x.1); } }
-        o.stages[0] = first.ok_or("the picture did not fit")?; let mut before = plan.decoders.picture(plan.aspect, k, 0, &o.stages[0], None).ok_or("a stage did not decode")?;
-        for i in 1..STAGES {
-            let part = [0.0, 0.7, 1.0][i]; if late(part) { break; }
-            let s = plan.stages[i].size; let from = enlarged(&before, s); let Some((_, f)) = plan.stages[i].fit(&src.planes(s), Some(&from), &|| late(part), &mut o.tries) else { break };
-            if i + 1 < STAGES { let Some(p) = plan.decoders.picture(plan.aspect, k, i, &f, Some(&before)) else { break }; before = p; } o.stages[i] = f;
-        }
-        Ok(o)
+        // Noise can be too much even so: then this part, which must always arrive, is sent blurred.
+        for part in [2, 4, 8] { let s = self.stage(k, BASE)?; let a = enlarged(&src.planes((s.size.0 / part / 2 * 2, s.size.1 / part / 2 * 2)), s.size); if let Some((_, f)) = s.fit(&a, None, &|| late(0.5), tries) { return Ok((k, f)); } }
+        Err("the picture did not fit".into())
+    }
+    pub fn picture(&mut self, src: &Source, late: &dyn Fn(f32) -> bool) -> Result<Compressed, String> {
+        let mut tries = 0; let (plan, base) = self.base(src, late, &mut tries)?;
+        let small = self.plans[plan].decoders.picture(self.aspect, plan, BASE, &base, None).ok_or("the base did not decode")?;
+        let s = size(self.aspect, plan, MAP); let big = enlarged(&small, s); let map = Map::new(&big, plan); let steps = detail::steps(&map, &src.planes(s), &big); let mut o = Compressed { plan, base, steps, finest: vec![], tries };
+        if late(0.7) { return Ok(o); }
+        let known: Vec<_> = o.steps.iter().map(|&m| detail::sure(m)).collect(); let shown = detail::picture(&map, &big, &known).0; let s = self.stage(plan, FINEST)?; let from = enlarged(&shown, s.size);
+        if let Some((_, f)) = s.fit(&src.planes(s.size), Some(&from), &|| late(1.0), &mut o.tries) { o.finest = f; } Ok(o)
+    }
+    /// For learn_detail.py: the squares of the numbers a picture of this plan would have to send.
+    pub fn count(&mut self, src: &Source, plan: usize, sums: &mut [f64], n: &mut [f64]) -> Option<()> {
+        let s = self.stage(plan, BASE).ok()?; let (_, f) = s.fit(&src.planes(s.size), None, &|| false, &mut 0)?; let small = self.plans[plan].decoders.picture(self.aspect, plan, BASE, &f, None)?;
+        let s = size(self.aspect, plan, MAP); detail::count(&src.planes(s), &enlarged(&small, s), sums, n); Some(())
     }
 }
-/// One decoder for every picture of a plan, opened when needed.
+/// One decoder for every kind of AV1 picture of a plan, opened when needed.
 #[derive(Default)]
-struct Decoders([Option<Decoder>; STAGES]);
+struct Decoders([Option<Decoder>; KINDS]);
 impl Decoders {
     fn picture(&mut self, aspect: usize, plan: usize, i: usize, f: &[u8], before: Option<&Planes>) -> Option<Planes> {
         let s = size(aspect, plan, i); let d = &mut self.0[i]; if d.is_none() { let k = openings(aspect, plan, i)?; *d = Decoder::open(s.0, s.1, k.0, k.1); }
         let from = before.map(|b| enlarged(b, s)); let r = d.as_mut()?.frame(f, from.as_ref()); if r.is_none() { *d = None; } r
     }
 }
-/// Received bytes back to a picture.
+/// What was received, back to a picture.
 #[derive(Default)]
 pub struct Restorer { open: Vec<((usize, usize), Decoders)> }
 impl Restorer {
-    /// -> how many of the pictures were used, and the last of them
-    pub fn picture(&mut self, aspect: usize, plan: usize, stages: &[&[u8]]) -> Option<(usize, Planes)> {
-        let k = self.open.iter().position(|d| d.0 == (aspect, plan)).unwrap_or_else(|| { if self.open.len() >= 4 { self.open.remove(0); } self.open.push(((aspect, plan), Decoders::default())); self.open.len() - 1 });
-        let mut o: Option<(usize, Planes)> = None; for (i, f) in stages.iter().enumerate() { match self.open[k].1.picture(aspect, plan, i, f, o.as_ref().map(|x| &x.1)) { Some(p) => o = Some((i + 1, p)), None => break } } o
+    /// `known`: of the map's step in every value. `finest`: when it arrived. -> (how much of the map got through, was the finest used, the picture)
+    pub fn picture(&mut self, aspect: usize, plan: usize, base: &[u8], known: &[detail::Step], finest: Option<&[u8]>) -> Option<(f32, bool, Planes)> {
+        let k = self.open.iter().position(|d| d.0 == (aspect, plan)).unwrap_or_else(|| { if self.open.len() >= 4 { self.open.remove(0); } self.open.push(((aspect, plan), Decoders::default())); self.open.len() - 1 }); let d = &mut self.open[k].1;
+        let big = enlarged(&d.picture(aspect, plan, BASE, base, None)?, size(aspect, plan, MAP)); let (shown, there) = detail::picture(&Map::new(&big, plan), &big, known);
+        if let Some(p) = finest.and_then(|f| d.picture(aspect, plan, FINEST, f, Some(&shown))) { return Some((1.0, true, p)); } Some((there, false, shown))
     }
 }

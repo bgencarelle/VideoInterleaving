@@ -87,31 +87,82 @@ class PacketTests(unittest.TestCase):
                             for receiver in (None, used))
             np.testing.assert_array_equal(alone.values, among.values)
 
-    def test_layers_go_one_by_one_as_the_sound_gets_worse(self):
-        """Three on a clean copy, then two, then one; each softer than the one
-        before. Too much noise gives nothing, never a broken picture."""
+    def test_the_picture_fades_as_the_sound_gets_worse(self):
+        """No steps: every bit of noise takes a bit of detail. Too much gives
+        nothing, never a broken picture."""
         rng = np.random.default_rng(6)
-        errors = []
-        for noise, stages in ((0, 3), (.006, 2), (.022, 1)):
+        details, errors = [], []
+        for noise in (0, .004, .010, .020, .035):
             pictures = [self._read(packet+rng.normal(0, noise, PACKET))
                         for packet in self.packets]
-            self.assertEqual([picture.stages for picture in pictures],
-                             [stages]*len(pictures), noise)
+            self.assertEqual([picture.finest for picture in pictures],
+                             [not noise]*len(pictures), noise)
+            details.append(np.mean([picture.detail for picture in pictures]))
             errors.append(np.mean([error(picture, source) for picture, source
                                    in zip(pictures, self.sources)]))
-        self.assertLess(errors[0], errors[1])
-        self.assertLess(errors[1], errors[2])
+        self.assertEqual(details[0], 1)
+        self.assertEqual(details, sorted(details, reverse=True))
+        self.assertGreater(details[-1], .1)
+        self.assertEqual(errors, sorted(errors))
         for packet in self.packets:
-            self.assertIsNone(self._read(packet+rng.normal(0, .08, PACKET)))
+            self.assertIsNone(self._read(packet+rng.normal(0, .12, PACKET)))
 
-    def test_a_lost_layer_leaves_exactly_the_one_before(self):
-        """Layers are checked bytes: noise costs whole layers and adds nothing
-        of its own to the picture."""
-        rng = np.random.default_rng(8)
-        first, second = (self._read(self.packets[0]+rng.normal(0, noise, PACKET))
-                         for noise in (.020, .024))
-        self.assertEqual((first.stages, second.stages), (1, 1))
-        np.testing.assert_array_equal(first.values, second.values)
+    @staticmethod
+    def _wiped(packet, share, seed):
+        """Pieces of 2 ms at random places silent, this share of the body."""
+        packet, order = packet.copy(), np.random.default_rng(seed).permutation(36)
+        for piece in order[:round(share*36)]:
+            packet[300+96*piece:396+96*piece] = 0
+        return packet
+
+    def test_random_holes_cost_only_some_detail(self):
+        for share, least in ((.05, .6), (.1, .5), (.2, .3)):
+            with self.subTest(share=share):
+                for index, packet in enumerate(self.packets):
+                    picture = self._read(self._wiped(packet, share, index))
+                    self.assertIsNotNone(picture)
+                    self.assertGreater(picture.detail, least)
+                    self.assertLess(error(picture, self.sources[index]), 30)
+        for index, packet in enumerate(self.packets):     # one long hole, a fifth
+            packet = packet.copy()
+            packet[600+400*index:1300+400*index] = 0
+            self.assertIsNotNone(self._read(packet))
+
+    def test_any_band_may_be_missing(self):
+        """Low, middle or high. Some of these take the header with them, so
+        the packets are found by the rest."""
+        from scipy.signal import fftconvolve, firwin
+        audio = np.concatenate([*self.packets[:3], np.zeros(400)])
+        for low, high in ((60, 1500), (750, 2500), (1500, 5000), (5000, 8000),
+                          (8000, 12000), (12000, 20000)):
+            with self.subTest(low=low, high=high):
+                band = firwin(1025, [low, high], fs=RATE, pass_zero='bandstop',
+                              window=('kaiser', 4.5))
+                heard = fftconvolve(audio, band, 'same')
+                receiver = v8.Receiver()
+                start, scale = receiver.find(heard)
+                index = round(start/PACKET)
+                self.assertAlmostEqual(start, index*PACKET, delta=3)
+                picture = receiver.picture(heard, start, scale)
+                self.assertEqual(picture.details.source_index, index)
+                self.assertLess(error(picture, self.sources[index]), 30)
+
+    def test_a_packet_is_found_without_its_header(self):
+        from scipy.signal import resample
+        audio = np.concatenate([*self.packets[:3], np.zeros(400)])
+        for index in range(3):
+            audio[index*PACKET:index*PACKET+288] = 0
+        receiver = v8.Receiver()
+        for speed in (1, .97, 1.025):
+            heard = resample(audio, round(len(audio)*speed))
+            for heard in (heard, -.2*heard):
+                start, scale = receiver.find(heard)
+                self.assertAlmostEqual(scale, speed, delta=.001)
+                self.assertIsNotNone(receiver.picture(heard, start, scale))
+        rng = np.random.default_rng(3)
+        for other in (np.zeros(9000), rng.normal(0, .2, 9000), np.zeros(20),
+                      np.sin(np.arange(9000)*.05), np.full(9000, np.nan)):
+            self.assertIsNone(receiver.find(other))
 
     def _through(self, change, least=5, worst=45):
         """All packets as one recording, changed, then read. How many must
@@ -284,6 +335,18 @@ class LiveToolTests(unittest.TestCase):
                 report = self._receive(audio)
                 self.assertGreaterEqual(report['verified'], self.COUNT-1)
                 self.assertEqual(report['lost'], 0)
+
+    def test_received_with_no_header_at_all(self):
+        audio = self.audio.copy()
+        for start in range(0, len(audio), PACKET):
+            audio[start:start+288] = 0
+        report = self._receive(audio)
+        self.assertGreaterEqual(report['verified'], self.COUNT-4)
+
+    def test_one_header_missing_costs_no_picture(self):
+        audio = self.audio.copy()
+        audio[6*PACKET:6*PACKET+288] = 0
+        self.assertGreaterEqual(self._receive(audio)['verified'], self.COUNT-1)
 
     def test_the_sound_on_the_free_channel_is_played(self):
         """Live: a tone beside the picture reaches the speaker, and nothing

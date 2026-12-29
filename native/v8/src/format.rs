@@ -19,17 +19,14 @@ pub const PILOT: f32 = 1.4 * std::f32::consts::SQRT_2;
 /// packet details, bytes
 pub const META: usize = 5;
 
-/// grids on each side (grids.rs)
-pub const MB: usize = 5;
-/// grids on the quiet side: a fifth would hold 21 bytes and need 4 dB better sound than all the others
-pub const QUIETS: usize = 4;
-/// bytes in each grid, its two check bytes included: main side, quiet side
-pub const GRID_BYTES: [[usize; MB]; 2] = [[182, 138, 198, 150, 210], [215, 190, 135, 65, 0]];
-/// picture stages: for poor sound, tape and MP3, a clean copy. Few, as each one more costs a tenth of the detail.
-pub const STAGES: usize = 3;
-const fn room(side: usize, from: usize, to: usize) -> usize { let (mut n, mut j) = (0, from); while j < to { n += GRID_BYTES[side][j] - 2; j += 1; } n }
-/// bytes of each stage
-pub const ROOM: [usize; STAGES] = [room(0, 0, 2), room(0, 2, 4), room(0, 4, MB) + room(1, 0, QUIETS)];
+/// Coded parts of a packet (grids.rs), and which of a value's ten bits, coarse to fine, each is made of. The three bits
+/// between them are not coded: they are the numbers of the map (detail.rs).
+pub const GRIDS: usize = 2;
+pub const SPAN: [(usize, usize); GRIDS] = [(0, 2), (5, 10)];
+/// Bytes in each, its two check bytes included.
+pub const GRID_BYTES: [usize; GRIDS] = [297, 802];
+/// Bytes of picture in each: the base, and the finest detail.
+pub const ROOM: [usize; GRIDS] = [295, 800];
 
 /// Turn of every tone cell, the filtered header, and the AV1 openings (see `openings`); made by make_tables.
 static TABLES: &[u8] = include_bytes!("tables.bin");
@@ -55,16 +52,21 @@ impl Format {
 
 /// width over height for the eight V7 aspect codes
 const ASPECT: [(usize, usize); 8] = [(1, 1), (4, 3), (3, 2), (16, 9), (1, 1), (3, 4), (2, 3), (9, 16)];
-/// Short side of each stage. Busier pictures get smaller ones, so that a stage that is all there is looks soft
-/// and even, like a weak TV picture, and not squeezed.
-pub const PLANS: [[usize; STAGES]; 4] = [[64, 80, 104], [48, 64, 96], [40, 56, 80], [32, 48, 72]];
-/// (height, width) of a stage's picture: multiples of 8
-pub fn size(aspect: usize, plan: usize, stage: usize) -> (usize, usize) {
-    let (w, h) = ASPECT[aspect & 7]; let short = PLANS[plan & 3][stage]; let m = w.min(h); let side = |x: usize| (2 * short * x + 8 * m) / (16 * m) * 8; (side(h), side(w))
+/// Kinds of picture: the base (AV1), the finest (AV1, starting from the two others), and the map's (detail.rs).
+pub const KINDS: usize = 2;
+pub const BASE: usize = 0;
+pub const FINEST: usize = 1;
+pub const MAP: usize = 2;
+/// Short side of each kind. Busier pictures get smaller ones, so that what is there looks soft and even, like a weak
+/// TV picture, and not squeezed.
+pub const PLANS: [[usize; KINDS + 1]; 4] = [[64, 112, 80], [48, 96, 64], [40, 88, 64], [32, 80, 48]];
+/// (height, width) of a kind's picture: multiples of 8, the map's of 16
+pub fn size(aspect: usize, plan: usize, kind: usize) -> (usize, usize) {
+    let (w, h) = ASPECT[aspect & 7]; let short = PLANS[plan & 3][kind]; let m = w.min(h); let of = if kind == MAP { 16 } else { 8 }; let side = |x: usize| (2 * short * x + of * m) / (2 * of * m) * of; (side(h), side(w))
 }
 /// What every encoder of a size writes first: (sequence header, one grey picture). Known, so never sent.
-pub fn openings(aspect: usize, plan: usize, stage: usize) -> Option<(&'static [u8], &'static [u8])> {
-    let mut i = 4 * (2 * CELLS + HEAD); let want = (aspect * PLANS.len() + plan) * STAGES + stage;
+pub fn openings(aspect: usize, plan: usize, kind: usize) -> Option<(&'static [u8], &'static [u8])> {
+    let mut i = 4 * (2 * CELLS + HEAD); let want = (aspect * PLANS.len() + plan) * KINDS + kind;
     for k in 0.. { let n = *TABLES.get(i)? as usize; let m = *TABLES.get(i + 1 + n)? as usize; let r = (TABLES.get(i + 1..i + 1 + n)?, TABLES.get(i + 2 + n..i + 2 + n + m)?); if k == want { return Some(r); } i += 2 + n + m; }
     None
 }

@@ -215,6 +215,10 @@ class LiveInput:
         self.gain = 1.0
         self._leveled_to = 0       # absolute sample of the last level update
         self._framed_to = None     # absolute end of the last packet levelled
+        # Optional: finds a packet whose header is damaged by the rest of it
+        # (tools/v8_receiver.py HeaderlessFinder). V7 has none.
+        self.finder = None
+        self._sought = 0           # absolute sample of the last such search
 
     # ------------------------------------------------------------ buffer
     def span(self):
@@ -446,6 +450,8 @@ class LiveInput:
         # samples after a header's scan point regardless of scale, and the
         # header itself grows with scale: honour whichever is longer.
         overlap = max(self._scaled(_HEADER_OVERLAP), _HEADER_OVERLAP)
+        if self.finder is not None and self.direction != 'reverse':
+            self._seek(audio, now)
         found = 0
         pulse_mono = _mono_gain(audio[begin:], np.float32(self.gain))
         for frame_start, scale, confidence, direction, profile_code in self._hits(
@@ -477,6 +483,8 @@ class LiveInput:
             self._profile_headers.append((position, profile_code))
             self._header_walls.append(now)
             self.scale = float(scale)
+            if self.finder is not None:
+                self.finder.heard(self, position, profile_code)
             if direction > 0:
                 # A forward header starts a packet: it is decoded when its
                 # end marker has arrived (_count_complete).
@@ -486,6 +494,21 @@ class LiveInput:
                 found += 1
         self._scan_from = max(self._scan_from, int(self.total - overlap))
         return found
+
+    def _seek(self, audio, now):
+        """A packet with no readable header, found by what else is in it."""
+        last = self._headers[-1] if self._headers else None
+        found = self.finder.seek(self, audio, last, self._scan_from)
+        if found is None:
+            return
+        position, scale, profile_code = found
+        if last is not None and position-last[0] < self._same_header:
+            return
+        self._headers.append((position, scale, .9, 1))
+        self._profile_headers.append((position, profile_code))
+        self._header_walls.append(now)
+        self.scale = scale
+        self._awaiting.append((position, scale))
 
     def _hits(self, mono, origin):
         """Header hits in ``mono`` (absolute sample ``origin`` onward).

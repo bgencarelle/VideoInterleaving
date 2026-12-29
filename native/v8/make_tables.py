@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 TABLE = HERE/'src'/'tables.bin'
 BLOCKS, TONES, HEADER = 13, 95, 288
-PLANS, STAGES = 4, 3             # in src/format.rs
+PLANS, KINDS = 4, 2              # in src/format.rs
 
 
 def numbers():
@@ -38,9 +38,9 @@ def openings():
     lib.v8_opening.argtypes = [ctypes.c_size_t]*3+[ctypes.c_char_p]
     lib.v8_opening.restype = ctypes.c_size_t
     out = []
-    for index in range(8*PLANS*STAGES):
+    for index in range(8*PLANS*KINDS):
         room = ctypes.create_string_buffer(512)
-        count = lib.v8_opening(index//(STAGES*PLANS), index//STAGES % PLANS, index % STAGES, room)
+        count = lib.v8_opening(index//(KINDS*PLANS), index//KINDS % PLANS, index % KINDS, room)
         if not count:
             raise SystemExit('libaom would not open')
         out.append(room.raw[:count])
@@ -61,7 +61,7 @@ def main():
             bad += known[place:place+1+size] != ours[:1+ours[0]]
             place += 2+size+known[place+1+size]
         print('the V8 tables are right and libaom agrees with them' if not bad else
-              f'libaom writes {bad} of {8*PLANS*3} headers differently: V8 cannot send from here')
+              f'libaom writes {bad} of {8*PLANS*KINDS} headers differently: V8 cannot send from here')
         return bool(bad)
     base = numbers()
     TABLE.write_bytes(base)

@@ -5,9 +5,11 @@
 pub mod av1;
 mod bend;
 mod block;
+pub mod detail;
 pub mod details;
 pub mod format;
 pub mod echo;
+mod find;
 mod grids;
 pub mod layout;
 pub mod picture;
@@ -21,7 +23,7 @@ use picture::Source;
 use pictures::{Compressor, Restorer};
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, from_raw_parts_mut}, time::Instant};
 
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 8;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 
@@ -39,13 +41,15 @@ impl Sender {
         self.coders.iter().position(|x| x.0 == aspect).unwrap_or_else(|| { if self.coders.len() >= OPEN { self.coders.remove(0); } self.coders.push((aspect, Compressor::new(aspect))); self.coders.len() - 1 })
     }
     fn packet(&mut self, src: &Source, meta: &[u8], budget: f32, out: &mut [f32], info: &mut [f32]) -> Result<(), String> {
-        let start = Instant::now(); let ms = move || start.elapsed().as_secs_f32() * 1e3; let aspect = (meta[0] >> 5) as usize; let coder = self.coder(aspect);
+        let start = Instant::now(); let ms = move || start.elapsed().as_secs_f32() * 1e3; let coder = self.coder((meta[0] >> 5) as usize);
         let c = self.coders[coder].1.picture(src, &|share| ms() > budget * share)?;
-        let mut data = vec![]; for (f, n) in c.stages.iter().zip(ROOM) { let end = data.len() + n; data.extend_from_slice(f); data.resize(end, 0); }
-        let mut meta = meta.to_vec(); meta[0] = meta[0] & !12 | (c.plan as u8) << 2; let mut values = vec![0f32; 2 * CELLS]; for (&p, x) in self.l.places.iter().zip(self.grids.values(&data, &layout::coded(&meta))) { values[p as usize] = x; }
-       send::packet(&self.f, &values, out); info[0] = c.plan as f32; for i in 0..STAGES { info[1 + i] = c.stages[i].len() as f32; } info[4] = c.tries as f32; info[5] = ms(); Ok(())
+        let mut data = c.base.clone(); data.resize(ROOM[0], 0); data.extend_from_slice(&c.finest); data.resize(ROOM[0] + ROOM[1], 0);
+        let mut meta = meta.to_vec(); meta[0] = meta[0] & !PLAN | (c.plan as u8) << 2; let mut values = vec![0f32; 2 * CELLS]; for (&p, x) in self.l.places.iter().zip(self.grids.values(&data, &c.steps, &layout::coded(&meta))) { values[p as usize] = x; }
+        send::packet(&self.f, &values, out); for (o, x) in info.iter_mut().zip([c.plan as f32, c.base.len() as f32, c.finest.len() as f32, c.tries as f32, ms()]) { *o = x; } Ok(())
     }
 }
+/// The plan's bits in the first byte of the details.
+const PLAN: u8 = 12;
 /// Get ready for pictures of this aspect code. 0, or -1 (see v8_sender_error).
 /// # Safety
 /// `s` comes from v8_sender_new.
@@ -53,8 +57,9 @@ impl Sender {
 pub unsafe extern "C" fn v8_sender_open(s: *mut Sender, aspect: u32) -> i32 {
     let s = &mut *s; let k = s.coder(aspect as usize & 7); match s.coders[k].1.open() { Ok(()) => 0, Err(e) => { s.error = e; -1 } }
 }
-/// One picture to one packet. src: made for the aspect that is in meta. meta: 5 bytes. budget: milliseconds it should
-/// take at most. out: 3,920 samples. info: plan, bytes of the three stages, tries, ms in all. 0, or -1.
+/// One picture to one packet. src: made for the aspect that is in meta. meta: 5 bytes, the plan is filled in here.
+/// budget: milliseconds it should take at most. out: 3,920 samples. info: plan, bytes of the base, bytes of the
+/// finest detail, tries, ms in all. 0, or -1.
 /// # Safety
 /// Every pointer covers what is said above.
 #[no_mangle]
@@ -70,20 +75,20 @@ pub unsafe extern "C" fn v8_send(s: *mut Sender, src: *const Source, meta: *cons
 #[no_mangle]
 pub unsafe extern "C" fn v8_source_new(rgb: *const u8, h: usize, w: usize, brightness: f32, gamma: f32, aspect: u32) -> *mut Source {
     if h < 8 || w < 8 { return std::ptr::null_mut(); }
-    catch_unwind(AssertUnwindSafe(|| Box::into_raw(Box::new(Source::new(from_raw_parts(rgb, 3 * h * w), h, w, brightness, gamma, size(aspect as usize & 7, 0, STAGES - 1)))))).unwrap_or(std::ptr::null_mut())
+    catch_unwind(AssertUnwindSafe(|| Box::into_raw(Box::new(Source::new(from_raw_parts(rgb, 3 * h * w), h, w, brightness, gamma, size(aspect as usize & 7, 0, FINEST)))))).unwrap_or(std::ptr::null_mut())
 }
 /// # Safety
 /// `s` comes from v8_source_new and is not used again.
 #[no_mangle]
 pub unsafe extern "C" fn v8_source_free(s: *mut Source) { drop(Box::from_raw(s)); }
-/// The picture as V8 shrinks it, before any coding, for the sender's preview. aspect: as for v8_source_new. out:
-/// brightness then two half-size colour planes (YCbCr as in JPEG), v8_most_pixels() bytes at most. shape: height, width
+/// The picture as V8 shrinks it, before any coding, for the sender's preview. aspect: as for v8_source_new.
+/// out: brightness then two half-size colour planes (YCbCr as in JPEG), v8_most_pixels() bytes at most. shape: height, width
 /// # Safety
 /// Every pointer covers what is said above.
 #[no_mangle]
 pub unsafe extern "C" fn v8_source_planes(src: *const Source, aspect: u32, out: *mut u8, shape: *mut u32) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
-        let s = size(aspect as usize & 7, 0, STAGES - 1); let out = from_raw_parts_mut(out, s.0 * s.1 * 3 / 2); let mut at = 0;
+        let s = size(aspect as usize & 7, 0, FINEST); let out = from_raw_parts_mut(out, s.0 * s.1 * 3 / 2); let mut at = 0;
         for (p, d) in [1, 2, 2].into_iter().enumerate() { for x in (*src).plane(p, s.0 / d, s.1 / d) { out[at] = ((x + 1.0) * 127.5 + 0.5) as u8; at += 1; } }
         from_raw_parts_mut(shape, 2).copy_from_slice(&[s.0 as u32, s.1 as u32]);
     })).map_or(-1, |_| 0)
@@ -94,21 +99,22 @@ pub unsafe extern "C" fn v8_source_planes(src: *const Source, aspect: u32, out: 
 #[no_mangle]
 pub unsafe extern "C" fn v8_sender_error(s: *const Sender, out: *mut u8, room: usize) -> usize { let e = (*s).error.as_bytes(); let n = e.len().min(room); std::ptr::copy_nonoverlapping(e.as_ptr(), out, n); n }
 
-pub struct Receiver { l: Layout, rx: receive::Rx, grids: Grids, pictures: Restorer }
+pub struct Receiver { l: Layout, rx: receive::Rx, grids: Grids, pictures: Restorer, finder: find::Finder }
 #[no_mangle]
-pub extern "C" fn v8_receiver_new() -> *mut Receiver { let f = Format::new(); Box::into_raw(Box::new(Receiver { l: Layout::new(&f), rx: receive::Rx::new(&f), grids: Grids::new(), pictures: Restorer::default() })) }
+pub extern "C" fn v8_receiver_new() -> *mut Receiver { let f = Format::new(); Box::into_raw(Box::new(Receiver { l: Layout::new(&f), rx: receive::Rx::new(&f), grids: Grids::new(), pictures: Restorer::default(), finder: find::Finder::new(&f) })) }
 /// # Safety
 /// `r` comes from v8_receiver_new and is not used again.
 #[no_mangle]
 pub unsafe extern "C" fn v8_receiver_free(r: *mut Receiver) { drop(Box::from_raw(r)); }
 /// Samples a receiver's planes can take, three together.
 #[no_mangle]
-pub extern "C" fn v8_most_pixels() -> usize { (0..8).map(|a| size(a, 0, STAGES - 1)).map(|(h, w)| h * w * 3 / 2).max().unwrap() }
+pub extern "C" fn v8_most_pixels() -> usize { (0..8).map(|a| size(a, 0, FINEST)).map(|(h, w)| h * w * 3 / 2).max().unwrap() }
 /// One packet of sound to one picture. start, scale: where the header was found, in samples of `audio`, and
 /// how many of them make one 48 kHz sample. planes: brightness then two half-size colour planes, -1..1.
-/// info: height, width, noise next to signal (power), plan, start, scale, grids read, stages used.
+/// info: height, width, noise next to signal (power), plan, start, scale, how much of the map's numbers got through
+/// (0..1), was the finest detail used.
 /// planes null: only see whether the details can be read; meta is still filled in.
-/// -> 1, or 0 when the details, or not even the first stage, can be read
+/// -> 1, or 0 when the details, or the base cannot be read
 /// # Safety
 /// `planes` has v8_most_pixels() floats, `meta` 5 bytes, `info` 8 numbers.
 #[no_mangle]
@@ -117,28 +123,43 @@ pub unsafe extern "C" fn v8_receive(r: *mut Receiver, audio: *const f64, n: usiz
     if n < 512 || !start.is_finite() || !scale.is_finite() || scale <= 0.0 { return 0; }
     let got = catch_unwind(AssertUnwindSafe(|| {
         info[4] = start; info[5] = scale; let mut p = r.rx.packet(&r.l, audio, start, scale, looks)?; (info[4], info[5]) = r.rx.found; from_raw_parts_mut(meta, META).copy_from_slice(&p.meta); if planes.is_null() { return Some(()); }
-        let mut known = read(&mut r.grids, &mut r.rx, &r.l, &mut p, looks);
-        // hardly a picture: is there an echo to take off?
+        let (mut known, mut values) = read(&mut r.grids, &mut r.rx, &r.l, &mut p, looks);
+        // no picture, or one with noisy detail: is there an echo to take off?
         for later in [false, true] {
-            if known.data.len() >= if later { ROOM[0] } else { ROOM[0] + ROOM[1] } { break; } let Some((x, a)) = echo::clean(audio, start, scale, later) else { break };
-            let Some(mut q) = r.rx.packet(&r.l, &x, start - a as f64, scale, looks) else { continue }; let k = read(&mut r.grids, &mut r.rx, &r.l, &mut q, looks); if q.meta == p.meta && k.data.len() > known.data.len() { known = k; p = q; }
+            if known.got > 0 && (later || noise(&values.1) < NOISY) { break; } let Some((x, a)) = echo::clean(audio, start, scale, later) else { break };
+            let Some(mut q) = r.rx.packet(&r.l, &x, start - a as f64, scale, looks) else { continue }; if q.meta != p.meta { continue; } let k = read(&mut r.grids, &mut r.rx, &r.l, &mut q, looks); if k.0.got > known.got || k.0.got == known.got && noise(&k.1.1) < noise(&values.1) { (known, values) = k; p = q; }
         }
-        let mut q = p.values.v.clone(); q.sort_unstable_by(|a, b| a.total_cmp(b)); info[2] = q[q.len() / 2] as f64; info[3] = (p.meta[0] >> 2 & 3) as f64; info[6] = (known.got[0] + known.got[1]) as f64;
-        let mut stages = vec![]; let mut at = 0; for n in ROOM { if at + n > known.data.len() { break; } let s = &known.data[at..at + n]; at += n; stages.push(&s[..s.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1)]); }
-        let (k, x) = r.pictures.picture((p.meta[0] >> 5) as usize, info[3] as usize, &stages)?; info[0] = x.h as f64; info[1] = x.w as f64; info[7] = k as f64; let n = x.h * x.w;
+        info[2] = noise(&values.1) as f64; if known.got == 0 { return None; }
+        let end = |s: &[u8]| s.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1); let (base, finest) = known.data.split_at(ROOM[0]); let steps = r.grids.steps(&values.0, &values.1, &known); let plan = ((p.meta[0] & PLAN) >> 2) as usize;
+        let (there, whole, x) = r.pictures.picture((p.meta[0] >> 5) as usize, plan, &base[..end(base)], &steps, if known.got == GRIDS && end(finest) > 0 { Some(&finest[..end(finest)]) } else { None })?;
+        info[0] = x.h as f64; info[1] = x.w as f64; info[3] = plan as f64; info[6] = there as f64; info[7] = whole as u8 as f64; let n = x.h * x.w;
         for (i, (o, x)) in from_raw_parts_mut(planes, x.data.len()).iter_mut().zip(&x.data).enumerate() { *o = if i < n { (*x as f32 / picture::LUMA).min(1023.0) } else { *x as f32 } * (2.0 / 1023.0) - 1.0; } Some(())
     }));
     if got.is_err() { r.pictures = Restorer::default(); } matches!(got, Ok(Some(()))) as i32
 }
-/// All grids that can be read. When one cannot, the values are looked at again with the best guess of them all
-/// serving as pilots, for as long as that helps.
-fn read(grids: &mut Grids, rx: &mut receive::Rx, l: &Layout, p: &mut receive::Packet, looks: usize) -> grids::Known {
-    let mut known = grids.start(&layout::coded(&p.meta)); let mut idle = 0;
+/// Noise of the values: the middle one's, next to a signal of 1.
+fn noise(v: &[f32]) -> f32 { let mut q = v.to_vec(); let n = q.len(); *q.select_nth_unstable_by(n / 2, |a, b| a.total_cmp(b)).1 }
+/// With more noise than this it is worth looking for an echo.
+const NOISY: f32 = 0.03;
+/// A packet in the last stretch of `audio` (about two packets), found without its header. scale: the expected one.
+/// found: its start and scale. -> 1 when there is one and its details can be read
+/// # Safety
+/// `found` has 2 numbers.
+#[no_mangle]
+pub unsafe extern "C" fn v8_find(r: *mut Receiver, audio: *const f64, n: usize, scale: f64, found: *mut f64) -> i32 {
+    let r = &mut *r; let audio = from_raw_parts(audio, n); let found = from_raw_parts_mut(found, 2);
+    catch_unwind(AssertUnwindSafe(|| r.finder.find(audio, scale).into_iter().any(|(p, q)| { found[0] = p; found[1] = q; r.rx.packet(&r.l, audio, p, q, 1).is_some_and(|_| { (found[0], found[1]) = r.rx.found; true }) }) as i32)).unwrap_or(0)
+}
+/// Everything coded that can be read, and the values as last seen. When a part cannot be read, they are looked at again
+/// with the best guess of them all serving as pilots, for as long as that helps.
+fn read(grids: &mut Grids, rx: &mut receive::Rx, l: &Layout, p: &mut receive::Packet, looks: usize) -> (grids::Known, (Vec<f32>, Vec<f32>)) {
+    let mut known = grids.start(&layout::coded(&p.meta)); let (mut idle, mut last, mut more) = (0, f32::MAX, 2 * looks); let looks = if rx.torn() { 3 * looks } else { looks };
     loop {
-        let before = known.got; let (y, v) = p.look(l); grids.read(&y, &v, &mut known); if known.got == [MB, QUIETS] { return known; }
-        if known.got == before { idle += 1; } else { idle = 0; } if idle > looks { return known; }
-        if known.settled && known.got[1] == 0 { let mut q = v.clone(); let n = q.len(); let m = *q.select_nth_unstable_by(n / 2, |a, b| a.total_cmp(b)).1; if m > QUIET * QUIET { return known; } }
-        let (x, open) = grids.guess(&y, &v, &known); if known.got[0] == MB { known.settled = true; } rx.better(l, p, &x, &open);
+        let before = known.got; let (y, v) = p.look(l); grids.read(&y, &v, &mut known); if known.got == GRIDS { return (known, (y, v)); }
+        if known.got == before { idle += 1; } else { idle = 0; } if idle > looks { return (known, (y, v)); }
+        if known.settled { let m = noise(&v); // the finest is out of reach; the map's numbers still gain by another look, as long as the noise goes down
+            if m > QUIET * QUIET { if more == 0 || m > 0.93 * last { return (known, (y, v)); } last = m; more -= 1; idle = 0; } }
+        let (x, open) = grids.guess(&y, &v, &known); if known.got == 1 { known.settled = true; } rx.better(l, p, &x, &open);
     }
 }
 
@@ -146,8 +167,16 @@ fn read(grids: &mut Grids, rx: &mut receive::Rx, l: &Layout, p: &mut receive::Pa
 /// # Safety
 /// `out` has 512 bytes.
 #[no_mangle]
-pub unsafe extern "C" fn v8_opening(aspect: usize, plan: usize, stage: usize, out: *mut u8) -> usize {
-    let (h, w) = size(aspect, plan, stage); let role = if stage == 0 { av1::Role::First } else { av1::Role::Later { careful: stage == 1 } };
-    let Some(e) = av1::Encoder::open(h, w, role) else { return 0 }; let mut b = vec![e.seq.len() as u8]; b.extend(&e.seq); b.push(e.grey.len() as u8); b.extend(&e.grey);
+pub unsafe extern "C" fn v8_opening(aspect: usize, plan: usize, kind: usize, out: *mut u8) -> usize {
+    let (h, w) = size(aspect, plan, kind);
+    let Some(e) = av1::Encoder::open(h, w, pictures::role(kind)) else { return 0 }; let mut b = vec![e.seq.len() as u8]; b.extend(&e.seq); b.push(e.grey.len() as u8); b.extend(&e.grey);
     if e.seq.len() > 255 || e.grey.len() > 255 { return 0; } std::ptr::copy_nonoverlapping(b.as_ptr(), out, b.len()); b.len()
+}
+
+/// For learn_detail.py only: see Compressor::count. sums, n: 1536 numbers each, added to.
+/// # Safety
+/// Every pointer covers what is said above.
+#[no_mangle]
+pub unsafe extern "C" fn v8_detail_count(s: *mut Sender, src: *const Source, aspect: usize, plan: usize, sums: *mut f64, n: *mut f64) -> i32 {
+    let s = &mut *s; let k = s.coder(aspect); s.coders[k].1.count(&*src, plan, from_raw_parts_mut(sums, detail::KINDS), from_raw_parts_mut(n, detail::KINDS)).map_or(-1, |_| 0)
 }

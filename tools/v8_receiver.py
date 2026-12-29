@@ -10,8 +10,71 @@ import numpy as np
 from animation_modem import v7 as P
 from animation_modem import v8
 
-# What a packet's picture was made from, worst sound first.
-SHOWN = ('nothing readable', 'basic picture', 'tape picture', 'full picture')
+
+
+class HeaderlessFinder:
+    """Finds V8 packets whose header is damaged or filtered away, for the
+    inputs (LiveInput) that share it. It looks only where a header should have
+    been and was not: one packet after the last V8 header of the same input, or
+    now and then on an input where nothing was heard for a while."""
+
+    MISSED = 1.12                # packets after a header with none following
+    QUIET = 2.0                  # seconds between looks at an unknown input
+    LONG = 2.15                  # packets of sound a look takes
+
+    def __init__(self):
+        self._receiver = None
+        self._broken = False
+        self._heard = 0          # sample at which any input last had a header
+
+    def heard(self, source, position, profile_code):
+        self._heard = max(self._heard, position)
+
+    def _open(self):
+        if self._receiver is None and not self._broken:
+            try:
+                v8.library(may_build=False)
+                self._receiver = v8.Receiver()
+            except (v8.V8Unavailable, OSError):
+                self._broken = True
+        return not self._broken
+
+    def seek(self, source, audio, last, scanned):
+        """-> (absolute start, scale, profile code) or None."""
+        nominal = source.rate/P.RATE
+        code = source._profile_headers[-1][1] if last is not None else None
+        locked = (last is not None and last[3] > 0 and code == v8.V8_MODE and
+                  source.total-last[0] < 8*P.PULSE_FRAME*last[1])
+        if locked:
+            packet = P.PULSE_FRAME*last[1]
+            due = last[0]+packet
+            if (scanned < due+.12*packet or
+                    source.total < due+self.MISSED*packet or
+                    source._sought >= due+self.MISSED*packet):
+                return None
+            scale, begin = last[1], due-.04*packet
+        else:
+            packet = P.PULSE_FRAME*nominal
+            # the first look is due as soon as there is enough to look at
+            quiet = self.QUIET*source.rate if source._sought else 0
+            if (source.total-max(self._heard, source._sought) < quiet or
+                    len(audio) < self.LONG*packet):
+                return None
+            scale, begin = nominal, source.total-self.LONG*packet
+        source._sought = source.total
+        if not self._open():
+            return None
+        origin = source.total-len(audio)
+        cut = max(int(begin)-origin, 0)
+        mono = np.asarray(audio[cut:], np.float64)
+        if mono.ndim == 2:
+            mono = mono.mean(axis=1)
+        found = self._receiver.find(mono, scale)
+        if found is None:
+            return None
+        position = origin+cut+found[0]
+        self._heard = max(self._heard, position)
+        return max(position, 0.0), found[1], v8.V8_MODE
 
 
 class V8PacketReader:
@@ -117,14 +180,16 @@ class V8PacketReader:
         details = picture.details
         # 0 dB is noise only, 30 dB a good tape; the picture shrinks in between.
         quality = min(max(picture.signal_db/30, 0.0), 1.0)
+        shown = ('everything arrived' if picture.finest else
+                 f'{round(100*picture.detail)} % of the detail')
         diag.update(displayable=True, head_confidence=quality, head_coverage=quality,
-                    v8_quality=(f'V8 {SHOWN[picture.stages]} · '
+                    v8_quality=(f'V8 {shown} · '
                                 f'sound quality {picture.signal_db:.0f} dB'),
                     signal_db=picture.signal_db, source_index=details.source_index,
                     aspect_code=details.aspect_code,
                     aspect_screen=details.screen_aspect,
                     direction=details.direction, loop=self._loop(details),
-                    display_grids=picture.shapes, v8_stage=picture.stages,
+                    display_grids=picture.shapes, v8_detail=round(picture.detail+picture.finest, 2),
                     finished_pixels=True)
         return [P.Result(details.source_index+1, 'received', picture.values,
                          diag)], info

@@ -1,7 +1,7 @@
 //! Error correction in blocks of 39 bits, so one step works on many bits at once.
 pub const Z: usize = 39; const ZP: usize = 40;
 /// most columns a code may have
-const MOST: usize = 58;
+const MOST: usize = 290;
 pub struct Rng(u64);
 impl Rng { pub fn new(s: u64) -> Self { Rng(s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1) } pub fn next(&mut self) -> u64 { let mut x = self.0; x ^= x << 13; x ^= x >> 7; x ^= x << 17; self.0 = x; x.wrapping_mul(0x2545_F491_4F6C_DD1D) } pub fn below(&mut self, n: usize) -> usize { ((self.next() >> 33) as usize) % n } }
 pub struct Block { pub bytes: usize, pub n: usize, cols: usize, pub kb: usize, pub rows: Vec<Vec<(usize, usize)>>, pub perm: Vec<u32>, pub wh: Vec<u8> }
@@ -50,4 +50,4 @@ impl Block {
     }
 }
 pub struct Work { pub q: Vec<[f32; ZP]>, r: Vec<[f32; ZP]>, t: Vec<[f32; ZP]> }
-impl Work { pub fn new() -> Work { Work { q: vec![[0.0; ZP]; MOST], r: vec![[0.0; ZP]; 600], t: vec![[0.0; ZP]; 64] } } #[inline(always)] pub fn bit(&self, i: usize) -> bool { self.q[i / Z][i % Z] < 0.0 } }
+impl Work { pub fn new() -> Work { Work { q: vec![[0.0; ZP]; MOST], r: vec![[0.0; ZP]; 1600], t: vec![[0.0; ZP]; 64] } } #[inline(always)] pub fn bit(&self, i: usize) -> bool { self.q[i / Z][i % Z] < 0.0 } }

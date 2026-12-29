@@ -2776,9 +2776,10 @@ class _ProfileStatusProbe:
     MIN_CONFIDENCE = .45
 
     def __init__(self, rate, side_index, direction='auto', decode_history=1,
-                 decode_batch=1):
+                 decode_batch=1, finder=None):
         self.input = LiveInput(decode_history, decode_batch, rate=rate,
                                direction=direction)
+        self.input.finder = finder       # for packets with a damaged header
         self.side_index = int(side_index)
         self.last_position = None
         self.audio = None
@@ -3971,12 +3972,14 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
     capture_rate = float(file_rate) if file_input else capture_rate_for(device_info)
     if adaptive_profile is not None:
         adaptive_profile.capture_rate = capture_rate
-    profile_probes = (
-        [_ProfileStatusProbe(
+    profile_probes = None
+    if adaptive_profile is not None:
+        from tools.v8_receiver import HeaderlessFinder
+        finder = HeaderlessFinder()
+        profile_probes = [_ProfileStatusProbe(
             capture_rate, index, getattr(args, 'direction', 'auto'),
-            args.decode_history, args.decode_batch)
-         for index in range(input_channels)]
-        if adaptive_profile is not None else None)
+            args.decode_history, args.decode_batch, finder)
+            for index in range(input_channels)]
     blocks = queue.Queue(maxsize=INPUT_AUDIO_QUEUE_BLOCKS)
     # (probe sample count, capture position, length) of recent decoder blocks:
     # turns a packet's probe position into the capture position the audio
