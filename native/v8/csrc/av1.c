@@ -48,7 +48,7 @@ void *v8_enc_open(int w, int h, int speed, int usage, int tune) {
         {AV1E_SET_ENABLE_RESTORATION, 0}, {AV1E_SET_DELTAQ_MODE, 0}, {AV1E_SET_TUNE_CONTENT, AOM_CONTENT_DEFAULT},
         {AOME_SET_TUNING, tune}, {AV1E_SET_ENABLE_GLOBAL_MOTION, 0}, {AV1E_SET_ENABLE_WARPED_MOTION, 0},
         {AV1E_SET_ENABLE_OBMC, 0}, {AV1E_SET_ENABLE_TPL_MODEL, 0}, {AOME_SET_ENABLEAUTOALTREF, 0},
-        {AV1E_SET_GF_CBR_BOOST_PCT, 0}};
+        {AV1E_SET_GF_CBR_BOOST_PCT, 0}, {AV1E_SET_ENABLE_PALETTE, 0}, {AV1E_SET_ENABLE_INTRABC, 0}};
     for (size_t i = 0; i < sizeof settings / sizeof *settings; i++) aom_codec_control(&e->codec, settings[i][0], settings[i][1]);
     return e;
 }

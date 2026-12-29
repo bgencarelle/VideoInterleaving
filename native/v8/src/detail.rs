@@ -26,7 +26,6 @@ const MEAN_SECOND: [f32; STEPS] = [-1.834, -0.42, 0.42, 1.834, 0.0, 0.0, 0.0, 0.
 const WITHIN_SECOND: [f32; STEPS] = [0.5, 0.0936, 0.0936, 0.5, 0.0, 0.0, 0.0, 0.0];
 pub const OFTEN_SECOND: [f32; STEPS] = [0.1016, 0.3984, 0.3984, 0.1016, 0.0, 0.0, 0.0, 0.0];
 pub fn cell(step: usize, second: usize) -> usize { CELLS_IN * step + if step % 2 == 0 { second } else { CELLS_IN - 1 - second } }
-pub fn uncell(c: usize) -> (usize, usize) { let (m, s) = (c / CELLS_IN, c % CELLS_IN); (m, if m % 2 == 0 { s } else { CELLS_IN - 1 - s }) }
 /// What is known of a value's step: how likely what arrived is for each, the best one 1.
 pub type Step = [f32; STEPS];
 /// How busy a square of the base is: its variance x 64 x 64, brightness at 10 bits and half range. Whole numbers, so
@@ -50,7 +49,8 @@ fn waves() -> &'static [[f32; 8]; 8] {
     static W: std::sync::OnceLock<[[f32; 8]; 8]> = std::sync::OnceLock::new();
     W.get_or_init(|| std::array::from_fn(|u| std::array::from_fn(|x| ((if u == 0 { 0.125f64 } else { 0.25 }).sqrt() * ((2 * x + 1) as f64 * u as f64 * std::f64::consts::PI / 16.0).cos()) as f32)))
 }
-fn forward(a: &[f32; 64]) -> [f32; 64] { let w = waves(); let mut t = [0f32; 64]; let mut o = [0f32; 64];
+/// Eight by eight cosine transform.
+pub fn forward(a: &[f32; 64]) -> [f32; 64] { let w = waves(); let mut t = [0f32; 64]; let mut o = [0f32; 64];
     for y in 0..8 { for u in 0..8 { let mut s = 0f32; for x in 0..8 { s += w[u][x] * a[8 * y + x]; } t[8 * y + u] = s; } }
     for v in 0..8 { for y in 0..8 { let q = w[v][y]; for u in 0..8 { o[8 * v + u] += q * t[8 * y + u]; } } } o }
 fn back(a: &[f32; 64]) -> [f32; 64] { let w = waves(); let mut t = [0f32; 64]; let mut o = [0f32; 64];

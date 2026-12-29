@@ -9,6 +9,8 @@ pub mod detail;
 pub mod details;
 pub mod format;
 pub mod echo;
+pub mod fast;
+mod fft;
 mod find;
 mod grids;
 pub mod layout;

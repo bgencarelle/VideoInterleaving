@@ -1,13 +1,27 @@
 //! Shrinking the source.
 use crate::av1::Planes;
+use std::sync::{Arc, Mutex};
 /// The source, averaged in whole blocks down to at least OVER times what the largest stage needs: red, green, blue
-/// in 0..255. A block average lets false detail through, so it must stay well away from the final size.
+/// in 0..255, then YCbCr. A block average lets false detail through, so it must stay well away from the final size.
 const OVER: usize = 4;
+/// Pixels taken together.
+const PIECE: usize = 32;
+/// Red, green, blue to YCbCr (BT.601, full range), in place.
+fn colour(x: &mut [f32], y: &mut [f32], z: &mut [f32]) {
+    for (x, (y, z)) in x.iter_mut().zip(y.iter_mut().zip(z.iter_mut())) { let (a, b, c) = (*x, *y, *z); *x = 0.299 * a + 0.587 * b + 0.114 * c; *y = 128.0 - 0.168736 * a - 0.331264 * b + 0.5 * c; *z = 128.0 + 0.5 * a - 0.418688 * b - 0.081312 * c; }
+}
+/// Room for one source, used again by the next: asking the system for megabytes with every picture costs more than filling them.
+static ROOMS: Mutex<Vec<[Vec<f32>; 3]>> = Mutex::new(vec![]);
+fn room(n: usize) -> [Vec<f32>; 3] { let mut c = ROOMS.lock().unwrap_or_else(|e| e.into_inner()).pop().unwrap_or_default(); for c in c.iter_mut() { c.resize(n, 0.0); } c }
+impl Drop for Rough { fn drop(&mut self) { let mut r = ROOMS.lock().unwrap_or_else(|e| e.into_inner()); if r.len() < 3 { r.push(std::mem::take(&mut self.c)); } } }
 struct Rough { h: usize, w: usize, high: f64, wide: f64, c: [Vec<f32>; 3] }
 fn rough(rgb: &[u8], h: usize, w: usize, tone: &[f32; 256], need: (usize, usize)) -> Rough {
     let f = (h / (OVER * need.0)).min(w / (OVER * need.1)).max(1); let (oh, ow) = (h.div_ceil(f), w.div_ceil(f));
-    let mut c = [vec![0f32; oh * ow], vec![0f32; oh * ow], vec![0f32; oh * ow]]; let plain = (0..256).all(|i| tone[i] == i as f32);
-    if f == 1 { let [r, g, b] = &mut c; for ((p, r), (g, b)) in rgb.chunks_exact(3).zip(r.iter_mut()).zip(g.iter_mut().zip(b.iter_mut())) { *r = tone[p[0] as usize]; *g = tone[p[1] as usize]; *b = tone[p[2] as usize]; } return Rough { h, w, high: h as f64, wide: w as f64, c }; }
+    let mut c = room(oh * ow); let plain = (0..256).all(|i| tone[i] == i as f32);
+    if f == 1 { let [r, g, b] = &mut c;
+        for (((p, r), g), b) in rgb.chunks_exact(3 * PIECE).zip(r.chunks_exact_mut(PIECE)).zip(g.chunks_exact_mut(PIECE)).zip(b.chunks_exact_mut(PIECE)) { let p: &[u8; 3 * PIECE] = p.try_into().unwrap();
+            if plain { for i in 0..PIECE { r[i] = p[3 * i] as f32; } for i in 0..PIECE { g[i] = p[3 * i + 1] as f32; } for i in 0..PIECE { b[i] = p[3 * i + 2] as f32; } } else { for i in 0..PIECE { r[i] = tone[p[3 * i] as usize]; g[i] = tone[p[3 * i + 1] as usize]; b[i] = tone[p[3 * i + 2] as usize]; } } colour(r, g, b); }
+        for i in h * w / PIECE * PIECE..h * w { r[i] = tone[rgb[3 * i] as usize]; g[i] = tone[rgb[3 * i + 1] as usize]; b[i] = tone[rgb[3 * i + 2] as usize]; } let i = h * w / PIECE * PIECE; colour(&mut r[i..], &mut g[i..], &mut b[i..]); return Rough { h, w, high: h as f64, wide: w as f64, c }; }
     for y in 0..oh {
         let (a, b) = (y * f, ((y + 1) * f).min(h)); let mut sum = [vec![0f32; ow], vec![0f32; ow], vec![0f32; ow]];
         for r in a..b { let row = &rgb[3 * w * r..3 * w * (r + 1)];
@@ -15,25 +29,39 @@ fn rough(rgb: &[u8], h: usize, w: usize, tone: &[f32; 256], need: (usize, usize)
                 if plain { let mut s = [0u32; 3]; for p in px.chunks_exact(3) { s[0] += p[0] as u32; s[1] += p[1] as u32; s[2] += p[2] as u32; } for k in 0..3 { sum[k][x] += s[k] as f32; } }
                 else { let mut s = [0f32; 3]; for p in px.chunks_exact(3) { for k in 0..3 { s[k] += tone[p[k] as usize]; } } for k in 0..3 { sum[k][x] += s[k]; } } } }
         for x in 0..ow { let n = ((b - a) * (((x + 1) * f).min(w) - x * f)) as f32; for k in 0..3 { c[k][y * ow + x] = sum[k][x] / n; } }
+        let [r, g, b] = &mut c; let row = y * ow..(y + 1) * ow; colour(&mut r[row.clone()], &mut g[row.clone()], &mut b[row]);
     }
     Rough { h: oh, w: ow, high: h as f64 / f as f64, wide: w as f64 / f as f64, c }
 }
+type Weights = Vec<(usize, Vec<f32>)>;
 /// Shrinking weights from `len` samples (true length `span`) to `out`: (first sample, weights). Mitchell's cubic
 /// (B = C = 1/3). Sharper ones (Catmull-Rom, Lanczos) let more false detail in, and the coder makes noise of it
 /// that changes with every packet: this one boils about a fifth less on text and charts. It also softens a little, so
 /// nearer to the final size it turns into Catmull-Rom's, and a picture that has the size already goes through untouched.
-fn shrink(len: usize, span: f64, out: usize) -> Vec<(usize, Vec<f32>)> {
+fn shrink(len: usize, span: f64, out: usize) -> Weights {
     let step = span / out as f64; let wide = step.max(1.0); let b = (step - 1.0).clamp(0.0, 1.0) / 3.0; let c = (1.0 - b) / 2.0;
     let cubic = |x: f64| if x < 1.0 { ((12.0 - 9.0 * b - 6.0 * c) * x * x * x + (12.0 * b + 6.0 * c - 18.0) * x * x + 6.0 - 2.0 * b) / 6.0 } else if x < 2.0 { ((-b - 6.0 * c) * x * x * x + (6.0 * b + 30.0 * c) * x * x - (12.0 * b + 48.0 * c) * x + 8.0 * b + 24.0 * c) / 6.0 } else { 0.0 };
     (0..out).map(|i| { let mid = (i as f64 + 0.5) * step; let a = (mid - 2.0 * wide).floor().max(0.0) as usize; let b = ((mid + 2.0 * wide).ceil() as usize).clamp(a + 1, len);
         let w: Vec<f64> = (a..b).map(|j| cubic(((j as f64 + 0.5 - mid) / wide).abs())).collect(); let n: f64 = w.iter().sum();
         (a, w.iter().map(|x| (x / n) as f32).collect()) }).collect()
 }
-fn resize(a: &[f32], w: usize, down: &[(usize, Vec<f32>)], across: &[(usize, Vec<f32>)], out: &mut [f32]) {
-    let mut row = vec![0f32; w];
-    for ((from, ws), o) in down.iter().zip(out.chunks_exact_mut(across.len())) {
-        row.fill(0.0); for (k, &q) in ws.iter().enumerate() { for (r, x) in row.iter_mut().zip(&a[(from + k) * w..(from + k + 1) * w]) { *r += q * x; } }
-        for ((from, ws), o) in across.iter().zip(o) { *o = ws.iter().zip(&row[*from..]).map(|(q, x)| q * x).sum(); } }
+/// The same, kept from the last few sizes: every picture of a film asks for the same ones.
+fn weights(len: usize, span: f64, out: usize) -> Arc<Weights> {
+    type Key = (usize, u64, usize); static KEPT: Mutex<Vec<(Key, Arc<Weights>)>> = Mutex::new(vec![]); let key = (len, span.to_bits(), out); let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.iter().find(|k| k.0 == key) { return k.1.clone(); } let w = Arc::new(shrink(len, span, out)); if kept.len() >= 64 { kept.remove(0); } kept.push((key, w.clone())); w
+}
+fn resize(a: &[f32], w: usize, down: &Weights, across: &Weights, out: &mut [f32]) {
+    const ROWS: usize = 8; let wide = w.next_multiple_of(PIECE); let mut row = vec![0f32; ROWS * wide]; let mut side = vec![[0f32; ROWS]; w];
+    for (down, out) in down.chunks(ROWS).zip(out.chunks_mut(ROWS * across.len())) {
+        // down: eight lines at a time, each read once from end to end
+        for ((from, ws), row) in down.iter().zip(row.chunks_exact_mut(wide)) { row.fill(0.0); let line = |k: usize| &a[(from + k) * w..(from + k + 1) * w]; let mut k = 0;
+            while k + 8 <= ws.len() { let q: [f32; 8] = ws[k..k + 8].try_into().unwrap(); let l: [&[f32]; 8] = std::array::from_fn(|j| line(k + j)); let [a, b, c, d, e, f, g, h] = l;
+                for ((((((((s, a), b), c), d), e), f), g), h) in row.iter_mut().zip(a).zip(b).zip(c).zip(d).zip(e).zip(f).zip(g).zip(h) { *s = *s + q[0] * a + q[1] * b + q[2] * c + q[3] * d + q[4] * e + q[5] * f + q[6] * g + q[7] * h; } k += 8; }
+            for k in k..ws.len() { let q = ws[k]; for (s, x) in row.iter_mut().zip(line(k)) { *s += q * x; } } }
+        // across: eight rows side by side
+        let r: [&[f32]; ROWS] = std::array::from_fn(|j| &row[j * wide..j * wide + w]); for (x, side) in side.iter_mut().enumerate() { *side = std::array::from_fn(|j| r[j][x]); }
+        for (x, (from, ws)) in across.iter().enumerate() { let mut s = [0f32; ROWS]; for (&q, a) in ws.iter().zip(&side[*from..]) { for j in 0..ROWS { s[j] += q * a[j]; } } for (j, out) in out.chunks_exact_mut(across.len()).enumerate() { out[x] = s[j]; } }
+    }
 }
 
 /// The source in YCbCr (BT.601, full range).
@@ -41,14 +69,11 @@ pub struct Source { rough: Rough }
 impl Source {
     pub fn new(rgb: &[u8], h: usize, w: usize, brightness: f32, gamma: f32, need: (usize, usize)) -> Source {
         let mut tone = [0f32; 256]; for (i, t) in tone.iter_mut().enumerate() { let mut x = (i as f32 * brightness).clamp(0.0, 255.0); if gamma != 1.0 { x = (x / 255.0).powf(1.0 / gamma) * 255.0; } *t = x; }
-        let mut r = rough(rgb, h, w, &tone, need);
-        let [x, y, z] = &mut r.c;
-        for (x, (y, z)) in x.iter_mut().zip(y.iter_mut().zip(z.iter_mut())) { let (a, b, c) = (*x, *y, *z); *x = 0.299 * a + 0.587 * b + 0.114 * c; *y = 128.0 - 0.168736 * a - 0.331264 * b + 0.5 * c; *z = 128.0 + 0.5 * a - 0.418688 * b - 0.081312 * c; }
-        Source { rough: r }
+        Source { rough: rough(rgb, h, w, &tone, need) }
     }
     /// One plane at a size, -1..1.
     pub fn plane(&self, p: usize, h: usize, w: usize) -> Vec<f32> {
-        let r = &self.rough; let mut t = vec![0f32; h * w]; resize(&r.c[p], r.w, &shrink(r.h, r.high, h), &shrink(r.w, r.wide, w), &mut t); for x in t.iter_mut() { *x = x.clamp(0.0, 255.0) / 127.5 - 1.0; } t
+        let r = &self.rough; let mut t = vec![0f32; h * w]; resize(&r.c[p], r.w, &weights(r.h, r.high, h), &weights(r.w, r.wide, w), &mut t); for x in t.iter_mut() { *x = x.clamp(0.0, 255.0) / 127.5 - 1.0; } t
     }
 }
 /// Brightness is coded at this share of its range, so that colour gets a finer step than brightness: at an

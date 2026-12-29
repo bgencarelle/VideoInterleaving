@@ -5,18 +5,23 @@
 //! explains what is left over between guess and capture is a small least-squares fit, and that much is taken off.
 //! Two kinds: hinges, straight up to a knee (saturation), and backlash, which follows only after a slack (the
 //! memory of magnetic tape). Nothing is assumed about the machine, and nothing is kept from packet to packet.
+use crate::fft::{Blocks, Fft};
 use crate::format::*;
 
 const HINGES: [f32; 5] = [0.5, 1.0, 1.5, 2.0, 2.6];
 const SLACKS: [f32; 5] = [0.15, 0.4, 0.8, 1.3, 2.0];
 const K: usize = HINGES.len() + SLACKS.len() + 1;
+/// All bends are worked on side by side, each in its own lane: the hinges, the square, three empty ones, the slacks, three empty ones.
+const L: usize = 16;
+const LANE: [usize; K] = [0, 1, 2, 3, 4, 8, 9, 10, 11, 12, 5];
+type V = [f32; L];
 /// record equalisers a deck may have in front of the tape: (time constant, seconds; most boost)
 const RECORD: [(f32, f32); 3] = [(0.0, 1.0), (70e-6, 3.2), (120e-6, 4.0)];
 /// taken off only when it explains this share of what is left over
 const WORTH: f32 = 0.04;
-const H: usize = N / 2;
+const PAIRS: usize = SY.div_ceil(2);
 
-pub struct Bend { turn_re: Vec<f32>, turn_im: Vec<f32>, cos: Vec<f32>, sin: Vec<f32>, wave: Vec<f32>, bent: Vec<f32>, re: Vec<f32>, im: Vec<f32>, record: Option<usize>, idle: bool }
+pub struct Bend { turn_re: Vec<f32>, turn_im: Vec<f32>, wave: Vec<f32>, blocks: Blocks, bent: Box<[Fft<L>; PAIRS]>, all: [(Vec<V>, Vec<V>); RECORD.len()], lift: [[(f32, f32); NB]; RECORD.len()], record: Option<usize>, idle: bool }
 
 /// how much the record equaliser lifts a tone, and its turn
 fn lift(kind: usize, b: usize) -> (f32, f32) {
@@ -24,46 +29,46 @@ fn lift(kind: usize, b: usize) -> (f32, f32) {
     let w = 2.0 * std::f32::consts::PI * (b + B0) as f32 * 187.5 * tau; let q = w / most; let d = 1.0 + q * q; ((1.0 + w * q) / d, (w - q) / d)
 }
 impl Bend {
-    pub fn new(f: &Format) -> Bend { let n = SY * (GAP + N); Bend { turn_re: f.turn_re.clone(), turn_im: f.turn_im.clone(), cos: f.cos.clone(), sin: f.sin.clone(), wave: vec![0.0; n], bent: vec![0.0; n], re: vec![0.0; K * CELLS], im: vec![0.0; K * CELLS], record: None, idle: false } }
+    pub fn new(f: &Format) -> Bend { Bend { turn_re: f.turn_re.clone(), turn_im: f.turn_im.clone(), wave: vec![0.0; SY * N], blocks: Blocks::new(), bent: Box::new(std::array::from_fn(|_| Fft::new())), all: std::array::from_fn(|_| (vec![[0.0; L]; CELLS], vec![[0.0; L]; CELLS])), lift: std::array::from_fn(|k| std::array::from_fn(|b| lift(k, b))), record: None, idle: false } }
     /// A new packet: look for a bend, and for the record equaliser, again.
     pub fn reset(&mut self) { self.record = None; self.idle = false; }
 
+    /// The wave as it was sent, behind this record equaliser.
     fn rebuild(&mut self, a: &[f32], b: &[f32], kind: usize) {
-        for s in 0..SY { let mut x = [0f32; N];
-            for t in 0..NB { let k = s * NB + t; let (lr, li) = lift(kind, t); let (p, q) = (a[k] * lr - b[k] * li, a[k] * li + b[k] * lr);
-                let (c, d) = (p * self.turn_re[k] - q * self.turn_im[k], p * self.turn_im[k] + q * self.turn_re[k]);
-                for (x, (p, q)) in x.iter_mut().zip(self.cos[t * N..(t + 1) * N].iter().zip(&self.sin[t * N..(t + 1) * N])) { *x += c * p - d * q; } }
-            let o = &mut self.wave[s * (GAP + N)..(s + 1) * (GAP + N)]; o[GAP..].copy_from_slice(&x); o[..GAP].copy_from_slice(&x[N - GAP..]); }
-        let rms = (self.wave.iter().map(|x| x * x).sum::<f32>() / self.wave.len() as f32).sqrt().max(1e-9); for x in self.wave.iter_mut() { *x /= rms; }
+        let (tr, ti, lift) = (&self.turn_re, &self.turn_im, &self.lift[kind]);
+        self.blocks.sound(|k| { let (lr, li) = lift[k % NB]; let (p, q) = (a[k] * lr - b[k] * li, a[k] * li + b[k] * lr); (p * tr[k] - q * ti[k], p * ti[k] + q * tr[k]) }, &mut self.wave);
+        let mut e = 0f32; for x in self.wave.chunks_exact(N) { e += x.iter().chain(&x[N - GAP..]).map(|x| x * x).sum::<f32>(); }
+        let g = 1.0 / (e / (SY * (GAP + N)) as f32).sqrt().max(1e-9); for x in self.wave.iter_mut() { *x *= g; }
     }
-    fn bend(&mut self, k: usize) {
-        if k < HINGES.len() { let h = HINGES[k]; for (o, &x) in self.bent.iter_mut().zip(&self.wave) { *o = (x - h).max(0.0) + (x + h).min(0.0); } }
-        else if k < K - 1 { let r = SLACKS[k - HINGES.len()]; let mut p = 0f32; for (o, &x) in self.bent.iter_mut().zip(&self.wave) { p = p.max(x - r).min(x + r); *o = p; } }
-        else { for (o, &x) in self.bent.iter_mut().zip(&self.wave) { *o = x * x; } }
-    }
-    /// The bent wave's tones, as the receiver would see them.
-    fn tones(&mut self, k: usize, kind: usize) {
-        for s in 0..SY { let x = &self.bent[s * (GAP + N) + GAP..(s + 1) * (GAP + N)]; let (mut ev, mut od) = ([0f32; H], [0f32; H]); for t in 1..H { ev[t] = x[t] + x[N - t]; od[t] = x[t] - x[N - t]; } ev[0] = x[0];
-            for b in 0..NB { let (c, q) = (&self.cos[b * N..b * N + H], &self.sin[b * N..b * N + H]); let mut re = [0f32; 16]; let mut im = [0f32; 16];
-                for (((xx, dd), cc), qq) in ev.chunks_exact(16).zip(od.chunks_exact(16)).zip(c.chunks_exact(16)).zip(q.chunks_exact(16)) { for j in 0..16 { re[j] += xx[j] * cc[j]; im[j] -= dd[j] * qq[j]; } }
-                let r = re.iter().sum::<f32>() + if (b + B0) % 2 == 0 { x[H] } else { -x[H] }; let i = im.iter().sum::<f32>(); let m = s * NB + b; let (tr, ti) = (self.turn_re[m], self.turn_im[m]);
-                let (r, i) = ((r * tr + i * ti) * (2.0 / N as f32), (i * tr - r * ti) * (2.0 / N as f32)); let (lr, li) = lift(kind, b); let d = lr * lr + li * li;     // playback undoes the record equaliser
-                self.re[k * CELLS + m] = (r * lr + i * li) / d; self.im[k * CELLS + m] = (i * lr - r * li) / d; } }
+    /// All bends of the wave, and their tones as the receiver would see them.
+    fn bend(&mut self, kind: usize) {
+        let mut h = [f32::MAX; 8]; h[..5].copy_from_slice(&HINGES); let mut r = [0f32; 8]; r[..5].copy_from_slice(&SLACKS); let mut p = [0f32; 8];
+        let slack = |p: &mut [f32; 8], x: f32| for j in 0..8 { p[j] = p[j].max(x - r[j]).min(x + r[j]); };
+        for (s, wave) in self.wave.chunks_exact(N).enumerate() { for &x in &wave[N - GAP..] { slack(&mut p, x); } let f = &mut self.bent[s / 2]; let out = if s % 2 == 0 { &mut f.re } else { &mut f.im };
+            for (o, &x) in out.iter_mut().zip(wave) { slack(&mut p, x); for j in 0..8 { o[j] = (x - h[j]).max(0.0) + (x + h[j]).min(0.0); } o[5] = x * x; o[8..].copy_from_slice(&p); } }
+        if SY % 2 == 1 { self.bent[PAIRS - 1].im.fill([0.0; L]); }
+        let (re, im) = &mut self.all[kind];
+        for (z, f) in self.bent.iter_mut().enumerate() { f.forward();
+            for b in 0..NB { let v = f.both(b + B0); let (lr, li) = self.lift[kind][b]; let d = 2.0 / N as f32 / (lr * lr + li * li);     // playback undoes the record equaliser
+                for (s, r, i) in [(2 * z, &v[0], &v[1]), (2 * z + 1, &v[2], &v[3])] { if s == SY { break; } let m = s * NB + b; let (tr, ti) = (self.turn_re[m], self.turn_im[m]); let (c, e) = ((tr * lr - ti * li) * d, (tr * li + ti * lr) * d);
+                    let (x, y) = (&mut re[m], &mut im[m]); for j in 0..L { x[j] = r[j] * c + i[j] * e; y[j] = i[j] * c - r[j] * e; } } } }
     }
     /// The part of each bend that is only a louder or quieter copy belongs to the channel, which is known already.
-    fn straighten(&mut self, k: usize, a: &[f32], b: &[f32], weight: &[f32]) {
-        let (re, im) = (&mut self.re[k * CELLS..(k + 1) * CELLS], &mut self.im[k * CELLS..(k + 1) * CELLS]); let (mut gr, mut gi) = ([0f32; NB], [0f32; NB]);
-        for t in 0..NB { let mut n = 1e-9; for s in 0..SY { let m = s * NB + t; let w = weight[m]; gr[t] += w * (re[m] * a[m] + im[m] * b[m]); gi[t] += w * (im[m] * a[m] - re[m] * b[m]); n += w * (a[m] * a[m] + b[m] * b[m]); } gr[t] /= n; gi[t] /= n; }
+    fn straighten(&mut self, kind: usize, a: &[f32], b: &[f32], weight: &[f32]) {
+        let (re, im) = &mut self.all[kind]; let mut n = [1e-9f32; NB]; let (mut gr, mut gi) = ([[0f32; L]; NB], [[0f32; L]; NB]);
+        for s in 0..SY { for t in 0..NB { let m = s * NB + t; let w = weight[m]; if w == 0.0 { continue; } let (x, y) = (w * a[m], w * b[m]); let (r, i) = (&re[m], &im[m]); let (p, q) = (&mut gr[t], &mut gi[t]); for j in 0..L { p[j] += r[j] * x + i[j] * y; q[j] += i[j] * x - r[j] * y; } n[t] += x * a[m] + y * b[m]; } }
+        for t in 0..NB { let g = 1.0 / n[t]; for j in 0..L { gr[t][j] *= g; gi[t][j] *= g; } }
         let at = |i: isize| -> usize { let n = NB as isize; (if i < 0 { -i } else if i >= n { 2 * n - 2 - i } else { i }) as usize };
-        for t in 0..NB { let (mut g, mut h) = (0f32, 0f32); for (j, w) in [0.1f32, 0.2, 0.4, 0.2, 0.1].iter().enumerate() { let i = at(t as isize + j as isize - 2); g += w * gr[i]; h += w * gi[i]; }
-            for s in 0..SY { let m = s * NB + t; re[m] -= g * a[m] - h * b[m]; im[m] -= g * b[m] + h * a[m]; } }
+        let even = |x: &[V; NB]| -> [V; NB] { std::array::from_fn(|t| { let mut g = [0f32; L]; for (k, w) in [0.1f32, 0.2, 0.4, 0.2, 0.1].iter().enumerate() { let x = &x[at(t as isize + k as isize - 2)]; for j in 0..L { g[j] += w * x[j]; } } g }) }; let (gr, gi) = (even(&gr), even(&gi));
+        for s in 0..SY { for t in 0..NB { let m = s * NB + t; let (a, b, g, h) = (a[m], b[m], &gr[t], &gi[t]); let (r, i) = (&mut re[m], &mut im[m]); for j in 0..L { r[j] -= g[j] * a - h[j] * b; i[j] -= g[j] * b + h[j] * a; } } }
     }
-    fn fit(&self, er: &[f32], ei: &[f32], w: &[f32]) -> ([f32; K], f32) {
-        let mut m = [[0f64; K + 1]; K];
-        for i in 0..K { let (ar, ai) = (&self.re[i * CELLS..(i + 1) * CELLS], &self.im[i * CELLS..(i + 1) * CELLS]);
-            let dot = |br: &[f32], bi: &[f32]| { let mut s = [0f32; 8]; for c in 0..CELLS / 8 { for j in 0..8 { let k = 8 * c + j; s[j] += w[k] * (ar[k] * br[k] + ai[k] * bi[k]); } } for k in CELLS / 8 * 8..CELLS { s[0] += w[k] * (ar[k] * br[k] + ai[k] * bi[k]); } s.iter().sum::<f32>() as f64 };
-            for j in 0..=i { m[i][j] = dot(&self.re[j * CELLS..(j + 1) * CELLS], &self.im[j * CELLS..(j + 1) * CELLS]); m[j][i] = m[i][j]; } m[i][K] = dot(er, ei); }
-        let rhs: Vec<f64> = (0..K).map(|i| m[i][K]).collect(); for i in 0..K { m[i][i] = m[i][i] * 1.0005 + 1e-6; }
+    fn fit(&self, kind: usize, er: &[f32], ei: &[f32], w: &[f32]) -> ([f32; K], f32) {
+        let (re, im) = &self.all[kind]; let mut all = [[0f64; L]; K + 1];
+        for s in 0..SY { let mut m = [[0f32; L]; K + 1];
+            for c in s * NB..(s + 1) * NB { let w = w[c]; if w == 0.0 { continue; } let (r, i) = (&re[c], &im[c]); for k in 0..=K { let (x, y) = if k < K { (w * r[LANE[k]], w * i[LANE[k]]) } else { (w * er[c], w * ei[c]) }; let m = &mut m[k]; for j in 0..L { m[j] += x * r[j] + y * i[j]; } } }
+            for (a, m) in all.iter_mut().zip(&m) { for j in 0..L { a[j] += m[j] as f64; } } }
+        let mut m = [[0f64; K + 1]; K]; for i in 0..K { for j in 0..K { m[i][j] = all[i][LANE[j]]; } m[i][K] = all[K][LANE[i]]; }
+        let rhs: [f64; K] = std::array::from_fn(|i| m[i][K]); for i in 0..K { m[i][i] = m[i][i] * 1.0005 + 1e-6; }
         for i in 0..K { for r in i + 1..K { let q = m[r][i] / m[i][i]; for c in i..=K { m[r][c] -= q * m[i][c]; } } }
         let mut x = [0f64; K]; for i in (0..K).rev() { let mut v = m[i][K]; for c in i + 1..K { v -= m[i][c] * x[c]; } x[i] = v / m[i][i]; }
         let won = (0..K).map(|i| x[i] * rhs[i]).sum::<f64>() as f32; (x.map(|v| v as f32), won)
@@ -72,14 +77,12 @@ impl Bend {
     /// -> whether anything was taken off
     pub fn remove(&mut self, a: &[f32], b: &[f32], w: &[f32], er: &mut [f32], ei: &mut [f32]) -> bool {
         if self.idle { return false; }
-        let (mut rr, mut ri) = (vec![0f32; CELLS], vec![0f32; CELLS]); let mut all = 0f32;
-        for s in 0..SY { for t in 0..NB { let k = s * NB + t;  rr[k] = er[k] - a[k]; ri[k] = ei[k] - b[k]; all += w[k] * (rr[k] * rr[k] + ri[k] * ri[k]); } }
-        let kinds = match self.record { Some(k) => k..k + 1, None => 0..RECORD.len() }; let one = kinds.len() == 1; let mut best = (f32::MIN, 0, [0f32; K]);
-        let mut now = 0;
-        for kind in kinds { self.rebuild(a, b, kind); for k in 0..K { self.bend(k); self.tones(k, kind); self.straighten(k, a, b, w); } let (x, won) = self.fit(&rr, &ri, w); now = kind; if won > best.0 { best = (won, kind, x); } }
+        let (mut rr, mut ri) = ([0f32; CELLS], [0f32; CELLS]); let mut all = 0f32; for k in 0..CELLS { rr[k] = er[k] - a[k]; ri[k] = ei[k] - b[k]; all += w[k] * (rr[k] * rr[k] + ri[k] * ri[k]); }
+        let kinds = match self.record { Some(k) => k..k + 1, None => 0..RECORD.len() }; let mut best = (f32::MIN, 0, [0f32; K]);
+        for kind in kinds { self.rebuild(a, b, kind); self.bend(kind); self.straighten(kind, a, b, w); let (x, won) = self.fit(kind, &rr, &ri, w); if won > best.0 { best = (won, kind, x); } }
         if best.0 < WORTH * all { self.idle = true; return false; }
-        if !one { self.record = Some(best.1); if now != best.1 { self.rebuild(a, b, best.1); for k in 0..K { self.bend(k); self.tones(k, best.1); self.straighten(k, a, b, w); } } }
-        for k in 0..K { let x = best.2[k]; for (o, d) in er.iter_mut().zip(&self.re[k * CELLS..(k + 1) * CELLS]) { *o -= x * d; } for (o, d) in ei.iter_mut().zip(&self.im[k * CELLS..(k + 1) * CELLS]) { *o -= x * d; } }
+        self.record = Some(best.1); let mut x = [0f32; L]; for (k, &l) in LANE.iter().enumerate() { x[l] = best.2[k]; } let (re, im) = &self.all[best.1];
+        for k in 0..CELLS { let (r, i) = (&re[k], &im[k]); er[k] -= (0..L).map(|j| x[j] * r[j]).sum::<f32>(); ei[k] -= (0..L).map(|j| x[j] * i[j]).sum::<f32>(); }
         true
     }
 }

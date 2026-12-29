@@ -26,12 +26,30 @@ fn enlarged(a: &Planes, s: (usize, usize)) -> Planes {
 }
 
 pub fn role(kind: usize) -> Role { if kind == BASE { Role::First } else { Role::Later } }
-struct Stage { encoder: Encoder, size: (usize, usize), room: usize, step: i32, busy: f32 }
-/// How much there is to send: the small steps between neighbours in what is still missing.
-fn busy(a: &Planes, b: Option<&Planes>) -> f32 {
-    let (h, w) = (a.h, a.w); let x = a.plane(0); let d: Vec<f32> = match b { Some(b) => x.iter().zip(b.plane(0)).map(|(p, q)| *p as f32 - *q as f32).collect(), None => x.iter().map(|&p| p as f32).collect() };
-    let mut s = 0f64; for y in 0..h - 1 { let (r, n) = (&d[y * w..(y + 1) * w], &d[(y + 1) * w..(y + 2) * w]); let mut t = 0f32; for i in 0..w - 1 { t += (r[i] - r[i + 1]).abs() + (r[i] - n[i]).abs(); } s += t as f64; }
-    (s / ((h - 1) * (w - 1)) as f64) as f32 + 0.01
+struct Stage { encoder: Encoder, size: (usize, usize), room: usize, off: f32 }
+/// The rounding step of AV1 at every quality step, for 10 bits (AC, as in the AV1 standard).
+const ROUNDING: [f32; 64] = [0.5, 2.0, 3.375, 5.0, 6.875, 8.875, 11.0, 13.125, 15.25, 17.5, 19.75, 22.125, 24.375, 26.625, 28.875, 31.125, 33.375, 35.5, 37.75, 39.875, 42.125, 44.25, 46.375, 48.5, 51.125, 55.125, 59.25, 63.25, 67.375, 71.375, 75.5, 81.5, 87.5, 93.625, 99.625, 107.125, 115.25, 123.25, 132.25, 142.25, 152.25, 164.25, 176.375, 189.875, 203.875, 219.875, 236.875, 254.875, 274.875, 296.375, 319.375, 344.375, 371.375, 400.375, 431.875, 466.375, 503.5, 543.5, 586.5, 633.5, 684.5, 739.5, 814.0, 914.0];
+/// Foretells how many bytes a picture takes at a quality step, so that most pictures are coded once. What is to be sent
+/// as numbers (squares of 8 x 8, a cosine transform): the bytes go by how many of them the rounding leaves. Learned from
+/// 96 frames of as many films; off by 5% on average.
+struct Foretold { numbers: Vec<f32>, later: bool }
+impl Foretold {
+    fn new(a: &Planes, from: Option<&Planes>) -> Foretold {
+        let mut numbers = Vec::with_capacity(a.data.len());
+        for p in 0..3 { let (h, w) = a.shape(p); let (x, b) = (a.plane(p), from.map(|f| f.plane(p)));
+            for y in (0..h / 8 * 8).step_by(8) { for c in (0..w / 8 * 8).step_by(8) { let mut s = [0f32; 64];
+                for i in 0..8 { let k = (y + i) * w + c; let x = &x[k..k + 8]; let o = &mut s[8 * i..8 * i + 8]; match b { Some(b) => { let b = &b[k..k + 8]; for j in 0..8 { o[j] = x[j] as f32 - b[j] as f32; } } None => for j in 0..8 { o[j] = x[j] as f32 - 512.0; } } }
+                numbers.extend(detail::forward(&s).map(f32::abs)); } } }
+        Foretold { numbers, later: from.is_some() }
+    }
+    /// ln of the bytes at step q
+    fn bytes(&self, q: i32) -> f32 {
+        let g = 1.0 / ROUNDING[q as usize]; let (mut n, mut s, mut e) = ([0f32; 8], [0f32; 8], [0f32; 8]);
+        for x in self.numbers.chunks_exact(8) { for j in 0..8 { let z = x[j] * g; n[j] += if z > 0.6 { 1.0 } else { 0.0 }; let m = z.min(1.0); s[j] += m; e[j] += m * m; } }
+        let ln = |x: [f32; 8]| (x.iter().sum::<f32>() + 1.0).ln(); if self.later { 0.8077 * ln(n) + 0.3898 * ln(s) - 2.3792 } else { 0.962 * ln(e) - 0.4388 }
+    }
+    /// The finest step between `lo` and `hi` that takes no more than `goal` (ln); `hi` if there is none.
+    fn step(&self, goal: f32, mut lo: i32, mut hi: i32) -> i32 { while lo < hi { let m = (lo + hi) / 2; if self.bytes(m) <= goal { hi = m; } else { lo = m + 1; } } lo }
 }
 impl Stage {
     fn open(aspect: usize, plan: usize, kind: usize) -> Result<Stage, String> {
@@ -39,29 +57,22 @@ impl Stage {
         let encoder = Encoder::open(s.0, s.1, role).ok_or("libaom would not open")?;
         let known = openings(aspect, plan, kind).ok_or("tables.bin is incomplete")?;
         if encoder.seq != known.0 { return Err("this libaom version writes a different AV1 header than V8 expects; run native/v8/make_tables.py --check".into()); }
-        Ok(Stage { encoder, size: s, room: ROOM[kind], step: 36, busy: 0.0 })
+        Ok(Stage { encoder, size: s, room: ROOM[kind], off: 0.0 })
     }
     /// The best quality that fits, in a few tries. `late` says when time is up: then the best so far will do.
     fn fit(&mut self, a: &Planes, from: Option<&Planes>, late: &dyn Fn() -> bool, tries: &mut u32) -> Option<(i32, Vec<u8>)> {
-        let b = busy(a, from); let mut q = self.step; if self.busy > 0.0 { q = (q as f32 + 16.0 * (b / self.busy).ln()).round().clamp(8.0, 62.0) as i32; } self.busy = b;
-        let room = self.room as f32; let goal = (room * if from.is_some() { 0.965 } else { 0.95 }).ln(); let mut best: Option<(i32, Vec<u8>)> = None; let mut seen: Vec<(i32, f32)> = vec![];
+        let told = Foretold::new(a, from); let room = (self.room as f32).ln(); let enough = self.room as f32 * if from.is_some() { 0.93 } else { 0.86 };
+        // `off`: by how much the last picture took more than foretold. This one probably does, too.
+        let mut off = self.off; let (mut lo, mut hi) = (1, 63); let mut best: Option<(i32, Vec<u8>)> = None; let mut q = told.step(room - 0.01 - off, 5, 63);
         for t in 0..9 {
-            let r = self.encoder.frame(a, q, from)?; *tries += 1; let n = r.len() as f32; seen.push((q, n));
+            let r = self.encoder.frame(a, q, from)?; *tries += 1; let n = r.len(); off = (n as f32).ln() - told.bytes(q); if t == 0 { self.off += 0.6 * (off.clamp(-0.5, 0.5) - self.off); }
             // the receiver drops the zeros that fill up the stage, so a frame may not end in one
-            if n <= room && r.last() != Some(&0) && best.as_ref().map_or(true, |b| r.len() > b.1.len()) { best = Some((q, r)); }
-            if best.as_ref().map_or(false, |b| t >= 4 || b.1.len() as f32 >= if from.is_some() { 0.93 } else { 0.86 } * room || late()) { break; }
-            if from.is_some() && late() { break; }
-            let over = seen.iter().filter(|s| s.1 > room).max_by_key(|s| s.0); let under = seen.iter().filter(|s| s.1 <= room).min_by_key(|s| s.0);
-            let next = match (over, under) {
-                // between the two nearest: a straight line in log bytes
-                (Some(&(a, x)), Some(&(b, y))) => { if b - a <= 1 { break; } let (x, y) = (x.ln(), y.ln()); let mut k = ((a as f32 + (b - a) as f32 * (x - goal) / (x - y)).ceil() as i32).clamp(a + 1, b - 1);
-                    if t > 1 && b - a > 4 && y < goal - 0.7 { k = k.min(a + ((b - a) / 2).max(1)); } k }
-                _ if n > room => q + (((n.ln() - goal) / 0.09).ceil() as i32).max(1),
-                _ => q - (((goal - n.ln()) / 0.09) as i32).clamp(1, 8),
-            }.clamp(1, 63);
-            if seen.iter().any(|s| s.0 == next) { break; } q = next;
+            let fits = n <= self.room && r.last() != Some(&0); if fits { hi = q - 1; if best.as_ref().map_or(true, |b| n > b.1.len()) { best = Some((q, r)); } } else { lo = q + 1; }
+            if best.as_ref().map_or(false, |b| t >= 4 || b.1.len() as f32 >= enough || late()) || from.is_some() && late() || lo > hi { break; }
+            // finer only when it will probably fit
+            let next = told.step(room - off, lo, hi); if fits && told.bytes(next) > room - off { break; } q = next;
         }
-        self.step = best.as_ref().map_or(36, |b| b.0); best
+        best
     }
 }
 /// The parts of one picture, ready for a packet: the base, the step of every value (detail.rs), and the finest detail

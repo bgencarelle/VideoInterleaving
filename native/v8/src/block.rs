@@ -34,20 +34,22 @@ impl Block {
     }
     /// certainty per bit in, corrected bits out (sign of q). True when every check holds.
     pub fn decode(&self, llr: &[f32], w: &mut Work, tries: usize) -> bool {
-        let q = &mut w.q; for i in 0..self.n { let p = self.perm[i] as usize; q[p / Z][p % Z] = llr[i]; } for i in 8 * self.bytes..self.kb * Z { q[i / Z][i % Z] = 25.0; }
+        let q = &mut w.q; let mut put = |p: usize, x: f32| { let q = &mut q[p / Z]; let z = p % Z; q[z] = x; q[z + Z] = x; q[z + 2 * Z] = x; }; for i in 0..self.n { put(self.perm[i] as usize, llr[i]); } for i in 8 * self.bytes..self.kb * Z { put(i, 25.0); }
         let ne: usize = self.rows.iter().map(|r| r.len()).sum(); for r in w.r[..ne].iter_mut() { *r = [0.0; ZP]; }
         for _ in 0..tries { let mut e = 0; let mut bad = 0u32;
-            for row in &self.rows { let n = row.len(); let (mut m1, mut m2, mut at) = ([f32::MAX; ZP], [f32::MAX; ZP], [0u32; ZP]); let mut sg = [0u32; ZP]; let mut bf = [0u32; ZP];
-                for (i, &(c, s)) in row.iter().enumerate() { let t = &mut w.t[i]; let k = Z - s; t[..k].copy_from_slice(&q[c][s..Z]); t[k..Z].copy_from_slice(&q[c][..s]); let r = &w.r[e + i];
-                    for z in 0..ZP { bf[z] ^= t[z].to_bits(); let x = t[z] - r[z]; t[z] = x; sg[z] ^= x.to_bits(); let a = x.abs(); let l = a < m1[z]; m2[z] = if l { m1[z] } else { m2[z].min(a) }; at[z] = if l { i as u32 } else { at[z] }; m1[z] = m1[z].min(a); } }
+            for row in &self.rows { let n = row.len(); let (mut m1, mut m2) = ([f32::MAX; ZP], [f32::MAX; ZP]); let mut sg = [0u32; ZP]; let mut bf = [0u32; ZP];
+                for ((&(c, s), t), r) in row.iter().zip(w.t.iter_mut()).zip(&w.r[e..e + n]) { let q: &[f32; ZP] = q[c][Z + s..Z + s + ZP].try_into().unwrap();
+                    for z in 0..ZP { bf[z] ^= q[z].to_bits(); let x = q[z] - r[z]; t[z] = x; sg[z] ^= x.to_bits(); let a = x.abs(); m2[z] = m2[z].min(a.max(m1[z])); m1[z] = m1[z].min(a); } }
                 for z in 0..Z { bad |= bf[z] >> 31; }
-                for (i, &(c, s)) in row.iter().enumerate() { let r = &mut w.r[e + i]; let t = &mut w.t[i];
-                    for z in 0..ZP { let m = 0.8 * if at[z] == i as u32 { m2[z] } else { m1[z] }; let v = f32::from_bits(m.to_bits() | ((sg[z] ^ t[z].to_bits()) & 0x8000_0000)); r[z] = v; t[z] += v; }
-                    let k = Z - s; q[c][s..Z].copy_from_slice(&t[..k]); q[c][..s].copy_from_slice(&t[k..Z]); }
+                for ((&(c, s), t), r) in row.iter().zip(w.t.iter_mut()).zip(&mut w.r[e..e + n]) {
+                    for z in 0..ZP { let m = 0.8 * if t[z].abs() == m1[z] { m2[z] } else { m1[z] }; let v = f32::from_bits(m.to_bits() | ((sg[z] ^ t[z].to_bits()) & 0x8000_0000)); r[z] = v; t[z] += v; }
+                    let q = &mut q[c]; q[s..s + ZP].copy_from_slice(t); q[s + Z..s + Z + ZP].copy_from_slice(t); q[s + 2 * Z..s + 2 * Z + ZP].copy_from_slice(t); }
                 e += n; }
             if bad == 0 { return true; } }
         false
     }
 }
-pub struct Work { pub q: Vec<[f32; ZP]>, r: Vec<[f32; ZP]>, t: Vec<[f32; ZP]> }
-impl Work { pub fn new() -> Work { Work { q: vec![[0.0; ZP]; MOST], r: vec![[0.0; ZP]; 1600], t: vec![[0.0; ZP]; 64] } } #[inline(always)] pub fn bit(&self, i: usize) -> bool { self.q[i / Z][i % Z] < 0.0 } }
+/// `q`: every column three times in a row, so that a turned one can be read and written in one piece. The fortieth
+/// lane is always the same as the first.
+pub struct Work { q: Vec<[f32; 4 * Z + 1]>, r: Vec<[f32; ZP]>, t: Vec<[f32; ZP]> }
+impl Work { pub fn new() -> Work { Work { q: vec![[0.0; 4 * Z + 1]; MOST], r: vec![[0.0; ZP]; 1600], t: vec![[0.0; ZP]; 64] } } #[inline(always)] pub fn sure(&self, i: usize) -> f32 { self.q[i / Z][Z + i % Z] } #[inline(always)] pub fn bit(&self, i: usize) -> bool { self.sure(i) < 0.0 } }

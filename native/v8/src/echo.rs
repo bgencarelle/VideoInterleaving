@@ -20,10 +20,13 @@ const BODY: usize = HEAD + 16;
 const REACH: usize = 12;             // samples a value between two samples is made from
 
 fn dot(a: &[f32], b: &[f32]) -> f32 { let mut s = [0f32; 16]; let (x, y) = (a.chunks_exact(16), b.chunks_exact(16)); let rest: f32 = x.remainder().iter().zip(y.remainder()).map(|(a, b)| a * b).sum(); for (a, b) in x.zip(y) { for j in 0..16 { s[j] += a[j] * b[j]; } } s.iter().sum::<f32>() + rest }
-/// Windowed sinc: weights for a place `f` (0..1) between the middle two samples.
-fn curve(f: f32) -> [f32; REACH] {
-    const M: usize = REACH / 2 - 1; let mut w = [0f32; REACH]; if f < 1e-4 { w[M] = 1.0; return w; } let s = (std::f32::consts::PI * f).sin() / std::f32::consts::PI; let mut n = 0.0;
-    for (j, w) in w.iter_mut().enumerate() { let d = f - (j as f32 - M as f32); let c = (std::f32::consts::PI * d / REACH as f32).cos(); *w = if (j + M) % 2 == 0 { s } else { -s } / d * c * c; n += *w; } for w in w.iter_mut() { *w /= n; } w
+/// Windowed sinc: weights for a place `f` (0..1) between the middle two samples; together 1.
+#[inline(always)]
+fn curve(f: f32, turns: &[[f32; REACH]; 2]) -> [f32; REACH] {
+    const M: usize = REACH / 2 - 1; if f < 1e-4 { return std::array::from_fn(|j| (j == M) as u8 as f32); }
+    // the window's cosine, from that of f and those of the whole samples
+    let a = std::f32::consts::PI / REACH as f32 * f; let q = a * a; let (s, c) = (a * (1.0 - q * (1.0 / 6.0 - q * (1.0 / 120.0 - q / 5040.0))), 1.0 - q * (0.5 - q * (1.0 / 24.0 - q * (1.0 / 720.0 - q / 40320.0))));
+    let mut w = [0f32; REACH]; for j in 0..REACH { let c = c * turns[0][j] + s * turns[1][j]; w[j] = c * c / (f - (j as f32 - M as f32)); } let n = 1.0 / (0..REACH).map(|j| if j % 2 == 0 { w[j] } else { -w[j] }).sum::<f32>(); for j in 0..REACH { w[j] *= if j % 2 == 0 { n } else { -n }; } w
 }
 /// The delay at sample `t`: a gently bent line. In samples.
 fn delay(p: &[f32; 3], t: usize) -> f32 { let u = t as f32 / PART as f32 - 0.5 * PARTS as f32; p[0] + u * (p[1] + u * p[2]) }
@@ -47,13 +50,17 @@ pub fn remove(y: &[f32], from: usize, to: usize) -> Option<Vec<f32>> {
                 let Some(j) = (-1..=1).max_by(|a, b| at(*a).total_cmp(&at(*b))) else { continue }; let z = at(j); if z <= 0.0 || k + j < SHORT as isize - 1 { continue; } let (l, r) = (at(j - 1), at(j + 1)); let q = l - 2.0 * z + r; let e = if q < 0.0 { (0.5 * (l - r) / q).clamp(-0.6, 0.6) } else { 0.0 };
                 let p = [1.0, u as f64, (u * u) as f64]; let w = (z / power * parts as f32).min(1.0) as f64; let d = ((k + j) as f32 + e) as f64; for i in 0..3 { for h in 0..3 { m[i][h] += w * p[i] * p[h]; } m[i][3] += w * p[i] * d; } }
             m[0][0] += 1e-9; m[1][1] += 1e-3; m[2][2] += 1.0; if let Some(p) = solve(m) { line = [p[0] as f32, p[1] as f32, p[2] as f32]; } }
-        // where every sample's copy lies
-        let from: Vec<(isize, [f32; REACH])> = (0..y.len()).map(|t| { let q = t as f32 - delay(&line, t).clamp(SHORT as f32 - 2.0, LONG as f32 + 4.0); let k = q.floor(); (k as isize, curve(q - k)) }).collect();
-        let half = TAPS as isize / 2; let copy = |x: &[f32], t: usize| -> [f32; TAPS] { let (k, w) = &from[t]; std::array::from_fn(|j| { let at = k + j as isize - half - (REACH as isize / 2 - 1); if at < 0 { return 0.0; } x[at as usize..at as usize + REACH].iter().zip(w).map(|(a, b)| a * b).sum() }) };
-                for _ in 0..4 { let mut m = [[0f64; TAPS + 1]; TAPS]; for t in lo..n { let c = copy(&x, t); for i in 0..TAPS { for j in 0..=i { m[i][j] += (c[i] * c[j]) as f64; } m[i][TAPS] += (c[i] * y[t]) as f64; } }
-            for i in 0..TAPS { for j in i + 1..TAPS { m[i][j] = m[j][i]; } } for (i, r) in m.iter_mut().enumerate() { r[i] = r[i] * 1.01 + 1e-9; }
-            let Some(g) = solve(m) else { return None }; let mut gains = g.map(|g| g as f32); let all: f32 = gains.iter().map(|g| g.abs()).sum(); if all > 0.95 { for g in gains.iter_mut() { *g *= 0.95 / all; } }
-            for t in 0..y.len() { let c = copy(&x, t); x[t] = y[t] - c.iter().zip(&gains).map(|(a, b)| a * b).sum::<f32>(); } }
+        // Where every sample's copy lies. `copy`: TAPS samples from there, the middle one at the delay.
+        const PAD: usize = LONG + 64; let turns: [[f32; REACH]; 2] = { let a = |j: usize| std::f32::consts::PI / REACH as f32 * (j as f32 - (REACH / 2 - 1) as f32); [std::array::from_fn(|j| a(j).cos()), std::array::from_fn(|j| a(j).sin())] };
+        let from: Vec<(u32, [f32; REACH])> = (0..y.len()).map(|t| { let q = t as f32 - delay(&line, t).clamp(SHORT as f32 - 2.0, LONG as f32 + 4.0); let k = q.floor(); ((k as isize + PAD as isize - TAPS as isize / 2 - (REACH as isize / 2 - 1)) as u32, curve(q - k, &turns)) }).collect();
+        let copy = |x: &[f32], t: usize| -> [f32; 8] { let (k, w) = &from[t]; let x: &[f32; REACH + 7] = x[*k as usize..*k as usize + REACH + 7].try_into().unwrap(); let mut s = [0f32; 8]; for r in 0..REACH { for j in 0..8 { s[j] += w[r] * x[r + j]; } } s };
+        let mut wide = vec![0f32; PAD + 32]; wide.splice(PAD..PAD, x.iter().copied());      // nothing before the sound, and room behind it
+        for _ in 0..4 { let mut m = [[0f64; TAPS + 1]; TAPS];
+            for a in (lo..n).step_by(64) { let mut p = [[0f32; 8]; TAPS + 1]; for t in a..(a + 64).min(n) { let c = copy(&wide, t); for (i, p) in p.iter_mut().enumerate() { let q = if i < TAPS { c[i] } else { y[t] }; for j in 0..8 { p[j] += q * c[j]; } } } for i in 0..TAPS { for j in 0..TAPS { m[i][j] += p[i][j] as f64; } m[i][TAPS] += p[TAPS][i] as f64; } }
+            for (i, r) in m.iter_mut().enumerate() { r[i] = r[i] * 1.01 + 1e-9; }
+            let g = solve(m)?; let mut gains = [0f32; 8]; for i in 0..TAPS { gains[i] = g[i] as f32; } let all: f32 = gains.iter().map(|g| g.abs()).sum(); if all > 0.95 { for g in gains.iter_mut() { *g *= 0.95 / all; } }
+            for t in 0..y.len() { let c = copy(&wide, t); let mut s = 0f32; for j in 0..TAPS { s += c[j] * gains[j]; } wide[PAD + t] = y[t] - s; } }
+        x.copy_from_slice(&wide[PAD..PAD + y.len()]);
     Some(x)
 }
 fn solve<const K: usize, const M: usize>(mut m: [[f64; M]; K]) -> Option<[f64; K]> {
