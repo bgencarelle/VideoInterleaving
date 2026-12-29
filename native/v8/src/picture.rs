@@ -1,5 +1,5 @@
 //! Shrinking the source.
-use crate::{av1::Planes, format::STAGES};
+use crate::av1::Planes;
 /// The source, averaged in whole blocks down to at least OVER times what the largest stage needs: red, green, blue
 /// in 0..255. A block average lets false detail through, so it must stay well away from the final size.
 const OVER: usize = 4;
@@ -56,25 +56,5 @@ impl Source {
     /// The picture at a size for the coder: 10 bits, colour at half size.
     pub fn planes(&self, s: (usize, usize)) -> Planes {
         let mut o = Planes::new(s.0, s.1); for p in 0..3 { let (h, w) = o.shape(p); let k = 511.5 * if p == 0 { LUMA } else { 1.0 }; for (o, x) in o.plane_mut(p).iter_mut().zip(self.plane(p, h, w)) { *o = ((x + 1.0) * k + 0.5) as u16; } } o
-    }
-}
-/// How much of its faint brightness detail each stage gets on top: the coder drops that first, and what is left
-/// then looks like wax. Strong edges (over EDGE levels) and noise (under NOISE) are left as they are. Twice this
-/// keeps more but makes still parts of film change more with every packet.
-const LIFT: [f32; STAGES] = [0.6, 0.5, 0.2];
-const EDGE: f32 = 8.0;
-const NOISE: f32 = 1.2;
-/// Averages over 2r + 1 samples each way.
-fn mean(a: &[f32], h: usize, w: usize, r: usize) -> Vec<f32> {
-    let one = |a: &[f32], n: usize, m: usize| { let mut o = vec![0f32; n * m]; for i in 0..n { for j in 0..m { let (b, e) = (j.saturating_sub(r), (j + r + 1).min(m)); o[j * n + i] = a[i * m + b..i * m + e].iter().sum::<f32>() / (e - b) as f32; } } o };
-    one(&one(a, h, w), w, h)
-}
-impl Source {
-    /// The picture as a stage codes it: with its faint detail lifted.
-    pub fn lifted(&self, s: (usize, usize), stage: usize) -> Planes {
-        let mut p = self.planes(s); let (h, w) = s; let full = 1023.0 * LUMA; let k = 255.0 / full; let x: Vec<f32> = p.plane(0).iter().map(|&v| v as f32 * k).collect();
-        let d: Vec<f32> = x.iter().zip(mean(&mean(&x, h, w, 2), h, w, 1)).map(|(a, b)| a - b).collect(); let power = mean(&d.iter().map(|v| v * v).collect::<Vec<_>>(), h, w, 2);
-        for (i, o) in p.plane_mut(0).iter_mut().enumerate() { let e = power[i]; let g = LIFT[stage] * (e / (e + NOISE * NOISE)) * (EDGE * EDGE / (e + EDGE * EDGE)); *o = ((x[i] + g * d[i]) / k + 0.5).clamp(0.0, full + 0.5) as u16; }
-        p
     }
 }
