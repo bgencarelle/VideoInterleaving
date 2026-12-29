@@ -1,6 +1,8 @@
 """Receiver GUI configuration maps every receive CLI setting safely."""
 import io
 import json
+import tempfile
+from pathlib import Path
 import queue
 import threading
 import unittest
@@ -1293,10 +1295,27 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         picker.assert_called_once()
         self.assertEqual(save_dir.value, 'captures')
 
+    def test_settings_from_before_v8_are_reset_once(self):
+        from tools.v7_receiver_gui import _load_preferences, _save_preferences
+        device = {'name': 'Loopback In', 'hostapi': 'test'}
+        kept = {'input_device': device, 'output_device': None,
+                'channels': '3,4', 'audio_volume': .2, 'audio_muted': True}
+        saved = {**kept, 'noise_guard': False, 'freewheel_seconds': 9.0,
+                 'show_sync_warning': False, 'read': 'old.wav',
+                 'save_dir': '/old', 'open_sections': ['Receive']}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)/'receiver.json'
+            _save_preferences(saved, path)
+            # What the sound is wired to and how loud it plays are kept.
+            self.assertEqual(_load_preferences(path), kept)
+            _save_preferences({**saved, 'version': 2}, path)
+            self.assertEqual(_load_preferences(path), {**saved, 'version': 2})
+
     def test_saved_audio_devices_restore_by_identity_not_old_index(self):
         path = ROOT/'tmp'/'receiver-gui-preferences-test.json'
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps({
+            'version': 2,
             'input_device': {'name': 'Loopback In', 'hostapi': 'test'},
             'output_device': {'name': 'Loopback Out', 'hostapi': 'test'},
             'audio_muted': True,

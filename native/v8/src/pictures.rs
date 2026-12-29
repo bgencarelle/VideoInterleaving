@@ -1,12 +1,13 @@
-//! The sharp picture: up to three AV1 frames, each starting from the one before. One is used only when every
-//! byte of it arrived; without the first, the levels are shown. So broken pictures never are.
+//! The picture: one to three AV1 frames, each starting from the one before, all in the same packet. A frame is used
+//! only when every byte of it arrived, so what is shown is always whole: just smaller and softer on worse sound.
 use crate::av1::{Decoder, Encoder, Planes, Role};
-use crate::format::{openings, sharp_size, PLANS, ROOM};
+use crate::format::{openings, size, PLANS, ROOM, STAGES};
 use crate::picture::Source;
 
-pub const STAGES: usize = 3;
-/// at this step (0 best .. 63) or better on the small plan the large one may do, which is tried every RETRY packets
-const FINE: i32 = 40;
+/// at this step or worse the first stage would look squeezed, and a smaller plan is used
+const TOO_COARSE: i32 = 53;
+/// at this step (0 best .. 63) or better a larger plan may do, which is tried every RETRY packets
+const FINE: i32 = 45;
 const RETRY: u32 = 8;
 const FULL: f32 = 1023.0;
 
@@ -19,7 +20,7 @@ fn enlarge(a: &[u16], h: usize, w: usize, hh: usize, ww: usize, out: &mut [u16])
     for y in 0..hh { let (i, q) = at(y, h, hh); let r = i.map(|k| &t[k * ww..(k + 1) * ww]);
         for (x, o) in out[y * ww..(y + 1) * ww].iter_mut().enumerate() { let v = q[0] * r[0][x] + q[1] * r[1][x] + q[2] * r[2][x] + q[3] * r[3][x]; *o = (v + 0.5).clamp(0.0, FULL) as u16; } }
 }
-pub fn enlarged(a: &Planes, s: (usize, usize)) -> Planes {
+fn enlarged(a: &Planes, s: (usize, usize)) -> Planes {
     let mut o = Planes::new(s.0, s.1); for p in 0..3 { let ((h, w), (hh, ww)) = (a.shape(p), o.shape(p)); enlarge(a.plane(p), h, w, hh, ww, o.plane_mut(p)); } o
 }
 
@@ -32,7 +33,7 @@ fn busy(a: &Planes, b: Option<&Planes>) -> f32 {
 }
 impl Stage {
     fn open(aspect: usize, plan: usize, stage: usize) -> Result<Stage, String> {
-        let s = sharp_size(aspect, plan, stage); let role = if stage == 0 { Role::First } else { Role::Later { careful: stage == 1 } };
+        let s = size(aspect, plan, stage); let role = if stage == 0 { Role::First } else { Role::Later { careful: stage == 1 } };
         let encoder = Encoder::open(s.0, s.1, role).ok_or("libaom would not open")?;
         let known = openings(aspect, plan, stage).ok_or("tables.bin is incomplete")?;
         if encoder.seq != known.0 { return Err("this libaom version writes a different AV1 header than V8 expects; run native/v8/make_tables.py --check".into()); }
@@ -40,13 +41,13 @@ impl Stage {
     }
     /// The best quality that fits, in a few tries. `late` says when time is up: then the best so far will do.
     fn fit(&mut self, a: &Planes, from: Option<&Planes>, late: &dyn Fn() -> bool, tries: &mut u32) -> Option<(i32, Vec<u8>)> {
-        let b = busy(a, from); let mut q = self.step; if self.busy > 0.0 { q = (q as f32 + 16.0 * (b / self.busy).ln()).round().clamp(4.0, 62.0) as i32; } self.busy = b;
-        let room = self.room as f32; let goal = (room * 0.97).ln(); let mut best: Option<(i32, Vec<u8>)> = None; let mut seen: Vec<(i32, f32)> = vec![];
+        let b = busy(a, from); let mut q = self.step; if self.busy > 0.0 { q = (q as f32 + 16.0 * (b / self.busy).ln()).round().clamp(8.0, 62.0) as i32; } self.busy = b;
+        let room = self.room as f32; let goal = (room * 0.95).ln(); let mut best: Option<(i32, Vec<u8>)> = None; let mut seen: Vec<(i32, f32)> = vec![];
         for t in 0..9 {
             let r = self.encoder.frame(a, q, from)?; *tries += 1; let n = r.len() as f32; seen.push((q, n));
             // the receiver drops the zeros that fill up the stage, so a frame may not end in one
             if n <= room && r.last() != Some(&0) && best.as_ref().map_or(true, |b| r.len() > b.1.len()) { best = Some((q, r)); }
-            if best.as_ref().map_or(false, |b| t >= 5 || b.1.len() as f32 >= 0.89 * room || late()) { break; }
+            if best.as_ref().map_or(false, |b| t >= 4 || b.1.len() as f32 >= 0.86 * room || late()) { break; }
             if from.is_some() && late() { break; }
             let over = seen.iter().filter(|s| s.1 > room).max_by_key(|s| s.0); let under = seen.iter().filter(|s| s.1 <= room).min_by_key(|s| s.0);
             let next = match (over, under) {
@@ -79,13 +80,21 @@ impl Compressor {
     /// `late(x)`: is this share of the time gone?
     pub fn picture(&mut self, src: &Source, late: &dyn Fn(f32) -> bool) -> Result<Compressed, String> {
         let mut o = Compressed::default(); const LAST: usize = PLANS.len() - 1; let mut k = self.now; if self.fine >= RETRY && k > 0 { k -= 1; self.fine = 0; }
+        let mut first = None;
         loop {
-            let s = &mut self.plan(k)?.stages[0]; let a = src.planes(s.size); let r = s.fit(&a, None, &|| late(0.5), &mut o.tries); let hurry = late(0.5);
-            match r { Some((q, f)) => { self.fine = if q < FINE { self.fine + 1 } else { 0 }; self.now = k; o.stages[0] = f; break; } _ if k == LAST || hurry => { self.now = LAST; return Ok(o); } _ => k += 1 }
+            let s = &mut self.plan(k)?.stages[0]; let a = src.planes(s.size); let r = s.fit(&a, None, &|| late(0.4), &mut o.tries); let hurry = late(0.3);
+            match r {
+                Some((q, f)) if q < TOO_COARSE || k == LAST || hurry => { self.fine = if q < FINE { self.fine + 1 } else { 0 }; self.now = if hurry && q >= TOO_COARSE { (k + 1).min(LAST) } else { k }; first = Some(f); break; }
+                None if k == LAST => { self.now = k; break; }
+                _ => k += 1,
+            }
         }
-        o.plan = k; let plan = self.plan(k)?; let Some(mut before) = plan.decoders.picture(plan.aspect, k, 0, &o.stages[0], None) else { o.stages[0].clear(); return Ok(o) };
+        o.plan = k; let plan = self.plan(k)?;
+        // Noise can be too much even so: then this stage, which must always arrive, is sent blurred.
+        for part in [2, 4, 8] { if first.is_none() { let s = plan.stages[0].size; let a = enlarged(&src.planes((s.0 / part / 2 * 2, s.1 / part / 2 * 2)), s); first = plan.stages[0].fit(&a, None, &|| late(0.5), &mut o.tries).map(|x| x.1); } }
+        o.stages[0] = first.ok_or("the picture did not fit")?; let mut before = plan.decoders.picture(plan.aspect, k, 0, &o.stages[0], None).ok_or("a stage did not decode")?;
         for i in 1..STAGES {
-            let part = [0.0, 0.8, 1.0][i]; if late(part - 0.2) { break; }
+            let part = [0.0, 0.7, 1.0][i]; if late(part) { break; }
             let s = plan.stages[i].size; let from = enlarged(&before, s); let Some((_, f)) = plan.stages[i].fit(&src.planes(s), Some(&from), &|| late(part), &mut o.tries) else { break };
             if i + 1 < STAGES { let Some(p) = plan.decoders.picture(plan.aspect, k, i, &f, Some(&before)) else { break }; before = p; } o.stages[i] = f;
         }
@@ -97,7 +106,7 @@ impl Compressor {
 struct Decoders([Option<Decoder>; STAGES]);
 impl Decoders {
     fn picture(&mut self, aspect: usize, plan: usize, i: usize, f: &[u8], before: Option<&Planes>) -> Option<Planes> {
-        let s = sharp_size(aspect, plan, i); let d = &mut self.0[i]; if d.is_none() { let k = openings(aspect, plan, i)?; *d = Decoder::open(s.0, s.1, k.0, k.1); }
+        let s = size(aspect, plan, i); let d = &mut self.0[i]; if d.is_none() { let k = openings(aspect, plan, i)?; *d = Decoder::open(s.0, s.1, k.0, k.1); }
         let from = before.map(|b| enlarged(b, s)); let r = d.as_mut()?.frame(f, from.as_ref()); if r.is_none() { *d = None; } r
     }
 }

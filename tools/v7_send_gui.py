@@ -32,7 +32,7 @@ if str(ROOT) not in sys.path:
 from tools.v7_preview_protocol import parse_preview_datagram
 from animation_modem import v7_kernels
 # What an untouched GUI sends is what a sender with no switches sends.
-from tools.v7_send_defaults import (DEFAULT_PROFILE, NESTED_BASE_PROFILES,
+from tools.v7_send_defaults import (GUI_DEFAULT_PROFILE, NESTED_BASE_PROFILES,
                                     kernel_profiles,
                                     PROFILE_DEFAULT_KERNELS, SENDER_DEFAULTS,
                                     default_kernel_for_profile)
@@ -404,13 +404,11 @@ def _kernel_values(settings, kernel, profile=None):
 VIDEO_FILE_GLOB = '*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.mpeg *.mpg *.wmv *.ts'
 DEVICE_REFRESH_SECONDS = 3.0
 GUI_EVENT_WAIT_SECONDS = 0.5
-SENDER_PREFERENCES_VERSION = 6
-# Version 6 makes the measured Aspect-profile winner the active kernel default;
-# migrate the old Reference selection but preserve an explicit kernel choice.
-# Settings whose defaults changed in version 4 (four folded profiles, Aspect
-# Fold 500 and Direct DCT encode by default; every profile encodes with Box):
-# earlier saved values are dropped.
-V4_RESET_SETTINGS = ('profile', 'dct_encode', 'encode_filter')
+# Version 7 starts the window on V8. Settings saved by an older version are
+# dropped once, so every window begins from the same defaults; what the sound
+# is wired to (devices, channels) and the playback positions are kept.
+SENDER_PREFERENCES_VERSION = 7
+KEPT_BY_RESET = ('channels',)
 
 
 def sender_preferences_path():
@@ -425,26 +423,19 @@ def _load_sender_preferences(path):
     except (OSError, ValueError, TypeError):
         return {}
     version = values.get('version') if isinstance(values, dict) else None
-    if version not in (1, 2, 3, 4, 5, SENDER_PREFERENCES_VERSION):
+    if version not in range(1, SENDER_PREFERENCES_VERSION+1):
         return {}
     settings = values.get('settings')
     if isinstance(settings, dict):
         settings = dict(settings)
-        if version == 2 and settings.get('source_audio') == 'off':
-            # V2 changed the default to Off; restore the requested soundtrack
-            # default unless the user had selected another audio source.
-            settings['source_audio'] = 'source'
-        if version < 4:
-            for key in V4_RESET_SETTINGS:
-                settings.pop(key, None)
+        if version < SENDER_PREFERENCES_VERSION:
+            settings = {key: settings[key] for key in KEPT_BY_RESET
+                        if key in settings}
         # The tail is the profile's now, not a setting (fixes list item 9).
         settings.pop('aspect_tail', None)
         if settings.get('pixel_encode') is True:
             # Pixel encode used to sit inside Direct DCT; it is its own now.
             settings['dct_encode'] = False
-        if version < 6:
-            if settings.get('dct_kernel', 'reference') == 'reference':
-                settings.pop('dct_kernel', None)
         if settings.get('encode_filter') not in (
                 None, *dict(FILTER_CHOICES).values()):
             # Lanczos and bicubic are no longer wire models.
@@ -1906,7 +1897,7 @@ class SenderGui:
             'rotation': 0, 'mirror': False, 'luma_adjust_linear': False,
             'device': None,
             'source': None,
-            'profile': DEFAULT_PROFILE,
+            'profile': GUI_DEFAULT_PROFILE,
             'mono_video_side': 'right',
             'source_audio': 'source',
             'source_audio_device': None,
@@ -1944,7 +1935,7 @@ class SenderGui:
             'dct_chroma_gain': '1',
             'dct_preshrink': '4',
             'open_sections': [],
-            'dct_kernel': default_kernel_for_profile(DEFAULT_PROFILE),
+            'dct_kernel': default_kernel_for_profile(GUI_DEFAULT_PROFILE),
             'dct_kernel_params': {},
             'matched_nested_test': False,
             'nested_test_tables': str(DEFAULT_TABLE_PATH),

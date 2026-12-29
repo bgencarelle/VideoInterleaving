@@ -20,7 +20,7 @@ from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
-VERSION = 4                      # must match VERSION in native/v8/src/lib.rs
+VERSION = 5                      # must match VERSION in native/v8/src/lib.rs
 PACKET = 3920
 META = 5
 # Loop details take turns, one kind per packet (V7 hides them in its checksum).
@@ -100,7 +100,7 @@ def library(may_build=True):
                     ('v8_most_pixels', size, ()),
                     ('v8_receive', ctypes.c_int32,
                      (pointer, pointer, size, ctypes.c_double, ctypes.c_double,
-                      size, pointer, pointer, pointer, pointer))):
+                      size, pointer, pointer, pointer))):
                 function = getattr(lib, name)
                 function.restype, function.argtypes = result, arguments
             if lib.v8_version() != VERSION:
@@ -125,8 +125,8 @@ def _address(array):
 
 def pack_details(aspect_code, source_index, loop=None, direction=1, turn=0):
     """The five bytes in front of the picture: aspect (3 bits), screen bit,
-    two bits the library fills in (size of the sharp pictures), loop kind (2 bits), direction and index + 1 as in V7's
-    metadata, and the loop length or phase."""
+    two bits the library fills in (the picture sizes), loop kind (2 bits),
+    direction and index + 1 as in V7's metadata, and the loop length or phase."""
     kind, field = LOOP_NONE, 0
     if loop is not None:
         kind, field = ((LOOP_PHASE, loop.phase_field) if turn % 2 else
@@ -160,7 +160,7 @@ def unpack_details(raw):
 class Sender:
     """Pictures in, packets out. Not for two threads at once."""
 
-    def __init__(self, budget_ms=57.0):
+    def __init__(self, budget_ms=30.0):
         self._lib = library()
         self.budget_ms = float(budget_ms)
         self._sender = self._lib.v8_sender_new()
@@ -193,9 +193,9 @@ class Sender:
                              brightness, gamma, _address(meta), self.budget_ms,
                              _address(audio), _address(info)):
             self._fail()
-        self.info = {'zone': int(info[0]), 'plan': int(info[1]),
-                     'bytes': (int(info[2]), int(info[3]), int(info[4])), 'tries': int(info[5]),
-                     'compress_ms': float(info[6]), 'ms': float(info[7])}
+        self.info = {'plan': int(info[0]), 'bytes': tuple(int(n) for n in info[1:4]),
+                     'tries': int(info[4]),
+                     'ms': float(info[5])}
         return audio
 
 
@@ -203,8 +203,7 @@ class Sender:
 class Picture:
     values: np.ndarray            # brightness, then two colour planes, -1..1
     shapes: tuple                 # their (rows, columns)
-    room: np.ndarray | None       # how far each brightness pattern may be off
-    sharp: int                    # 0: from the levels; 1..3: sharp pictures read
+    stages: int                   # 1..3: how much of the picture arrived
     signal_db: float              # sound quality: signal over noise in the values
     details: Details
     info: dict
@@ -217,7 +216,6 @@ class Receiver:
         self._lib = library()
         self._receiver = self._lib.v8_receiver_new()
         self._planes = np.empty(self._lib.v8_most_pixels(), np.float32)
-        self._room = np.empty(len(self._planes)*2//3, np.float32)
         self.looks = int(looks)
         self.info = {}
 
@@ -235,12 +233,13 @@ class Receiver:
         meta, info = np.zeros(META, np.uint8), np.zeros(8)
         return bool(self._lib.v8_receive(
             self._receiver, _address(audio), len(audio), float(start), float(scale),
-            1, _address(meta), None, None, _address(info)))
+            1, _address(meta), None, _address(info)))
 
     def picture(self, audio, start, scale):
         """``start`` and ``scale``: the header hit in ``audio``, as
         transport3.measure_pulses gives it (template start, captured samples
-        per nominal one). None when its details cannot be read."""
+        per nominal one). None when not even the smallest picture
+        can be read."""
         audio = np.ascontiguousarray(audio, np.float64)
         if audio.ndim == 2:
             audio = np.ascontiguousarray(audio[:, 0])
@@ -248,15 +247,14 @@ class Receiver:
         found = self._lib.v8_receive(self._receiver, _address(audio), len(audio),
                                      float(start), float(scale), self.looks,
                                      _address(meta), _address(self._planes),
-                                     _address(self._room), _address(info))
+                                     _address(info))
         self.info = {'start': float(info[4]), 'scale': float(info[5])}
         if not found:
             return None
-        rows, cols, sharp = int(info[0]), int(info[1]), int(info[7])
-        self.info['parts'] = int(info[6])
+        rows, cols = int(info[0]), int(info[1])
+        self.info['grids'] = int(info[6])
         return Picture(self._planes[:rows*cols*3//2].copy(),
                        ((rows, cols), (rows//2, cols//2), (rows//2, cols//2)),
-                       None if sharp else self._room[:rows*cols].reshape(rows, cols).copy(),
-                       sharp,
+                       int(info[7]),
                        float(-10*np.log10(max(info[2], 1e-9))),
                        unpack_details(bytes(meta)), self.info)

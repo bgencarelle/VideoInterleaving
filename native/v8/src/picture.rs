@@ -1,4 +1,4 @@
-//! Pictures: shrinking the source, and to patterns (a cosine transform of the whole picture) and back.
+//! Shrinking the source.
 use crate::av1::Planes;
 /// The source, averaged down to a little over what the largest stage needs: red, green, blue in 0..255.
 struct Rough { h: usize, w: usize, high: f64, wide: f64, c: [Vec<f32>; 3] }
@@ -53,26 +53,3 @@ impl Source {
         let mut o = Planes::new(s.0, s.1); for p in 0..3 { let (h, w) = o.shape(p); let k = 511.5 * if p == 0 { LUMA } else { 1.0 }; for (o, x) in o.plane_mut(p).iter_mut().zip(self.plane(p, h, w)) { *o = ((x + 1.0) * k + 0.5) as u16; } } o
     }
 }
-/// Cosine patterns of a side of `n` samples, the first `k` of them: k x n, each with mean square 1.
-fn waves(n: usize, k: usize) -> Vec<f32> { let mut o = vec![0f32; k * n]; for u in 0..k { let a = if u == 0 { 1.0 } else { std::f64::consts::SQRT_2 }; for i in 0..n { o[u * n + i] = (a * (std::f64::consts::PI * ((2 * i + 1) * u % (4 * n)) as f64 / (2 * n) as f64).cos()) as f32; } } o }
-/// Between a grid of h x w patterns and a picture `fine` times as large.
-pub struct Transform { h: usize, w: usize, fine: usize, down: Vec<f32>, across: Vec<f32> }
-/// strength of a pattern that fills the whole range
-pub const FULL: f32 = 100.0;
-impl Transform {
-    pub fn new(h: usize, w: usize, fine: usize) -> Transform { Transform { h, w, fine, down: waves(fine * h, h), across: waves(fine * w, w) } }
-    pub fn patterns(&self, x: &[f32]) -> Vec<f32> {
-        let (h, w, hh, ww) = (self.h, self.w, self.h * self.fine, self.w * self.fine); let mut t = vec![0f32; h * ww]; let mut o = vec![0f32; h * w];
-        for u in 0..h { let d = &self.down[u * hh..(u + 1) * hh]; let t = &mut t[u * ww..(u + 1) * ww]; for y in 0..hh / 2 { let (a, b) = (&x[y * ww..(y + 1) * ww], &x[(hh - 1 - y) * ww..(hh - y) * ww]); let q = d[y]; if u % 2 == 0 { for i in 0..ww { t[i] += q * (a[i] + b[i]); } } else { for i in 0..ww { t[i] += q * (a[i] - b[i]); } } } }
-        let k = FULL / (hh * ww) as f32; for u in 0..h { let t = &t[u * ww..(u + 1) * ww]; for v in 0..w { o[u * w + v] = k * dot(t, &self.across[v * ww..(v + 1) * ww]); } } o
-    }
-    /// Only for fine = 1.
-    pub fn picture(&self, c: &[f32], o: &mut [f32]) {
-        let (h, w) = (self.h, self.w); let mut t = vec![0f32; h * w];
-        for u in 0..h { let r = &mut t[u * w..(u + 1) * w]; for v in 0..w { let q = c[u * w + v] / FULL; if q != 0.0 { for (r, a) in r.iter_mut().zip(&self.across[v * w..(v + 1) * w]) { *r += q * a; } } } }
-        let mut even = vec![0f32; w]; let mut odd = vec![0f32; w];
-        for y in 0..h / 2 { even.fill(0.0); odd.fill(0.0); for u in 0..h { let q = self.down[u * h + y]; let s = if u % 2 == 0 { &mut even } else { &mut odd }; for (s, t) in s.iter_mut().zip(&t[u * w..(u + 1) * w]) { *s += q * t; } }
-            for x in 0..w { o[y * w + x] = even[x] + odd[x]; o[(h - 1 - y) * w + x] = even[x] - odd[x]; } }
-    }
-}
-fn dot(a: &[f32], b: &[f32]) -> f32 { let mut s = [0f32; 16]; for (a, b) in a.chunks_exact(16).zip(b.chunks_exact(16)) { for i in 0..16 { s[i] += a[i] * b[i]; } } let n = a.len() / 16 * 16; s.iter().sum::<f32>() + a[n..].iter().zip(&b[n..]).map(|(x, y)| x * y).sum::<f32>() }

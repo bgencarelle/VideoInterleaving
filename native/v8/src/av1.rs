@@ -52,7 +52,7 @@ unsafe impl Send for Encoder {}
 pub enum Role { First, Later { careful: bool } }
 impl Encoder {
     pub fn open(h: usize, w: usize, role: Role) -> Option<Encoder> {
-        let (speed, usage, tune) = match role { Role::First => (8, 2, 0), Role::Later { careful: true } => (6, 0, 1), Role::Later { careful: false } => (5, 1, 1) };
+        let (speed, usage, tune) = match role { Role::First => (6, 2, 1), Role::Later { careful: true } => (6, 0, 1), Role::Later { careful: false } => (5, 1, 1) };
         let p = unsafe { v8_enc_open(w as c_int, h as c_int, speed, usage, tune) };
         if p.is_null() { return None; }
         let mut e = Encoder { p, buffer: vec![0; 1 << 18], seq: vec![], grey: vec![] };

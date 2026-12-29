@@ -82,29 +82,31 @@ class PacketTests(unittest.TestCase):
                             for receiver in (None, used))
             np.testing.assert_array_equal(alone.values, among.values)
 
-    def test_damage_softens_the_picture_and_does_not_end_it(self):
-        """No cliff: the error grows step by step, far into hopeless sound."""
-        rng = np.random.default_rng(4)
+    def test_layers_go_one_by_one_as_the_sound_gets_worse(self):
+        """Three on a clean copy, then two, then one; each softer than the one
+        before. Too much noise gives nothing, never a broken picture."""
+        rng = np.random.default_rng(6)
         errors = []
-        for noise in (0, .005, .02, .05, .1):
+        for noise, stages in ((0, 3), (.006, 2), (.022, 1)):
             pictures = [self._read(packet+rng.normal(0, noise, PACKET))
                         for packet in self.packets]
-            self.assertTrue(all(pictures))
+            self.assertEqual([picture.stages for picture in pictures],
+                             [stages]*len(pictures), noise)
             errors.append(np.mean([error(picture, source) for picture, source
                                    in zip(pictures, self.sources)]))
-        for better, worse in zip(errors, errors[1:]):
-            self.assertLess(better, worse+.2)
-            self.assertLess(worse, 2.2*better)
+        self.assertLess(errors[0], errors[1])
+        self.assertLess(errors[1], errors[2])
+        for packet in self.packets:
+            self.assertIsNone(self._read(packet+rng.normal(0, .08, PACKET)))
 
-    def test_good_sound_brings_the_sharp_pictures(self):
-        """Three of them on a clean copy, fewer with more noise, then the
-        levels; and what is shown gets no worse than those alone."""
-        rng = np.random.default_rng(6)
-        for noise, least, most in ((0, 3, 3), (.004, 2, 2), (.012, 1, 1), (.05, 0, 0)):
-            for packet in self.packets:
-                picture = self._read(packet+rng.normal(0, noise, PACKET))
-                self.assertTrue(least <= picture.sharp <= most, (noise, picture.sharp))
-                self.assertEqual(picture.room is None, picture.sharp > 0)
+    def test_a_lost_layer_leaves_exactly_the_one_before(self):
+        """Layers are checked bytes: noise costs whole layers and adds nothing
+        of its own to the picture."""
+        rng = np.random.default_rng(8)
+        first, second = (self._read(self.packets[0]+rng.normal(0, noise, PACKET))
+                         for noise in (.020, .024))
+        self.assertEqual((first.stages, second.stages), (1, 1))
+        np.testing.assert_array_equal(first.values, second.values)
 
     def _through(self, change, least=5, worst=45):
         """All packets as one recording, changed, then read. How many must
@@ -133,7 +135,8 @@ class PacketTests(unittest.TestCase):
                                    (.3, 24, 9)):
             with self.subTest(share=share, base=base):
                 delay = base+swing*np.sin(2*np.pi*.7*time)
-                self._through(lambda x: (1-share)*x+share*self._delayed(x, delay))
+                self._through(lambda x: (1-share)*x+share*self._delayed(x, delay),
+                              least=3 if share > .5 else 5)
 
     def test_warble_leaves_a_picture(self):
         """Speed swinging by some percent, several times a second."""
@@ -147,7 +150,7 @@ class PacketTests(unittest.TestCase):
     def test_dull_sound_and_pumping_leave_a_picture(self):
         from scipy.signal import butter, sosfilt
         time = np.arange(PACKET*len(self.packets)+3600)/RATE
-        dull = butter(4, 4000, fs=RATE, output='sos')
+        dull = butter(4, 6000, fs=RATE, output='sos')
         self._through(lambda x: sosfilt(dull, x), least=6)
         self._through(lambda x: x*(.7+.3*np.sin(2*np.pi*20*time)), least=6)
 

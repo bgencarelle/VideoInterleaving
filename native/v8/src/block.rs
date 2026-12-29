@@ -1,12 +1,12 @@
-//! Error correction in blocks of 31 bits, so one step works on many bits at once.
-pub const Z: usize = 31; const ZP: usize = 32;
+//! Error correction in blocks of 39 bits, so one step works on many bits at once.
+pub const Z: usize = 39; const ZP: usize = 40;
 /// most columns a code may have
-const MOST: usize = 120;
+const MOST: usize = 58;
 pub struct Rng(u64);
 impl Rng { pub fn new(s: u64) -> Self { Rng(s.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1) } pub fn next(&mut self) -> u64 { let mut x = self.0; x ^= x << 13; x ^= x >> 7; x ^= x << 17; self.0 = x; x.wrapping_mul(0x2545_F491_4F6C_DD1D) } pub fn below(&mut self, n: usize) -> usize { ((self.next() >> 33) as usize) % n } }
 pub struct Block { pub bytes: usize, pub n: usize, cols: usize, pub kb: usize, pub rows: Vec<Vec<(usize, usize)>>, pub perm: Vec<u32>, pub wh: Vec<u8> }
 impl Block {
-    /// Both ends build the same code from its size, its columns of 31 bits and a seed.
+    /// Both ends build the same code from its size, its columns of 39 bits and a seed.
     pub fn new(bytes: usize, cols: usize, seed: u64) -> Block {
         assert!(cols <= MOST); let n = Z * cols; let kb = (8 * bytes + Z - 1) / Z; let mb = cols - kb; let mut g = Rng::new(seed); let mut rows: Vec<Vec<(usize, usize)>> = vec![vec![]; mb]; let mid = mb / 2;
         // parity: one column of three, then a double diagonal
@@ -14,7 +14,7 @@ impl Block {
         let mut used = vec![vec![[false; Z]; mb]; mb]; let mut deg = vec![0usize; mb];
         let mark = |used: &mut Vec<Vec<[bool; Z]>>, c: &[(usize, usize)]| { for a in c { for b in c { if a.0 != b.0 { used[a.0][b.0][(a.1 + Z - b.1) % Z] = true; } } } };
         for c in &colrows { mark(&mut used, c); for r in c { deg[r.0] += 1; } }
-        let heavy = (kb as f32 * 0.3).round() as usize; let mut info = vec![];
+        let heavy = (kb as f32 * 0.22).round() as usize; let mut info = vec![];
         for c in 0..kb { let w = if c < heavy { 8.min(mb) } else { 3 }; let mut best: Option<(usize, Vec<(usize, usize)>)> = None;
             for _ in 0..400 { let mut o: Vec<(usize, usize)> = vec![]; let mut order: Vec<(usize, u64)> = (0..mb).map(|r| (r, g.next())).collect(); order.sort_by_key(|&(r, x)| (deg[r], x));
                 let mut clash = 0; for &(r, _) in order.iter().take(w) { let mut pick = (usize::MAX, 0); for _ in 0..24 { let s = g.below(Z); let k = o.iter().filter(|x| used[r][x.0][(s + Z - x.1) % Z]).count(); if k < pick.0 { pick = (k, s); } if k == 0 { break; } } clash += pick.0; o.push((r, pick.1)); }
@@ -50,4 +50,4 @@ impl Block {
     }
 }
 pub struct Work { pub q: Vec<[f32; ZP]>, r: Vec<[f32; ZP]>, t: Vec<[f32; ZP]> }
-impl Work { pub fn new() -> Work { Work { q: vec![[0.0; ZP]; MOST], r: vec![[0.0; ZP]; 900], t: vec![[0.0; ZP]; 64] } } #[inline(always)] pub fn bit(&self, i: usize) -> bool { self.q[i / Z][i % Z] < 0.0 } }
+impl Work { pub fn new() -> Work { Work { q: vec![[0.0; ZP]; MOST], r: vec![[0.0; ZP]; 600], t: vec![[0.0; ZP]; 64] } } #[inline(always)] pub fn bit(&self, i: usize) -> bool { self.q[i / Z][i % Z] < 0.0 } }

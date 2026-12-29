@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 TABLE = HERE/'src'/'tables.bin'
 BLOCKS, TONES, HEADER = 13, 95, 288
-PLANS = 2                        # PLANS in src/format.rs
+PLANS, STAGES = 4, 3             # in src/format.rs
 
 
 def numbers():
@@ -38,9 +38,9 @@ def openings():
     lib.v8_opening.argtypes = [ctypes.c_size_t]*3+[ctypes.c_char_p]
     lib.v8_opening.restype = ctypes.c_size_t
     out = []
-    for index in range(8*PLANS*3):
+    for index in range(8*PLANS*STAGES):
         room = ctypes.create_string_buffer(512)
-        count = lib.v8_opening(index//(3*PLANS), index//3 % PLANS, index % 3, room)
+        count = lib.v8_opening(index//(STAGES*PLANS), index//STAGES % PLANS, index % STAGES, room)
         if not count:
             raise SystemExit('libaom would not open')
         out.append(room.raw[:count])

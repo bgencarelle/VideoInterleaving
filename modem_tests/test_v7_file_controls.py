@@ -66,6 +66,7 @@ class GuiControlTests(unittest.TestCase):
         from tools.v7_send_gui import SenderGui, build_command, _restore_sender_settings
         gui = SenderGui()
         _restore_sender_settings(gui.settings, {
+            'profile': 'aspect-fold-500',
             'output_mode': 'export', 'wav_path': 'tmp/gui-export.wav',
             'source': 'test', 'frames': '7', 'seconds': '2',
             'rate': '96000', 'rotation': 90, 'mirror': True,

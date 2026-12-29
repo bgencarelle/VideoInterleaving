@@ -758,7 +758,7 @@ class GuiPreviewSettingTests(unittest.TestCase):
     def _restored(self, saved):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)/'sender.json'
-            path.write_text(json.dumps({'version': 5, 'settings': saved}),
+            path.write_text(json.dumps({'version': 7, 'settings': saved}),
                             encoding='utf-8')
             return SenderGui(self.devices, preference_path=path,
                              restore_preferences=True)

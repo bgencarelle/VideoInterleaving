@@ -1,12 +1,16 @@
 """What a V7 sender does when nothing is chosen.
 
 One definition, read by both the command line (tools/v7_live.py send) and the
-sender GUI (tools/v7_send_gui.py).  A sender started with no switches and a
-GUI nobody has touched hand the modem the same packets; every difference is
-an argument somebody gave.
+sender GUI (tools/v7_send_gui.py).  They differ in one thing, the profile each
+starts with (GUI_DEFAULT_PROFILE); on the same profile, a sender started with no
+other switches and a GUI nobody has touched hand the modem the same packets.
 """
 
 DEFAULT_PROFILE = 'aspect-fold-500'
+
+# What the sender window starts with. V8 for now, while it is being tried out;
+# the command line stays on V7. Set it to DEFAULT_PROFILE to go back.
+GUI_DEFAULT_PROFILE = 'v8-mono'
 
 # Nested-fold modes ride on these wires and share their kernel settings.
 NESTED_BASE_PROFILES = {'aspect-mono-nested': 'aspect-mono-500',

@@ -2,9 +2,8 @@
 //!
 //! 3,920 samples at 48 kHz, one channel: 288 of header (the V7 pulse word, ID 6), 13 blocks of 256
 //! samples with a 16 sample gap before each, 96 of tail with the V7 end marker. Every block holds the
-//! tones 375 Hz to 18 kHz (2..=96 of 256). Some cells are known in advance (pilots), some hold the details,
-//! and the rest hold the picture twice: as plain levels (levels.rs), which every packet shows, and as a sharp
-//! layer of bits in between them (sharp.rs), for good sound.
+//! tones 375 Hz to 18 kHz (2..=96 of 256). Some cells are known in advance (pilots), a few hold the details
+//! (layout.rs), and all others the picture's bits (grids.rs).
 use std::f64::consts::PI;
 
 pub const PACKET: usize = 3920;
@@ -20,10 +19,17 @@ pub const PILOT: f32 = 1.4 * std::f32::consts::SQRT_2;
 /// packet details, bytes
 pub const META: usize = 5;
 
-/// bytes in each of the four parts of the sharp layer, two check bytes included, coarse steps first
-pub const PARTS: [usize; 4] = [258, 174, 230, 206];
-/// bytes of the three sharp pictures: worn tape, decent sound, clean copies
-pub const ROOM: [usize; 3] = [PARTS[0] - 2, PARTS[1] - 2, PARTS[2] + PARTS[3] - 4];
+/// grids on each side (grids.rs)
+pub const MB: usize = 5;
+/// grids on the quiet side: a fifth would hold 21 bytes and need 4 dB better sound than all the others
+pub const QUIETS: usize = 4;
+/// bytes in each grid, its two check bytes included: main side, quiet side
+pub const GRID_BYTES: [[usize; MB]; 2] = [[182, 138, 198, 150, 210], [215, 190, 135, 65, 0]];
+/// picture stages: for poor sound, tape and MP3, a clean copy. Few, as each one more costs a tenth of the detail.
+pub const STAGES: usize = 3;
+const fn room(side: usize, from: usize, to: usize) -> usize { let (mut n, mut j) = (0, from); while j < to { n += GRID_BYTES[side][j] - 2; j += 1; } n }
+/// bytes of each stage
+pub const ROOM: [usize; STAGES] = [room(0, 0, 2), room(0, 2, 4), room(0, 4, MB) + room(1, 0, QUIETS)];
 
 /// Turn of every tone cell, the filtered header, and the AV1 openings (see `openings`); made by make_tables.
 static TABLES: &[u8] = include_bytes!("tables.bin");
@@ -49,19 +55,16 @@ impl Format {
 
 /// width over height for the eight V7 aspect codes
 const ASPECT: [(usize, usize); 8] = [(1, 1), (4, 3), (3, 2), (16, 9), (1, 1), (3, 4), (2, 3), (9, 16)];
-/// (height, width) of the brightness picture: multiples of 8, SHORT on the short side. Colour is half that.
-pub fn size(aspect: usize) -> (usize, usize) {
-    const SHORT: usize = 112; let (w, h) = ASPECT[aspect & 7]; let m = w.min(h); let side = |x: usize| (2 * SHORT * x + 8 * m) / (16 * m) * 8; (side(h), side(w))
-}
-/// Short side of the three sharp pictures. The second row is for what does not fit otherwise, such as noise.
-pub const PLANS: [[usize; 3]; 2] = [[64, 80, 104], [40, 56, 72]];
-/// (height, width) of a sharp picture: multiples of 8
-pub fn sharp_size(aspect: usize, plan: usize, stage: usize) -> (usize, usize) {
-    let (w, h) = ASPECT[aspect & 7]; let short = PLANS[plan & 1][stage]; let m = w.min(h); let side = |x: usize| (2 * short * x + 8 * m) / (16 * m) * 8; (side(h), side(w))
+/// Short side of each stage. Busier pictures get smaller ones, so that a stage that is all there is looks soft
+/// and even, like a weak TV picture, and not squeezed.
+pub const PLANS: [[usize; STAGES]; 4] = [[64, 80, 104], [48, 64, 96], [40, 56, 80], [32, 48, 72]];
+/// (height, width) of a stage's picture: multiples of 8
+pub fn size(aspect: usize, plan: usize, stage: usize) -> (usize, usize) {
+    let (w, h) = ASPECT[aspect & 7]; let short = PLANS[plan & 3][stage]; let m = w.min(h); let side = |x: usize| (2 * short * x + 8 * m) / (16 * m) * 8; (side(h), side(w))
 }
 /// What every encoder of a size writes first: (sequence header, one grey picture). Known, so never sent.
 pub fn openings(aspect: usize, plan: usize, stage: usize) -> Option<(&'static [u8], &'static [u8])> {
-    let mut i = 4 * (2 * CELLS + HEAD); let want = (aspect * PLANS.len() + plan) * 3 + stage;
+    let mut i = 4 * (2 * CELLS + HEAD); let want = (aspect * PLANS.len() + plan) * STAGES + stage;
     for k in 0.. { let n = *TABLES.get(i)? as usize; let m = *TABLES.get(i + 1 + n)? as usize; let r = (TABLES.get(i + 1..i + 1 + n)?, TABLES.get(i + 2 + n..i + 2 + n + m)?); if k == want { return Some(r); } i += 2 + n + m; }
     None
 }

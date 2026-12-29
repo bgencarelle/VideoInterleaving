@@ -45,7 +45,7 @@ class KernelGuiTests(unittest.TestCase):
     def test_aspect_profiles_activate_viewer_solve_by_default(self):
         gui = SenderGui(self.devices)
         gui.settings.update(device=3, source='test')
-        self.assertEqual(gui.settings['profile'], 'aspect-fold-500')
+        gui._assign('profile', 'aspect-fold-500')
         self.assertEqual(gui.settings['dct_kernel'], 'viewer_solve')
         command = self.command(gui)
         self.assertEqual(command[command.index('--dct-kernel')+1],
@@ -93,7 +93,9 @@ class KernelGuiTests(unittest.TestCase):
         self.assertIsNone(gui.dropdown)
 
     def test_profile_switch_updates_only_an_untouched_kernel_default(self):
-        gui = SenderGui(self.devices)
+        gui = SenderGui(self.devices)    # starts on V8, which has no kernel
+        self.assertEqual(gui.settings['dct_kernel'], 'reference')
+        gui._assign('profile', 'aspect-fold-500')
         self.assertEqual(gui.settings['dct_kernel'], 'viewer_solve')
         gui._assign('profile', 'fold-500')
         self.assertEqual(gui.settings['dct_kernel'], 'reference')

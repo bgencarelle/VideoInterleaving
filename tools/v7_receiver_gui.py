@@ -75,6 +75,11 @@ IMAGE_ONLY_SNAP = 0.02
 DISPLAY_MENU_WIDTH = 250
 RECEIVER_PREFERENCES_PATH = (
     Path.home()/'.config'/'modemTest'/'v7_receiver_gui.json')
+# Version 2 goes with the sender window's move to V8: settings saved before it
+# are dropped once. What the sound is wired to and how loud it plays are kept.
+RECEIVER_PREFERENCES_VERSION = 2
+KEPT_BY_RESET = ('input_device', 'output_device', 'channels', 'audio_volume',
+                 'audio_muted')
 
 
 def _shader_for_context(source, use_gles):
@@ -383,6 +388,8 @@ def _load_preferences(path=RECEIVER_PREFERENCES_PATH):
         return {}
     if not isinstance(values, dict):
         return {}
+    if values.get('version') != RECEIVER_PREFERENCES_VERSION:
+        values = {key: values[key] for key in KEPT_BY_RESET if key in values}
     for key in ('input_device', 'output_device'):
         identity = values.get(key)
         if identity is not None:
@@ -909,6 +916,7 @@ class ReceiverGui:
               self.unavailable_output_identity is None):
             self.audio_output_identity = None
         values = {
+            'version': RECEIVER_PREFERENCES_VERSION,
             'input_device': self.input_device_identity,
             'output_device': self.audio_output_identity,
             'open_sections': sorted(self.open_sections),

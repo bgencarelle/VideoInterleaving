@@ -29,10 +29,14 @@ from tools.v7_send_gui import (FIELD_HELP, SOURCE_CHOICES, InputDevice,
 
 
 class OpenSenderGui(SenderGui):
-    """The sender window with every section of the setup page open."""
+    """The sender window with every section of the setup page open, on the V7
+    profile whose settings these tests cover (a new window starts on V8)."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if not kwargs.get('restore_preferences'):
+            self.settings.update(profile='aspect-fold-500',
+                                 dct_kernel='viewer_solve')
         self.settings['open_sections'] = [title for title, _ in self.SECTIONS]
 
 
@@ -539,20 +543,16 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(aspect_fold.AspectFoldWire().tail, 'fixed')
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp)/'prefs.json'
-            for version, saved_kernel, expected_kernel in (
-                    (4, 'reference', None),
-                    (5, 'reference', None),
-                    (5, 'lanczos', 'lanczos'),
-                    (6, 'reference', 'reference')):
+            for saved_kernel in ('reference', 'lanczos'):
                 path.write_text(json.dumps({
-                    'version': version,
+                    'version': 7,
                     'settings': {'aspect_tail': 'chroma', 'source': 'test',
                                  'dct_kernel': saved_kernel}}))
                 loaded = _load_sender_preferences(path)
                 settings = loaded.get('settings', loaded)
                 self.assertNotIn('aspect_tail', settings)
                 self.assertEqual(settings.get('source'), 'test')
-                self.assertEqual(settings.get('dct_kernel'), expected_kernel)
+                self.assertEqual(settings.get('dct_kernel'), saved_kernel)
 
     def test_direct_dct_encode_options_reach_the_sender_cli(self):
         self.settings.update(profile='mono-colour-500', dct_encode=True,
@@ -1336,9 +1336,9 @@ class SenderGuiTests(unittest.TestCase):
             v7_live.parser().parse_args(
                 ['send', '--profile', 'mono-slices'])
 
-    def test_profile_picker_lists_every_profile_and_aspect_fold_default(self):
-        gui = OpenSenderGui(self.devices)
-        self.assertEqual(gui.settings['profile'], 'aspect-fold-500')
+    def test_profile_picker_lists_every_profile_and_starts_on_v8(self):
+        gui = SenderGui(self.devices)
+        self.assertEqual(gui.settings['profile'], 'v8-mono')
         self.assertTrue(gui.settings['dct_encode'])
         self.assertFalse(hasattr(gui, 'advanced'))
         expected = ('aspect-fold-500', 'aspect-mono-500', 'v8-mono',
@@ -1590,13 +1590,11 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(restored.settings['preview_stage'], 'source')
         self.assertIsNone(restored.process)
 
-    def test_v1_preferences_keep_soundtrack_default_and_migrate_preview(self):
+    def test_the_first_preview_switch_still_opens_the_pane(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)/'sender.json'
             path.write_text(json.dumps({
-                'version': 1,
-                'settings': {'encoded_preview': True,
-                             'source_audio': 'source'},
+                'version': 7, 'settings': {'encoded_preview': True},
             }), encoding='utf-8')
             gui = OpenSenderGui(self.devices, preference_path=path,
                             restore_preferences=True)
@@ -1605,30 +1603,42 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui.settings['preview_stage'], 'resized')
         self.assertEqual(gui.settings['source_audio'], 'source')
 
-    def test_v2_off_soundtrack_default_migrates_to_enabled(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            path = Path(temporary)/'sender.json'
-            path.write_text(json.dumps({
-                'version': 2,
-                'settings': {'profile': 'mono-colour-500',
-                             'encode_filter': 'nearest',
-                             'source_audio': 'off'},
-            }), encoding='utf-8')
-            gui = OpenSenderGui(self.devices, preference_path=path,
-                            restore_preferences=True)
+    def test_settings_from_before_v8_are_reset_once(self):
+        untouched = SenderGui(self.devices)
+        saved = {'profile': 'aspect-mono-500', 'source': 'video',
+                 'video_source': 'clip.mp4', 'gamma': '1.4', 'speed': '2',
+                 'dct_kernel': 'lanczos', 'mono_video_side': 'left',
+                 'source_audio': 'off', 'channels': '3,4'}
+        for version in range(1, 7):
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary)/'sender.json'
+                path.write_text(json.dumps({
+                    'version': version, 'settings': saved,
+                    'output_device': {'name': 'Test output', 'hostapi': ''},
+                }), encoding='utf-8')
 
-        # Version 4 reset the profile and Direct DCT encode to the new
-        # defaults; other saved settings are kept.
-        self.assertEqual(gui.settings['profile'], 'aspect-fold-500')
-        self.assertTrue(gui.settings['dct_encode'])
-        self.assertEqual(gui.settings['encode_filter'], 'auto')
-        self.assertEqual(gui.settings['source_audio'], 'source')
+                def opened():
+                    return SenderGui(self.devices, preference_path=path,
+                                     restore_preferences=True)
+                gui = opened()
+                # Only what the sound is wired to is kept.
+                self.assertEqual(gui.settings, {
+                    **untouched.settings, 'device': 3, 'channels': '3,4'})
+                self.assertEqual(gui.settings['profile'], 'v8-mono')
+                # Once: what is chosen from here on is remembered.
+                gui._assign('profile', 'aspect-mono-500')
+                gui.settings['gamma'] = '1.4'
+                gui._persist_preferences()
+                again = opened()
+                self.assertEqual(again.settings['profile'], 'aspect-mono-500')
+                self.assertEqual(again.settings['dct_kernel'], 'viewer_solve')
+                self.assertEqual(again.settings['gamma'], '1.4')
 
     def test_unavailable_saved_output_is_not_replaced_by_a_default(self):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)/'sender.json'
             path.write_text(json.dumps({
-                'version': 1,
+                'version': 7,
                 'settings': {'source': 'video',
                              'video_source': 'clip.mp4'},
                 'output_device': {'name': 'Missing output',
@@ -1648,7 +1658,7 @@ class SenderGuiTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)/'sender.json'
             path.write_text(json.dumps({
-                'version': 1, 'settings': {'source': 'test'},
+                'version': 7, 'settings': {'source': 'test'},
                 'output_device': 'not-a-device-identity',
             }), encoding='utf-8')
             gui = OpenSenderGui(self.devices, preference_path=path,
@@ -2113,7 +2123,7 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary)/'sender.json'
             path.write_text(json.dumps({
-                'version': 5,
+                'version': 7,
                 'advanced': True,
                 'settings': {'advanced': True, 'source': 'video',
                              'profile': 'aspect-mono-500',
@@ -2132,7 +2142,7 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
             self.assertEqual(gui._canvas(self.SIZE).size, self.SIZE)
             gui._persist_preferences()
             saved = json.loads(path.read_text(encoding='utf-8'))
-        self.assertEqual(saved['version'], 6)
+        self.assertEqual(saved['version'], 7)
         self.assertNotIn('advanced', saved['settings'])
         self.assertEqual(saved['settings']['aspect_layout'], '4:3')
 

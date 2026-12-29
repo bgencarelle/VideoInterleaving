@@ -269,10 +269,12 @@ for results and the `V7_BLAS_THREADS` override.
 
 ### Ways to send
 
-The default sends the picture on both channels. You can pick another way with
-`--profile` (in the sender window, it is the Profile setting):
+You can pick a way with `--profile` (in the sender window, it is the Profile
+setting):
 
-- `aspect-fold-500`: both channels, the default
+- `v8-mono`: picture on one channel, sound on the other; the sharpest. The sender
+  window starts on this one for now ([V8](docs/V8.md))
+- `aspect-fold-500`: both channels, the command line's default
 - `aspect-mono-500`: picture on one channel, sound on the other
 - `stereo-nested`, `aspect-mono-nested`: more detail, still being tested
 - `adaptive-stereo-nested`, `adaptive-mono-nested`: more detail, still being
@@ -285,7 +287,8 @@ good for pixel art. Turn it on in the sender window, or add `--pixel-encode`.
 
 The best settings found so far are kept in one file,
 `tools/v7_send_defaults.py`. The sender window, the command-line sender and
-`main.py` all start from it, so a change there changes all three.
+`main.py` all start from it, so a change there changes all three. The one
+difference is the profile the sender window starts with, set in the same file.
 
 ### More reading
 

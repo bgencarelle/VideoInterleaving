@@ -71,7 +71,7 @@ def build(args, live):
                   P.V7_ASPECT_NAMES.index(wire.layout))
     speed = float(getattr(args, 'speed', 1.0) or 1.0)
     # Time for one picture. A file is never late: it always gets the full search.
-    budget = 1e6 if getattr(args, 'write', None) else .7*1000/(P.PULSE_FPS*speed)
+    budget = 1e6 if getattr(args, 'write', None) else .5*1000/(P.PULSE_FPS*speed)
     sender = v8.Sender(budget)
     lock = threading.Lock()                  # the producer; warm-up before it
     tone_controls = live.LiveToneControls(args.brightness, args.gamma)

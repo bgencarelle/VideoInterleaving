@@ -11,7 +11,7 @@ from animation_modem import v7 as P
 from animation_modem import v8
 
 # What a packet's picture was made from, worst sound first.
-SHOWN = ('soft picture', 'basic sharp picture', 'sharp picture', 'full picture')
+SHOWN = ('nothing readable', 'basic picture', 'tape picture', 'full picture')
 
 
 class V8PacketReader:
@@ -115,16 +115,16 @@ class V8PacketReader:
         if picture is None:
             return [P.Result(0, 'lost', np.empty(0, np.float32), diag)], info
         details = picture.details
-        # 0 dB is noise only, 30 dB a good tape; the picture softens in between.
+        # 0 dB is noise only, 30 dB a good tape; the picture shrinks in between.
         quality = min(max(picture.signal_db/30, 0.0), 1.0)
         diag.update(displayable=True, head_confidence=quality, head_coverage=quality,
-                    v8_quality=(f'V8 {SHOWN[picture.sharp]} · '
+                    v8_quality=(f'V8 {SHOWN[picture.stages]} · '
                                 f'sound quality {picture.signal_db:.0f} dB'),
                     signal_db=picture.signal_db, source_index=details.source_index,
                     aspect_code=details.aspect_code,
                     aspect_screen=details.screen_aspect,
                     direction=details.direction, loop=self._loop(details),
-                    display_grids=picture.shapes, luma_room=picture.room,
-                    finished_pixels=bool(picture.sharp), v8_sharp=picture.sharp)
+                    display_grids=picture.shapes, v8_stage=picture.stages,
+                    finished_pixels=True)
         return [P.Result(details.source_index+1, 'received', picture.values,
                          diag)], info
