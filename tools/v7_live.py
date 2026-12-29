@@ -4057,15 +4057,15 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
     _ensure_test_modem_path()
     from tone_code import FOLD_500, FOLD_OFF, MONO_1000, MONO_OFF
     # ID 2 is adaptive mono; ID 4 is adaptive stereo and is never passthrough.
-    mono_status = ((MONO_1000, MONO_OFF, ADAPTIVE_PROFILES[
-        'adaptive-mono-nested']['mode'])
+    # Every mono format the receiver can recognise leaves a channel for sound.
+    mono_status = ((MONO_1000, MONO_OFF, *adaptive_profile.mono_status_modes)
                    if adaptive_profile is not None else
                    MONO_1000 if getattr(mono_wire, 'wire_profile', None) ==
                    'mono-colour-500' else MONO_1000)
     stereo_status = ((FOLD_OFF, FOLD_500, ADAPTIVE_PROFILES[
         'adaptive-stereo-nested']['mode']) if adaptive_profile is not None else
         (FOLD_OFF, FOLD_500))
-    mono_status_name = ('MONO_1000 / MONO_OFF / ADAPTIVE_MONO'
+    mono_status_name = ('MONO_1000 / MONO_OFF / ADAPTIVE_MONO / V8'
                         if adaptive_profile is not None else
                         'MONO_1000')
     initial_side = (getattr(mono_wire, 'side', None)

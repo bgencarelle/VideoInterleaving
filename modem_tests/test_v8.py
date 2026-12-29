@@ -5,8 +5,13 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import sys
 import tempfile
+import threading
+import time
+import types
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -279,6 +284,106 @@ class LiveToolTests(unittest.TestCase):
                 report = self._receive(audio)
                 self.assertGreaterEqual(report['verified'], self.COUNT-1)
                 self.assertEqual(report['lost'], 0)
+
+    def test_the_sound_on_the_free_channel_is_played(self):
+        """Live: a tone beside the picture reaches the speaker, and nothing
+        of the picture's signal does, whichever channel carries it."""
+        for side in (0, 1):
+            with self.subTest(picture_channel=side):
+                heard = self._listen(side)
+                started = np.flatnonzero(np.abs(heard) > .02)
+                self.assertGreater(len(started), 0, 'nothing was played')
+                sound = heard[started[0]:]
+                self.assertGreater(len(sound), self.rate//2)
+                sound = sound[self.rate//10:]
+                power = np.abs(np.fft.rfft(sound*np.hanning(len(sound))))**2
+                pitch = np.fft.rfftfreq(len(sound), 1/self.rate)
+                self.assertAlmostEqual(pitch[power.argmax()], 440, delta=5)
+                self.assertLess(power[pitch > 1500].sum(), 1e-3*power.sum())
+
+    def _listen(self, side, seconds=3.0):
+        """What the live receiver plays, with stand-ins for both devices."""
+        from tools import v7_live
+        rate, played, stop = self.rate, [], threading.Event()
+        picture = np.tile(self.audio[:, 1], 5)[:int(seconds*rate)]
+        captured = np.empty((len(picture), 2), np.float32)
+        captured[:, side] = picture
+        captured[:, 1-side] = .2*np.sin(
+            2*np.pi*440*np.arange(len(picture))/rate)
+
+        class Stream:
+            samplerate, channels, latency = float(rate), 2, .05
+            active = closed = stopped = False
+
+            def __init__(self, **_):
+                pass
+
+            def __enter__(self):
+                self.start()
+                return self
+
+            def __exit__(self, *_):
+                self.stop()
+
+            def start(self):
+                self.active, self.began = True, time.monotonic()
+
+            def stop(self):
+                self.active = False
+
+            abort = close = stop
+
+        class Input(Stream):
+            def __init__(self, callback, **_):
+                self.callback = callback
+
+            def start(self):
+                super().start()
+                threading.Thread(target=self._feed, daemon=True).start()
+
+            def _feed(self):
+                for i in range(0, len(captured)-512, 512):
+                    wait = self.began+i/rate-time.monotonic()
+                    if not self.active or stop.wait(max(0, wait)):
+                        return
+                    self.callback(captured[i:i+512], 512, None, None)
+                stop.set()
+
+        class Output(Stream):
+            written = 0
+
+            @property
+            def write_available(self):
+                if not self.active:
+                    return rate//5
+                return max(0, int(rate/5+(time.monotonic()-self.began)*rate -
+                                  self.written))
+
+            def write(self, block):
+                played.append(np.array(block[:, 0]))
+                self.written += len(block)
+                return False
+
+        device = {'name': 'stand-in', 'hostapi': 0, 'index': 0,
+                  'max_input_channels': 2, 'max_output_channels': 2,
+                  'default_samplerate': float(rate)}
+        audio = types.ModuleType('sounddevice')
+        audio.query_devices = lambda which=None, kind=None: (
+            [device] if which is None and kind is None else device)
+        audio.query_hostapis = lambda index=None: (
+            ({'name': 'stand-in'},) if index is None else {'name': 'stand-in'})
+        audio.check_output_settings = lambda **_: None
+        audio.check_input_settings = lambda **_: None
+        audio.PortAudioError = OSError
+        audio.InputStream, audio.OutputStream = Input, Output
+        args = v7_live.parser().parse_args([
+            'receive', '--device', '0', '--audio-output-device', '0',
+            '--headless'])
+        args.stop_event = stop
+        with mock.patch.dict(sys.modules, {'sounddevice': audio}), \
+                contextlib.redirect_stdout(io.StringIO()):
+            v7_live.run_receive(args)
+        return np.concatenate(played or [np.zeros(1)])
 
     def test_sender_window_shows_no_v7_encode_settings(self):
         from tools import v7_send_gui as gui

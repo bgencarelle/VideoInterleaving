@@ -230,7 +230,7 @@ class ScenarioTests(unittest.TestCase):
         at = int(2*RATE)
         # Noise hides it from the audio check, at a level that is no leakage.
         audio[at:at+PACKET, 0] += np.random.default_rng(3).normal(
-            0, .15, PACKET).astype(np.float32)
+            0, .18, PACKET).astype(np.float32)
         player = Player(audio, reports=[(0, at, at+PACKET)])
         self.assertTrue(np.all(player.played[at:at+PACKET] == 0))
         self.assertGreater(sound_share(player, audio, 1, 1.99, 0), .99)

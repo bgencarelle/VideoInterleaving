@@ -1,10 +1,13 @@
 //! Shrinking the source.
 use crate::av1::Planes;
-/// The source, averaged down to a little over what the largest stage needs: red, green, blue in 0..255.
+/// The source, averaged in whole blocks down to at least OVER times what the largest stage needs: red, green, blue
+/// in 0..255. A block average lets false detail through, so it must stay well away from the final size.
+const OVER: usize = 4;
 struct Rough { h: usize, w: usize, high: f64, wide: f64, c: [Vec<f32>; 3] }
 fn rough(rgb: &[u8], h: usize, w: usize, tone: &[f32; 256], need: (usize, usize)) -> Rough {
-    let f = (h / (2 * need.0)).min(w / (2 * need.1)).max(1); let (oh, ow) = (h.div_ceil(f), w.div_ceil(f));
+    let f = (h / (OVER * need.0)).min(w / (OVER * need.1)).max(1); let (oh, ow) = (h.div_ceil(f), w.div_ceil(f));
     let mut c = [vec![0f32; oh * ow], vec![0f32; oh * ow], vec![0f32; oh * ow]]; let plain = (0..256).all(|i| tone[i] == i as f32);
+    if f == 1 { let [r, g, b] = &mut c; for ((p, r), (g, b)) in rgb.chunks_exact(3).zip(r.iter_mut()).zip(g.iter_mut().zip(b.iter_mut())) { *r = tone[p[0] as usize]; *g = tone[p[1] as usize]; *b = tone[p[2] as usize]; } return Rough { h, w, high: h as f64, wide: w as f64, c }; }
     for y in 0..oh {
         let (a, b) = (y * f, ((y + 1) * f).min(h)); let mut sum = [vec![0f32; ow], vec![0f32; ow], vec![0f32; ow]];
         for r in a..b { let row = &rgb[3 * w * r..3 * w * (r + 1)];
@@ -15,10 +18,11 @@ fn rough(rgb: &[u8], h: usize, w: usize, tone: &[f32; 256], need: (usize, usize)
     }
     Rough { h: oh, w: ow, high: h as f64 / f as f64, wide: w as f64 / f as f64, c }
 }
-/// Shrinking weights from `len` samples (true length `span`) to `out`: (first sample, weights). A cubic (B=0,
-/// C=1/2): as sharp as Lanczos on these small pictures, with half its halo.
+/// Shrinking weights from `len` samples (true length `span`) to `out`: (first sample, weights). Mitchell's cubic
+/// (B = C = 1/3). Sharper ones (Catmull-Rom, Lanczos) let more false detail in, and the coder makes noise of it
+/// that changes with every packet: this one boils about a fifth less on text and charts.
 fn shrink(len: usize, span: f64, out: usize) -> Vec<(usize, Vec<f32>)> {
-    let step = span / out as f64; let wide = step.max(1.0); let cubic = |x: f64| if x < 1.0 { (1.5 * x - 2.5) * x * x + 1.0 } else if x < 2.0 { ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0 } else { 0.0 };
+    let step = span / out as f64; let wide = step.max(1.0); let cubic = |x: f64| if x < 1.0 { (7.0 * x * x * x - 12.0 * x * x + 16.0 / 3.0) / 6.0 } else if x < 2.0 { (-7.0 / 3.0 * x * x * x + 12.0 * x * x - 20.0 * x + 32.0 / 3.0) / 6.0 } else { 0.0 };
     (0..out).map(|i| { let mid = (i as f64 + 0.5) * step; let a = (mid - 2.0 * wide).floor().max(0.0) as usize; let b = ((mid + 2.0 * wide).ceil() as usize).clamp(a + 1, len);
         let w: Vec<f64> = (a..b).map(|j| cubic(((j as f64 + 0.5 - mid) / wide).abs())).collect(); let n: f64 = w.iter().sum();
         (a, w.iter().map(|x| (x / n) as f32).collect()) }).collect()
@@ -36,7 +40,8 @@ impl Source {
     pub fn new(rgb: &[u8], h: usize, w: usize, brightness: f32, gamma: f32, need: (usize, usize)) -> Source {
         let mut tone = [0f32; 256]; for (i, t) in tone.iter_mut().enumerate() { let mut x = (i as f32 * brightness).clamp(0.0, 255.0); if gamma != 1.0 { x = (x / 255.0).powf(1.0 / gamma) * 255.0; } *t = x; }
         let mut r = rough(rgb, h, w, &tone, need);
-        for i in 0..r.h * r.w { let (a, b, c) = (r.c[0][i], r.c[1][i], r.c[2][i]); r.c[0][i] = 0.299 * a + 0.587 * b + 0.114 * c; r.c[1][i] = 128.0 - 0.168736 * a - 0.331264 * b + 0.5 * c; r.c[2][i] = 128.0 + 0.5 * a - 0.418688 * b - 0.081312 * c; }
+        let [x, y, z] = &mut r.c;
+        for (x, (y, z)) in x.iter_mut().zip(y.iter_mut().zip(z.iter_mut())) { let (a, b, c) = (*x, *y, *z); *x = 0.299 * a + 0.587 * b + 0.114 * c; *y = 128.0 - 0.168736 * a - 0.331264 * b + 0.5 * c; *z = 128.0 + 0.5 * a - 0.418688 * b - 0.081312 * c; }
         Source { rough: r }
     }
     /// One plane at a size, -1..1.
