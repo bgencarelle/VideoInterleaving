@@ -514,21 +514,21 @@ def _capture(args, start=0.0):
     if args.source == 'mouse-follow':
         return mouse_follow_source(initial_width=args.capture_width)
     if args.source == 'camera':
-        # Let FFmpeg probe the lowest mode/rate when the user did not override
-        # it.  Some AVFoundation devices advertise 15 fps but reject a forced
-        # 15-fps open unless their exact mode is selected first.
+        # A Mac camera only opens at the exact rate of one of its modes:
+        # camera_source asks for its modes and takes a fitting one.
         if getattr(args, 'dct_encode', False):
             return camera_source(args.camera, args.capture_fps,
                                  width=args.capture_width, spec=args.ffmpeg_input,
-                                 scale_flags=capture_filter, preserve_size=True)
+                                 scale_flags=capture_filter, preserve_size=True,
+                                 negotiate=True)
         if getattr(args, 'perceptual_resize', 'off') == 'off':
             return camera_source(
                 args.camera, args.capture_fps, width=args.capture_width,
                 spec=args.ffmpeg_input, scale_flags=capture_filter,
-                output_size=P.PREPARED_SIZE)
+                output_size=P.PREPARED_SIZE, negotiate=True)
         return camera_source(args.camera, args.capture_fps,
                              width=args.capture_width, spec=args.ffmpeg_input,
-                             scale_flags=capture_filter)
+                             scale_flags=capture_filter, negotiate=True)
     if args.screen_backend == 'mss':
         return screen_source(region)
     capture_fps = args.capture_fps
@@ -2770,6 +2770,16 @@ class _MonoChannelProbe:
         return self.streak
 
 
+def _picture_packet(hits, length, start, scale, direction):
+    """(start, scale) of the packet a forward decode reads: the last one that
+    is whole. The newest header may belong to one that is still arriving."""
+    if direction > 0:
+        for hit in reversed(hits):
+            if hit[3] > 0 and hit[0]+P.PULSE_FRAME*hit[1] <= length+1.0:
+                return hit[0], hit[1]
+    return start, scale
+
+
 class _ProfileStatusProbe:
     """Find complete coded-profile packets independently on one input leg."""
 
@@ -4890,6 +4900,11 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
             pulse_hits, audio_start, decoded_through)
         pulse_starts = decode_input.pulse_starts(decode_audio)
         absolute_arrival = int(round(audio_start+packet_start))
+        picture_start, picture_scale = _picture_packet(
+            pulse_hits, len(decode_audio), packet_start, packet_scale,
+            packet_direction)
+        picture_end = capture_position(
+            int(round(audio_start+picture_start))+P.PULSE_FRAME*picture_scale)
         previously_decoded, decoded_through = decoded_through, absolute_arrival
         # LiveInput levels the input before it searches for headers (a quiet
         # capture is otherwise never found); decode with that same gain.
@@ -5158,19 +5173,21 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                     latest_grids = result.diag.get('display_grids', model.coder.grids)
                     if args.mono_compatible:
                         previous_values = latest.copy()
+                    due = (None if passthrough is None else
+                           passthrough.picture_due(picture_end))
                     display_frames.publish(
                         latest, latest_grids, meter['aspect'],
                         pixel_shapes=result.diag.get('pixel_shapes'),
                         luma_room=result.diag.get('luma_room'),
                         finished=result.diag.get('finished_pixels', False),
-                        capture_end=capture_position(
-                            absolute_arrival+P.PULSE_FRAME*packet_scale))
+                        capture_end=picture_end, due=due)
                     shown_times.append(time.monotonic())
                     if args.headless and passthrough is not None:
                         # Without a viewer, publication is the presentation
                         # boundary. A window reports its actual buffer swap.
-                        passthrough.picture_shown(capture_position(
-                            absolute_arrival+P.PULSE_FRAME*packet_scale))
+                        passthrough.picture_shown(
+                            picture_end, 0.0 if due is None else
+                            max(0.0, due-time.monotonic()))
                     meter['shown_index'] = result.diag.get('source_index')
                     meter['shown_direction'] = result.diag.get('direction')
                     # Lag: where the live loop is now (this machine's clock and

@@ -1051,6 +1051,29 @@ class SenderGuiTests(unittest.TestCase):
         self.assertIsNone(gui.process)
         self.assertIn('reopen the camera picker', gui.notice)
 
+    def test_the_first_camera_is_taken_when_none_was_chosen(self):
+        gui = OpenSenderGui(self.devices)
+        gui.settings.update(source='camera', camera=None)
+        choices = (('Camera · AVFoundation 0', 'avfoundation:Camera'),
+                   ('Card · AVFoundation 1', 'avfoundation:Card'))
+        with patch('tools.v7_send_gui.enumerate_camera_sources',
+                   return_value=choices), \
+                patch.object(gui, '_build_command',
+                             side_effect=ValueError('stop here')):
+            gui._start()
+        self.assertEqual(gui.settings['camera'], 'avfoundation:Camera')
+        self.assertEqual(gui.notice, 'stop here')
+
+    def test_a_sender_that_fails_says_why(self):
+        gui = OpenSenderGui(self.devices)
+        for event in (('line', 'V7 send failed: The camera did not start:'),
+                      ('line', 'Video device not found'), ('exit', 1)):
+            gui.events.put(event)
+        gui._drain_events()
+        self.assertEqual(gui.notice, 'The camera did not start: '
+                                     'Video device not found')
+        self.assertTrue(gui._footer_content()[2])        # wrapped, not cut
+
     def test_camera_start_uses_freshly_enumerated_name_selection(self):
         gui = OpenSenderGui(self.devices)
         gui.settings.update(source='camera',

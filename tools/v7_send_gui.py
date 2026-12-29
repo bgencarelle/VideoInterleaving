@@ -1980,6 +1980,7 @@ class SenderGui:
         self.preview_reader_error_reported = False
         self.stop_requested = False
         self.close_when_stopped = False
+        self.failure = None              # why the last sender stopped by itself
         self.sender_device_lost = False
         self.dirty = True
         self.hits = {}
@@ -2359,6 +2360,9 @@ class SenderGui:
             old_cameras = self.capture_choice_cache.get('camera')
             self.capture_choice_cache['camera'] = tuple(cameras)
             selected = self.settings.get('camera')
+            if selected is None and cameras:
+                selected = self.settings['camera'] = cameras[0][1]
+                self.dirty = True
             if selected is not None and selected not in {
                     value for _label, value in cameras}:
                 self.notice = ('Selected camera is unavailable; reopen the '
@@ -2553,6 +2557,8 @@ class SenderGui:
         if (self.page == 'setup' and help_text and not alert and
                 not self._notice_fresh):
             return help_text, (150, 172, 188), True
+        if self.process is None and self.notice == self.failure:
+            return self.notice, (255, 182, 132), True
         color = ((255, 182, 132) if alert else
                  (147, 206, 169) if self.process is not None else
                  (167, 187, 202))
@@ -3367,6 +3373,9 @@ class SenderGui:
                 return
             self.capture_choice_cache['camera'] = choices
             selected_camera = self.settings.get('camera')
+            if selected_camera is None and choices:
+                # Nothing chosen yet: take the first, as the picker shows it.
+                selected_camera = self.settings['camera'] = choices[0][1]
             if selected_camera not in {value for _label, value in choices}:
                 self.notice = (
                     'Camera is unavailable or changed; reopen the camera '
@@ -3707,7 +3716,13 @@ class SenderGui:
                                    if self.settings.get('output_mode') == 'export'
                                    else 'Sender stopped.')
                 else:
-                    self.notice = f'Sender exited with status {return_code}.'
+                    # Say why: the sender's own words, not its exit number.
+                    self.notice = self.failure = next(
+                        (' '.join([line.split(':', 1)[1].strip(),
+                                   *self.lines[index+1:]])
+                         for index, line in enumerate(self.lines)
+                         if line.startswith('V7 send failed:')),
+                        f'Sender exited with status {return_code}.')
                 if self.change_source_after_stop:
                     self.change_source_after_stop = False
                     if not self.close_when_stopped:

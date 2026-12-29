@@ -381,6 +381,7 @@ class AudioPassthrough:
     # Once pictures show, the hold follows the measured picture delay
     # (picture_shown); it moves only when off by more than this.
     SYNC_STEP_SECONDS = 0.015
+    DUE_JUMP_SECONDS = 0.06
     # Modem-noise guard (on by default): the hold never drops below what an
     # early cut needs. SoundGuard hears modem signal within a known time. A
     # packet it missed (heavy noise) is cut when the decoder reports it, so
@@ -491,6 +492,7 @@ class AudioPassthrough:
     def _set_gate_rate(self, rate):
         self._gate_delay = int(round(self.gate_seconds*rate))
         self._sync_target = None
+        self._due_offset = None          # capture time to showing time
         self._report_needs.clear()
 
     def _report(self, error):
@@ -926,8 +928,39 @@ class AudioPassthrough:
                 self._gate_delay = max(self._gate_delay,
                                        self._guard_floor_locked())
 
-    def picture_shown(self, end):
+    def picture_due(self, end):
+        """When (time.monotonic) to show the picture whose packet ended at
+        capture ``end``: when its sound is heard. None: now, there is no sound
+        to wait for.
+
+        The noise guard and the output's own buffer hold the sound longer than
+        reading a picture takes, so without this the sound trailed the picture
+        by some 0.2 s. A picture that is later than that is not held up; the
+        sound is held for it instead (picture_shown).
+        """
+        latency = self._stream_latency_ms()
+        now = time.monotonic()
+        with self._lock:
+            if (self.stream is None or self.muted or self.route is None or
+                    self.gate_seconds <= 0 or self._held_end is None):
+                self._due_offset = None
+                return None
+            ahead = (self._guard_floor_locked()+self.buffer.available +
+                     (latency or 0.0)*self.input_rate/1000.0 -
+                     (self._held_end-end))/self.input_rate
+            # Sound moves in blocks, pictures evenly: follow the average.
+            offset = now+ahead-end/self.input_rate
+            if (self._due_offset is None or
+                    abs(offset-self._due_offset) > self.DUE_JUMP_SECONDS):
+                self._due_offset = offset
+            else:
+                self._due_offset += .1*(offset-self._due_offset)
+            due = self._due_offset+end/self.input_rate
+        return due if now < due < now+self.gate_seconds+1.0 else None
+
+    def picture_shown(self, end, wait=0.0):
         """A picture went on screen; its packet ended at capture ``end``.
+        ``wait``: seconds until it does, when that is still to come.
 
         Like a VCR: the sound that belongs with this picture starts on the
         sound leg at ``end`` (the sender moves sound one packet later). The
@@ -941,7 +974,8 @@ class AudioPassthrough:
                 return
             queued = self.buffer.available+round(
                 (latency or 0.0)*self.input_rate/1000.0)
-            target = max(0, self._held_end-int(end)-queued)
+            target = max(0, self._held_end-int(end)-queued +
+                         wait*self.input_rate)
             if self._sync_target is None:
                 self._sync_target = float(target)
             else:

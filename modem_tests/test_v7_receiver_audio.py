@@ -1,6 +1,7 @@
 """Device-free tests for receiver channel routing and audio handoff."""
 import time
 import unittest
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -23,6 +24,20 @@ def setUpModule():
 
 def tearDownModule():
     AudioPassthrough.GATE_DELAY_SECONDS = _GATE
+
+
+class PicturePacketTests(unittest.TestCase):
+    def test_a_picture_belongs_to_the_last_whole_packet(self):
+        from tools.v7_live import _picture_packet
+        frame = v7.PULSE_FRAME
+        hits = ((80., 1., 1., 1), (80.+frame, 1., 1., 1))
+        # The second header is in, its packet is not.
+        self.assertEqual(_picture_packet(hits, 100+frame+400, 80.+frame, 1., 1),
+                         (80., 1.))
+        self.assertEqual(_picture_packet(hits, 100+2*frame, 80.+frame, 1., 1),
+                         (80.+frame, 1.))
+        self.assertEqual(_picture_packet(hits, 100+frame+400, 33., 1., -1),
+                         (33., 1.))
 
 
 class PacketGateTests(unittest.TestCase):
@@ -148,6 +163,38 @@ class PacketGateTests(unittest.TestCase):
         passthrough = self._playing()
         passthrough.picture_shown(int(.7*self.RATE))
         self.assertEqual(self._hold_ms(passthrough, shown=0), 300)
+
+    def _due_in(self, passthrough, end):
+        now = time.monotonic()
+        due = passthrough.picture_due(end)
+        return None if due is None else due-now
+
+    def test_the_picture_waits_as_long_as_its_sound_is_held(self):
+        passthrough = self._playing()
+        passthrough.stream = SimpleNamespace(latency=.05)
+        # Packet over 20 ms ago; guard 150 ms, output buffer 50 ms.
+        self.assertAlmostEqual(
+            self._due_in(passthrough, int(.98*self.RATE)), .18, delta=.02)
+        passthrough.set_noise_guard(False)
+        passthrough._due_offset = None
+        self.assertAlmostEqual(
+            self._due_in(passthrough, int(.98*self.RATE)), .03, delta=.02)
+
+    def test_a_late_picture_or_one_without_sound_does_not_wait(self):
+        passthrough = self._playing()
+        self.assertIsNone(self._due_in(passthrough, self.RATE))   # no output
+        passthrough.stream = SimpleNamespace(latency=.05)
+        self.assertIsNone(self._due_in(passthrough, int(.5*self.RATE)))
+        passthrough.set_muted(True)
+        self.assertIsNone(self._due_in(passthrough, self.RATE))
+
+    def test_a_waiting_picture_leaves_the_hold_where_the_guard_put_it(self):
+        passthrough = self._playing()
+        passthrough.stream = SimpleNamespace(latency=.05)
+        for _ in range(30):
+            wait = self._due_in(passthrough, self.RATE)
+            passthrough.picture_shown(self.RATE, wait)
+        self.assertEqual(round(1000*passthrough._gate_delay/self.RATE), 150)
 
     def test_muted_sound_does_not_disturb_the_hold(self):
         passthrough = self._playing(noise_guard=False)

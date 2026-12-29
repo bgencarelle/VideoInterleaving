@@ -166,7 +166,11 @@ For a video file the Live page has play/pause, restart and a seek bar that
 can be clicked or dragged; pause keeps transmitting the held picture. If the
 pop-out window cannot be opened (no display), the GUI says so and sends
 without a preview. Camera and screen/display options are discovered when
-their pickers open.
+their pickers open. With no camera chosen, the first one is taken. On a Mac the
+sender asks the camera for its modes and opens one of them (landscape, near 720
+lines, at least 24 pictures a second unless a capture rate is set): FFmpeg refuses
+any rate a camera does not list. A camera that sends nothing for 20 seconds, as one
+macOS has not allowed does, is reported with where to allow it.
 
 The GUI offers four wire profiles: **Aspect Fold 500** (stereo, the default),
 **Fold 500** (stereo), and the mono-video **aspect colour Fold 500** and
@@ -354,7 +358,14 @@ exposes the same setting as `--audio-volume`. The GUI also has a live
 sync-warning control. The Info view reports the detected profile, video/audio
 channel assignment, output state, and sync state; the decoded-image destination
 is chosen with **Browse**. Device preferences are matched by device name and
-host API when PortAudio indices change. Passthrough plays through a PortAudio
+host API when PortAudio indices change. **Picture and sound together:** the sound is
+held (0.15 s or more with the noise guard on) and buffered before it is heard, so
+each picture waits in the receiver until its own sound reaches the speaker. When no
+sound is played pictures appear at once; when reading a picture takes longer, the
+sound is held for it instead. On the sending side a file waits when the sound
+output stalls, so that its pictures and sound stay together. Measured with a
+flash and a beep through sender and receiver: within the 82 ms one picture lasts.
+Passthrough plays through a PortAudio
 blocking stream: PortAudio's own thread plays from a short output buffer (about
 46 ms) and a Python writer refills it, so a decoder or GUI stall spends
 buffered audio instead of dropping output blocks. A clock servo matches the

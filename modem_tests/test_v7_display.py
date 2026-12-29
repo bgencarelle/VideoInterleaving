@@ -1,3 +1,5 @@
+import threading
+import time
 import unittest
 
 from tools.v7_display import LatestFrame
@@ -34,6 +36,28 @@ class LatestFrameTests(unittest.TestCase):
         frames.publish('newest', 'shapes', capture_end=2000)
         self.assertEqual(first.capture_end, 1000)
         self.assertEqual(frames.snapshot().capture_end, 2000)
+
+    def test_a_picture_waits_for_its_sound_and_then_wakes_the_viewer(self):
+        frames = LatestFrame()
+        shown = threading.Event()
+        frames.publish('now', 'shapes')
+        frames.set_notifier(lambda: frames.snapshot().values == 'later' and
+                            shown.set())
+        due = time.monotonic()+.08
+        frames.publish('later', 'shapes', due=due)
+        frames.publish('last', 'shapes', due=due+.08)
+        self.assertEqual(frames.snapshot().values, 'now')
+        self.assertTrue(shown.wait(2))
+        self.assertGreaterEqual(time.monotonic(), due)
+        self.assertGreaterEqual(frames.snapshot().published_at, due)
+
+    def test_a_picture_without_sound_replaces_those_still_waiting(self):
+        frames = LatestFrame()
+        frames.publish('later', 'shapes', due=time.monotonic()+.03)
+        frames.publish('at once', 'shapes')
+        self.assertEqual(frames.snapshot().values, 'at once')
+        time.sleep(.08)
+        self.assertEqual(frames.snapshot().values, 'at once')
 
 
 if __name__ == '__main__':

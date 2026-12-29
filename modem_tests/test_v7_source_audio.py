@@ -342,6 +342,48 @@ class SourceAudioTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe') and
                          hasattr(os, 'mkfifo'),
                          'shared A/V smoke test needs POSIX FFmpeg and ffprobe')
+    def test_a_stalled_output_does_not_pull_picture_and_sound_apart(self):
+        """Bright and loud for the same 0.4 s; nothing is sent for 1.5 s first."""
+        with tempfile.TemporaryDirectory(dir=ROOT/'tmp') as directory:
+            clip = Path(directory)/'flash.mov'
+            subprocess.run([
+                'ffmpeg', '-hide_banner', '-loglevel', 'error', '-y',
+                '-f', 'lavfi', '-i', 'color=c=black:s=64x64:r=30:d=4',
+                '-f', 'lavfi', '-i',
+                "aevalsrc='.5*sin(6283*t)*between(t,1,1.4)':s=48000:d=4",
+                '-vf', "drawbox=t=fill:c=white:enable='between(t,1,1.4)'",
+                '-c:v', 'mpeg4', '-c:a', 'pcm_s16le', str(clip)], check=True)
+            packet = 3920
+            source = SharedVideoAudioSource(str(clip), 48_000, width=64,
+                                            target_samples=packet, loop=False)
+            stop = threading.Event()
+
+            def drain():
+                try:
+                    while not stop.is_set():
+                        source.video_grab()
+                except Exception:
+                    pass
+
+            reader = threading.Thread(target=drain, daemon=True)
+            reader.start()
+            try:
+                time.sleep(1.5)                      # the output has stalled
+                bright, loud = [], []
+                for _ in range(22):
+                    self.assertTrue(source.wait_for_samples(packet, 2))
+                    bright.append(source.picture().mean() > 128)
+                    loud.append(np.abs(source.read(packet)).max() > .1)
+                    time.sleep(.03)
+            finally:
+                stop.set()
+                source.close()
+                reader.join(2)
+            self.assertLessEqual(abs(bright.index(True)-loud.index(True)), 1)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe') and
+                         hasattr(os, 'mkfifo'),
+                         'shared A/V smoke test needs POSIX FFmpeg and ffprobe')
     def test_probe_output_is_read_in_every_form(self):
         from tools.v7_source_audio import _probe_stream_types
         self.assertEqual(_probe_stream_types(

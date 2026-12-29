@@ -501,6 +501,10 @@ class SharedVideoAudioSource:
         self.audio_pipe = None
         self.proc = None
         self.errors = tempfile.TemporaryFile(dir=directory)
+        if is_live:
+            # A stream cannot be asked to wait: never queue more sound than
+            # there are pictures for, or a stall would leave the picture ahead.
+            buffer_seconds = min(buffer_seconds, .9*self.PICTURE_RING_SECONDS)
         self.buffer = (SampleBuffer(round(int(sample_rate)*buffer_seconds))
                        if self.has_audio else None)
         self.clock_match = (ClockMatchedReader(
@@ -646,6 +650,8 @@ class SharedVideoAudioSource:
                 self.buffer.wait_for(
                     target, target/self.sample_rate+.5,
                     lambda: self._ended or stop.is_set())
+            while self._pictures_waiting() and not stop.wait(.005):
+                pass
             try:
                 frame = _read_ppm(video_pipe)
                 return (self._picture_for_sound(frame) if self.has_audio
@@ -741,6 +747,20 @@ class SharedVideoAudioSource:
                     # samples; they play before the repeat.
                     self.buffer.clear()
                 self._needs_reset = True
+
+    def _pictures_waiting(self):
+        """True while one more picture of a file would push out one whose
+        sound is still queued (the output stalled). FFmpeg then waits too: it
+        feeds both from one process. Without this the picture stayed ahead of
+        the sound, by as much as had been queued, until the end of the file."""
+        if self._is_live or not self.has_audio or self._ended:
+            return False
+        pictures = self._pictures
+        if len(pictures) < pictures.maxlen:
+            return False
+        queued = self.buffer.available
+        return (queued > 2*self._packet_samples and pictures[1][0] >
+                (self._pushed-queued)*self.PICTURE_RATE//self.sample_rate)
 
     def _picture_for_sound(self, frame):
         """Keep `frame` (picture k belongs at k/PICTURE_RATE s)."""

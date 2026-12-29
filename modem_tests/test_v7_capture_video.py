@@ -1,5 +1,6 @@
 """Video-file/stream selection for the V7 live sender."""
 import io
+import subprocess
 from argparse import Namespace
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -12,7 +13,9 @@ from unittest import mock
 import numpy as np
 
 from animation_modem import v7
-from tools.v7_capture import (CapturedFrame, _showinfo_source_size,
+from tools.v7_capture import (CapturedFrame, _avfoundation_mode,
+                              _expect_first_picture, _showinfo_source_size,
+                              camera_source,
                               CaptureEndOfStream, Throttled, ffmpeg_source,
                               video_source, video_source_loops)
 from tools.v7_live import (_capture, _resolve_send_source,
@@ -182,6 +185,52 @@ class VideoSourceCommandTests(unittest.TestCase):
         self.assertEqual(command[command.index('-i')+1],
                          'HDMI Capture Card')
 
+
+    LISTING = (
+        '[avfoundation @ 0x1] Selected framerate (1.234000) is not supported by '
+        'the device.\n[avfoundation @ 0x1] Supported modes:\n'
+        '[avfoundation @ 0x1]   1920x1080@[29.970030 29.970030]fps\n'
+        '[avfoundation @ 0x1]   1920x1080@[59.940060 59.940060]fps\n')
+
+    def test_a_mac_camera_is_opened_in_a_mode_it_has(self):
+        process = self.Process()
+        with mock.patch('tools.v7_capture.shutil.which', return_value='ffmpeg'), \
+                mock.patch('tools.v7_capture.subprocess.run',
+                           return_value=mock.Mock(stderr=self.LISTING)), \
+                mock.patch('tools.v7_capture.subprocess.Popen',
+                           return_value=process) as popen:
+            grab = camera_source(fps=None, spec='avfoundation:HDMI Capture Card',
+                                 preserve_size=True, negotiate=True)
+            command = popen.call_args.args[0]
+            grab.close()
+        self.assertEqual(command[command.index('-video_size')+1], '1920x1080')
+        self.assertLess(abs(float(command[command.index('-framerate')+1]) -
+                            29.97003), .01)
+
+    def test_the_mode_chosen_is_landscape_near_720_lines_and_fast_enough(self):
+        modes = ((640, 480, 30.), (1280, 720, 60.), (1280, 720, 30.),
+                 (1920, 1080, 30.), (1080, 1920, 30.))
+        self.assertEqual(_avfoundation_mode(modes, None), (1280, 720, 30.))
+        self.assertEqual(_avfoundation_mode(modes, 60), (1280, 720, 60.))
+        self.assertEqual(_avfoundation_mode(((1920, 1080, 5.), (640, 480, 30.)),
+                                            None), (640, 480, 30.))
+        self.assertIsNone(_avfoundation_mode((), None))
+
+    def test_a_camera_that_sends_nothing_is_reported(self):
+        silent = subprocess.Popen(['sleep', '30'], stdout=subprocess.PIPE)
+
+        def blocked():
+            silent.stdout.read()
+            raise RuntimeError('FFmpeg output ended')
+
+        blocked.proc, blocked.paced = silent, True
+        blocked.close = silent.kill
+        with mock.patch('tools.v7_capture.CAMERA_WAIT_SECONDS', .1):
+            grab = _expect_first_picture(blocked, 'avfoundation:Camera')
+            with self.assertRaisesRegex(RuntimeError, 'Privacy & Security'):
+                grab()
+        silent.wait(2)
+        silent.stdout.close()
 
     def test_https_vod_loops_unless_explicitly_marked_live(self):
         for live in (False, True):

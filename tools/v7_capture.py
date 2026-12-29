@@ -349,7 +349,7 @@ def mouse_follow_source(initial_width=400, aspect_ratio=4/3):
 
 def ffmpeg_source(spec, fps, region=None, display=None, width=320,
                   scale_flags='neighbor', output_size=None,
-                  preserve_size=False):
+                  preserve_size=False, video_size=None):
     """Capture through ffmpeg's platform fast path.
 
     mss goes via CoreGraphics on macOS and costs tens of milliseconds a grab.
@@ -390,6 +390,8 @@ def ffmpeg_source(spec, fps, region=None, display=None, width=320,
            '-framerate', f'{max(float(fps), 1.0):g}']
     if output_size is not None:
         cmd.append('-nostats')
+    if video_size is not None:
+        cmd += ['-video_size', f'{video_size[0]}x{video_size[1]}']
     if fmt == 'x11grab' and region:
         cmd += ['-video_size', f'{region[2]}x{region[3]}',
                 '-i', f'{src}+{region[0]},{region[1]}']
@@ -497,16 +499,98 @@ def ffmpeg_source(spec, fps, region=None, display=None, width=320,
 
 def camera_source(index=0, fps=30, width=320, spec=None,
                   scale_flags='neighbor', output_size=None,
-                  preserve_size=False):
-    """Webcam through FFmpeg, optionally scaled to the fixed V7 grid."""
+                  preserve_size=False, negotiate=False):
+    """Webcam through FFmpeg, optionally scaled to the fixed V7 grid.
+
+    ``negotiate``: choose a mode a Mac camera has, and report a camera that
+    sends nothing (Scope does both itself)."""
     if sys.platform == 'darwin':
         spec = spec or f'avfoundation:{index}'
     elif sys.platform.startswith('win'):
         spec = spec or 'dshow:video=Integrated Camera'
     else:
         spec = spec or f'v4l2:/dev/video{index}'
-    return ffmpeg_source(spec, fps, width=width, scale_flags=scale_flags,
-                         output_size=output_size, preserve_size=preserve_size)
+    video_size = None
+    if negotiate and spec.startswith('avfoundation:'):
+        mode = _avfoundation_mode(
+            avfoundation_modes(spec.split(':', 1)[1]), fps)
+        if mode is not None:
+            video_size, fps = mode[:2], mode[2]
+    grab = ffmpeg_source(spec, fps, width=width, scale_flags=scale_flags,
+                         output_size=output_size, preserve_size=preserve_size,
+                         video_size=video_size)
+    return _expect_first_picture(grab, spec) if negotiate else grab
+
+
+def avfoundation_modes(device):
+    """The (width, height, fps) a Mac camera offers; empty when unknown.
+
+    FFmpeg refuses a camera outright unless the rate asked for is, to 0.01,
+    the top rate of one of its modes: 30 fails on a camera with 29.97 or 60
+    only. It lists the modes in that refusal, so ask for a rate none has."""
+    try:
+        listing = subprocess.run(
+            ['ffmpeg', '-nostdin', '-hide_banner', '-f', 'avfoundation',
+             '-framerate', '1.234', '-i', device, '-t', '0', '-f', 'null', '-'],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding='utf-8', errors='replace', timeout=10, check=False).stderr
+    except (OSError, subprocess.SubprocessError):
+        return ()
+    return tuple((int(w), int(h), float(top)) for w, h, top in re.findall(
+        r'(\d+)x(\d+)@\[\s*[\d.]+\s+([\d.]+)\s*\]fps', listing or ''))
+
+
+def _avfoundation_mode(modes, fps):
+    """The mode to open: a landscape picture near 720 lines (more only costs
+    time, the wire carries fewer), at the lowest rate that is enough."""
+    modes = [mode for mode in modes if min(mode) > 0]
+    if not modes:
+        return None
+    wanted = 24.0 if fps is None else float(fps)-.5
+    return min(modes, key=lambda mode: (
+        mode[2] < wanted, mode[0] < mode[1], mode[1] < 480,
+        abs(mode[1]-720), abs(mode[2]-wanted), -mode[0]))
+
+
+CAMERA_WAIT_SECONDS = 20.0
+
+
+def _expect_first_picture(grab, spec):
+    """FFmpeg waits without end for a camera that sends nothing, which is what
+    a Mac does when the camera is not allowed. Stop, and say so."""
+    began = threading.Event()
+    gave_up = threading.Event()
+
+    def watch():
+        if not began.wait(CAMERA_WAIT_SECONDS) and grab.proc.poll() is None:
+            gave_up.set()
+            grab.proc.terminate()
+
+    threading.Thread(target=watch, daemon=True, name='v7-camera-watch').start()
+    allow = (' On a Mac, allow it for Terminal (or whatever started this) in '
+             'System Settings > Privacy & Security > Camera, then restart '
+             'that app.' if spec.startswith('avfoundation:') else '')
+
+    def first(*args):
+        try:
+            frame = grab()
+        except RuntimeError as exc:
+            if began.is_set():
+                raise
+            began.set()
+            if not gave_up.is_set():
+                raise RuntimeError(f'The camera did not start: {exc}') from exc
+            raise RuntimeError('The camera sent no picture for '
+                               f'{CAMERA_WAIT_SECONDS:g} s.{allow}') from exc
+        began.set()
+        return frame
+
+    def close():
+        began.set()
+        grab.close()
+
+    first.proc, first.close, first.paced = grab.proc, close, grab.paced
+    return first
 
 
 def screen_capture_source(fps, region=None, display=None, width=320,
