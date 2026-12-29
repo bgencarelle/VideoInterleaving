@@ -1,7 +1,10 @@
 """Source-audio buffering and mono routing helpers stay device-independent."""
+import functools
+import http.server
 import io
 import os
 import shutil
+import socket
 import subprocess
 import tempfile
 import threading
@@ -18,6 +21,56 @@ from tools.v7_source_audio import (DeviceSourceAudio, FFmpegSourceAudio,
                                    SampleBuffer, SharedVideoAudioSource)
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class StreamOpeningTests(unittest.TestCase):
+    """Streams through the real FFmpeg, from a server on this machine."""
+
+    @classmethod
+    def setUpClass(cls):
+        if not shutil.which('ffmpeg'):
+            raise unittest.SkipTest('needs FFmpeg')
+        cls.folder = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.folder.cleanup)
+        # The index comes first: this server cannot seek.
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i',
+                        'testsrc=size=64x48:rate=25', '-t', '8', '-movflags',
+                        '+faststart', cls.folder.name+'/mute.mp4'],
+                       check=True, stdin=subprocess.DEVNULL)
+
+        class Quiet(http.server.SimpleHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+        cls.server = http.server.ThreadingHTTPServer(
+            ('127.0.0.1', 0),
+            functools.partial(Quiet, directory=cls.folder.name))
+        threading.Thread(target=cls.server.serve_forever, daemon=True).start()
+        cls.addClassCleanup(cls.server.server_close)
+        cls.addClassCleanup(cls.server.shutdown)
+        cls.base = f'http://127.0.0.1:{cls.server.server_port}/'
+
+    def _open(self, address):
+        return SharedVideoAudioSource(address, 48000, preserve_size=True)
+
+    def test_a_stream_without_sound_still_gives_pictures(self):
+        source = self._open(self.base+'mute.mp4')
+        try:
+            self.assertFalse(source.has_audio)
+            self.assertIsNotNone(source.video_grab())
+        finally:
+            source.close()
+
+    def test_an_address_that_does_not_open_is_reported(self):
+        with self.assertRaisesRegex(RuntimeError, '404'):
+            self._open(self.base+'missing.mp4').close()
+
+    def test_a_stream_that_sends_nothing_is_reported(self):
+        silent = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(silent.close)
+        with mock.patch('tools.v7_source_audio.STREAM_WAIT_SECONDS', 1.0), \
+                self.assertRaisesRegex(RuntimeError, 'no picture for 1 s'):
+            self._open(f'http://127.0.0.1:{silent.getsockname()[1]}/x').close()
 
 
 class SourceAudioTests(unittest.TestCase):

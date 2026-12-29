@@ -193,19 +193,21 @@ Without the window:
 There are three ways to send. With no extra options, all three send the same
 way, using the best settings found so far.
 
-**The sender window**, for a camera, the screen, or a video file:
+**The sender window**, for a camera, the screen, a video file or a video stream:
 
 ```bash
 ./vi.modem-send-gui
 ```
 
 Choose the audio output, the source and press Start. Drop a video file on the
-window to send it. The other sections are folded; click one to open it. A
+window to send it; for a stream choose "Video stream (URL)" and paste its address.
+Click the message at the bottom to copy it. The other sections are folded; click one to open it. A
 folded section names what is not at its default.
 
 **Profile** "Mono · V8" sends a sharper picture on one channel and leaves
 the other for sound. It needs a small library built once on each computer
-(`./scripts/build_v8.sh`); see [docs/V8.md](docs/V8.md).
+(`./scripts/build_v8.sh`, which also gets the newest version first;
+`--no-pull` skips that); see [docs/V8.md](docs/V8.md).
 
 **The sender from the command line:**
 

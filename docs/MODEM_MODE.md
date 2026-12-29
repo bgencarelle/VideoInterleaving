@@ -157,8 +157,18 @@ audio settings. The CLI keeps `--rate` for scripted use. Its **Change source** a
 stops the current send and opens the source picker; select the next source and
 press **Start**. Source-specific settings are retained while switching. The GUI
 restores the last configuration on launch but does not auto-start the sender.
-For video, use **Browse**, type a file path or URL, or drop a file onto the
-window. **Preview** is one setting: off, the picture in the window, or
+**Capture source** has two entries for video. **Video file**: use **Browse**, type
+a path, or drop a file onto the window. **Video stream (URL)**: press **Paste** in
+the Stream URL field (http(s), HLS, rtsp, rtmp, srt, udp); turn **Live broadcast** on
+for an http(s) address that never ends, or it repeats like a clip. The address must
+be the video itself, not a web page that shows it. An address typed into the file
+field moves to the stream field. A stream without sound is sent without sound; one
+that does not open, or gives no picture for 20 seconds, is reported.
+
+The message at the bottom of either window can be copied: click it, or press
+Ctrl+C (Cmd+C on a Mac). The copy holds all of it, also what did not fit.
+
+**Preview** is one setting: off, the picture in the window, or
 **Pop-out window**, the same picture in a separate window that can be moved
 and resized. Both show the sender's own frames (the captured source or the
 encoder input), so both follow pause and seek; they are never open together.
@@ -169,7 +179,10 @@ without a preview. Camera and screen/display options are discovered when
 their pickers open. With no camera chosen, the first one is taken. On a Mac the
 sender asks the camera for its modes and opens one of them (landscape, near 720
 lines, at least 24 pictures a second unless a capture rate is set): FFmpeg refuses
-any rate a camera does not list. A camera that sends nothing for 20 seconds, as one
+any rate a camera does not list. If the camera refuses that mode, the sender tries
+others by itself before it reports what FFmpeg said. The camera chosen is looked up
+again at every start; if it is no longer there, the message lists those that are. A
+camera that sends nothing for 20 seconds, as one
 macOS has not allowed does, is reported with where to allow it.
 
 The GUI offers four wire profiles: **Aspect Fold 500** (stereo, the default),

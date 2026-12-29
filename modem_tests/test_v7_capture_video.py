@@ -14,7 +14,8 @@ import numpy as np
 
 from animation_modem import v7
 from tools.v7_capture import (CapturedFrame, _avfoundation_mode,
-                              _expect_first_picture, _showinfo_source_size,
+                              _expect_first_picture, _find_mac_camera,
+                              _showinfo_source_size,
                               camera_source,
                               CaptureEndOfStream, Throttled, ffmpeg_source,
                               video_source, video_source_loops)
@@ -207,6 +208,44 @@ class VideoSourceCommandTests(unittest.TestCase):
         self.assertLess(abs(float(command[command.index('-framerate')+1]) -
                             29.97003), .01)
 
+    CAMERAS = ('[AVFoundation indev @ 0x1] AVFoundation video devices:\n'
+               '[AVFoundation indev @ 0x1] [0] Card\n'
+               '[AVFoundation indev @ 0x1] [1] Card 2\n'
+               '[AVFoundation indev @ 0x1] [2] 4K Capture\n'
+               '[AVFoundation indev @ 0x1] [3] \u00a0Ben\u2019s iPhone: Camera\n'
+               '[AVFoundation indev @ 0x1] [4] Capture screen 0\n'
+               '[AVFoundation indev @ 0x1] AVFoundation audio devices:\n'
+               '[AVFoundation indev @ 0x1] [0] Microphone\n')
+
+    def _find(self, name, listing=None):
+        with mock.patch('tools.v7_capture.subprocess.run', return_value=mock.Mock(
+                stderr=self.CAMERAS if listing is None else listing)), \
+                mock.patch('tools.v7_capture.CAMERA_LOOK_SECONDS', 0):
+            return _find_mac_camera('avfoundation:'+name)
+
+    def test_a_mac_camera_is_looked_up_before_it_is_opened(self):
+        self.assertEqual(self._find('Card'), ('avfoundation:Card', 0))
+        self.assertEqual(self._find('Card:none'), ('avfoundation:Card', 0))
+        self.assertEqual(self._find('Card 2'), ('avfoundation:Card 2', 1))
+        # FFmpeg would read this name as camera number 4.
+        self.assertEqual(self._find('4K Capture'), ('avfoundation:2', None))
+        # The picker trims the name; FFmpeg compares it untrimmed.
+        self.assertEqual(self._find('Ben\u2019s iPhone: Camera'), (
+            'avfoundation:\u00a0Ben\u2019s iPhone: Camera', 3))
+        self.assertEqual(self._find('1'), ('avfoundation:1', None))
+        swapped = self.CAMERAS.replace('[0] Card\n', '[0] Card 2\n').replace(
+            '[1] Card 2', '[1] Card')
+        self.assertEqual(self._find('Card', swapped), ('avfoundation:1', None))
+
+    def test_a_camera_that_is_gone_is_named_with_those_that_are_there(self):
+        with self.assertRaisesRegex(
+                RuntimeError, '"FaceTime HD" is not connected.*Card, Card 2'):
+            self._find('FaceTime HD')
+        with self.assertRaisesRegex(RuntimeError, 'lists no camera'):
+            self._find('FaceTime HD', self.CAMERAS.split('[0] Card')[0])
+        self.assertEqual(self._find('FaceTime HD', 'no list'),
+                         ('avfoundation:FaceTime HD', None))
+
     def test_the_mode_chosen_is_landscape_near_720_lines_and_fast_enough(self):
         modes = ((640, 480, 30.), (1280, 720, 60.), (1280, 720, 30.),
                  (1920, 1080, 30.), (1080, 1920, 30.))
@@ -226,11 +265,47 @@ class VideoSourceCommandTests(unittest.TestCase):
         blocked.proc, blocked.paced = silent, True
         blocked.close = silent.kill
         with mock.patch('tools.v7_capture.CAMERA_WAIT_SECONDS', .1):
-            grab = _expect_first_picture(blocked, 'avfoundation:Camera')
+            grab = _expect_first_picture([lambda: blocked],
+                                         'avfoundation:Camera')
             with self.assertRaisesRegex(RuntimeError, 'Privacy & Security'):
                 grab()
         silent.wait(2)
         silent.stdout.close()
+
+    @staticmethod
+    def _camera_way(error=None):
+        def grab():
+            if error:
+                raise RuntimeError('FFmpeg capture ended:\n'+error)
+            return 'picture'
+
+        grab.proc, grab.paced, grab.close = mock.Mock(), True, mock.Mock()
+        return grab
+
+    def test_a_refused_camera_mode_is_followed_by_the_next(self):
+        refused = self._camera_way('[avfoundation @ 0x1] Could not lock device '
+                                   'for configuration.')
+        good, unused = self._camera_way(), mock.Mock()
+        grab = _expect_first_picture([lambda: refused, lambda: good, unused],
+                                     'avfoundation:Camera')
+        self.assertEqual((grab(), grab()), ('picture', 'picture'))
+        refused.close.assert_called_once_with()
+        unused.assert_not_called()
+        grab.close()
+        good.close.assert_called_once_with()
+
+    def test_a_camera_that_is_not_allowed_is_not_tried_again(self):
+        denied = self._camera_way(
+            '[avfoundation @ 0x1] Failed to create AV capture input device: '
+            'Cannot use Camera\nError opening input files: Input/output error')
+        again = mock.Mock()
+        grab = _expect_first_picture([lambda: denied, again],
+                                     'avfoundation:Camera')
+        with self.assertRaisesRegex(RuntimeError,
+                                    'Cannot use Camera.*Privacy & Security'):
+            grab()
+        again.assert_not_called()
+        grab.close()
 
     def test_https_vod_loops_unless_explicitly_marked_live(self):
         for live in (False, True):

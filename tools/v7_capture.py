@@ -13,6 +13,7 @@ import sys
 import tempfile
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -88,6 +89,30 @@ def _read_exact(stream, count):
             return None
         have += got
     return buffer
+
+
+def short_ffmpeg_error(text, lines=3):
+    """What FFmpeg says went wrong, without its lists of modes and formats and
+    without the lines that only repeat it."""
+    kept = []
+    for line in str(text).splitlines():
+        if not line.strip() or line.startswith('  '):
+            continue
+        line = re.sub(r'^\[[^\]]* @ 0x[0-9a-fA-F]+\]\s*', '', line).strip()
+        if (line and not line.startswith(' ') and line not in kept and
+                not re.match(r'(Supported (modes|pixel formats)|Overriding '
+                             r'selected pixel format|Selected pixel format|'
+                             r'Error opening input files?\b|\d+x\d+@\[)', line)):
+            kept.append(line)
+    # At a chattier log level most lines are no errors at all.
+    errors = [line for line in kept if re.search(
+        r"error|fail|invalid|cannot|can't|could ?n[o']t|not |no such|denied|"
+        r'refused|timed out|busy', line, re.IGNORECASE)]
+    kept = errors or kept
+    # The first line says what; "Error opening input: ..." only repeats it.
+    kept = ([line for line in kept if not line.startswith(
+        'Error opening input:')] or kept)[:lines]
+    return '; '.join(line.rstrip('.') for line in kept) or str(text).strip().rsplit('\n', 1)[-1]
 
 
 def _region(text):
@@ -349,7 +374,7 @@ def mouse_follow_source(initial_width=400, aspect_ratio=4/3):
 
 def ffmpeg_source(spec, fps, region=None, display=None, width=320,
                   scale_flags='neighbor', output_size=None,
-                  preserve_size=False, video_size=None):
+                  preserve_size=False, video_size=None, pixel_format=None):
     """Capture through ffmpeg's platform fast path.
 
     mss goes via CoreGraphics on macOS and costs tens of milliseconds a grab.
@@ -386,10 +411,13 @@ def ffmpeg_source(spec, fps, region=None, display=None, width=320,
         fmt, src = 'x11grab', os.environ.get('DISPLAY', ':0.0')
 
     cmd = ['ffmpeg', '-nostdin', '-loglevel',
-           'info' if output_size is not None else 'error', '-f', fmt,
+           'info' if output_size is not None else 'error', '-hide_banner',
+           '-f', fmt,
            '-framerate', f'{max(float(fps), 1.0):g}']
     if output_size is not None:
         cmd.append('-nostats')
+    if pixel_format is not None:
+        cmd += ['-pixel_format', pixel_format]
     if video_size is not None:
         cmd += ['-video_size', f'{video_size[0]}x{video_size[1]}']
     if fmt == 'x11grab' and region:
@@ -510,16 +538,105 @@ def camera_source(index=0, fps=30, width=320, spec=None,
         spec = spec or 'dshow:video=Integrated Camera'
     else:
         spec = spec or f'v4l2:/dev/video{index}'
-    video_size = None
-    if negotiate and spec.startswith('avfoundation:'):
-        mode = _avfoundation_mode(
-            avfoundation_modes(spec.split(':', 1)[1]), fps)
-        if mode is not None:
-            video_size, fps = mode[:2], mode[2]
-    grab = ffmpeg_source(spec, fps, width=width, scale_flags=scale_flags,
-                         output_size=output_size, preserve_size=preserve_size,
-                         video_size=video_size)
-    return _expect_first_picture(grab, spec) if negotiate else grab
+    def opened(video_size=None, fps=fps, pixel_format=None, device=None):
+        return ffmpeg_source(device or spec, fps, width=width, scale_flags=scale_flags,
+                             output_size=output_size,
+                             preserve_size=preserve_size,
+                             **({} if video_size is None else
+                                {'video_size': video_size}),
+                             **({} if pixel_format is None else
+                                {'pixel_format': pixel_format}))
+
+    if not negotiate:
+        return opened()
+    ways = [{}]
+    if spec.startswith('avfoundation:'):
+        spec, number = _find_mac_camera(spec)
+        # The mode that fits best first. Should the camera refuse it: another
+        # size, then what FFmpeg asks for by itself, in the two pixel formats
+        # Mac cameras deliver.
+        modes = avfoundation_modes(spec.split(':', 1)[1])
+        ways = []
+        while modes and len(ways) < 3:
+            mode = _avfoundation_mode(modes, fps)
+            ways.append({'video_size': mode[:2], 'fps': mode[2]})
+            modes = tuple(m for m in modes if m[:2] != mode[:2])
+        ways += [{'fps': 30, 'pixel_format': 'uyvy422'},
+                 {'fps': 30, 'pixel_format': 'nv12'},
+                 {'fps': 29.97, 'pixel_format': 'uyvy422'}]
+        if number is not None:
+            ways.append({**ways[0], 'device': f'avfoundation:{number}'})
+    return _expect_first_picture(
+        [lambda way=way: opened(**way) for way in ways], spec)
+
+
+def avfoundation_cameras():
+    """((number, name), ...) of the cameras this Mac has now, the names
+    exactly as FFmpeg knows them; None when FFmpeg gave no list."""
+    try:
+        listing = subprocess.run(
+            ['ffmpeg', '-nostdin', '-hide_banner', '-f', 'avfoundation',
+             '-list_devices', 'true', '-i', ''],
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+            encoding='utf-8', errors='replace', timeout=10, check=False).stderr
+    except (OSError, subprocess.SubprocessError):
+        return None
+    _before, listed, listing = (listing or '').partition(
+        'AVFoundation video devices:')
+    if not listed:
+        return None
+    listing = listing.partition('AVFoundation audio devices:')[0]
+    return tuple((int(number), name) for number, name in re.findall(
+        r'\[(\d+)\] (.*)', listing)
+        if not re.fullmatch(r'Capture screen \d+\s*', name))
+
+
+CAMERA_LOOK_SECONDS = 4.0
+
+
+def _find_mac_camera(spec):
+    """(what to open, the camera's number) for a camera chosen by name.
+
+    FFmpeg says no more than "Video device not found" when no camera has the
+    name, takes a name that starts with a digit for a number, and the first
+    camera whose name merely starts with the one given. So look the name up
+    in the list of now. A phone used as a camera may take a moment to
+    appear."""
+    wanted = spec.split(':', 1)[1]
+    if re.fullmatch(r'\s*\d*\s*(:.*)?|none.*|default.*|Capture screen \d+.*',
+                    wanted):
+        return spec, None
+
+    def plain(name):
+        return ' '.join(unicodedata.normalize('NFKC', name).split()).casefold()
+
+    names = [plain(wanted)]
+    if ':' in wanted:                   # "camera:microphone"
+        names.append(plain(wanted.rsplit(':', 1)[0]))
+    deadline = time.monotonic()+CAMERA_LOOK_SECONDS
+    while True:
+        cameras = avfoundation_cameras()
+        if cameras is None:
+            return spec, None           # let FFmpeg say what is wrong
+        found = next(((number, name) for want in names
+                      for number, name in cameras if plain(name) == want), None)
+        if found is not None or time.monotonic() >= deadline:
+            break
+        time.sleep(.5)
+    if found is None:
+        if not cameras:
+            raise RuntimeError(
+                f'The camera "{wanted}" was not found: this Mac lists no '
+                'camera at all.')
+        raise RuntimeError(
+            f'The camera "{wanted}" is not connected. Choose one that is: '+
+            ', '.join(name.strip() for _number, name in cameras)+'.')
+    number, name = found
+    first = next(n for n, other in cameras
+                 if other.startswith(name.split(':', 1)[0]))
+    if first != number or re.match(r'\s*[-+]?\d|:|none|default', name):
+        return f'avfoundation:{number}', None
+    return f'avfoundation:{name}', number
 
 
 def avfoundation_modes(device):
@@ -555,41 +672,78 @@ def _avfoundation_mode(modes, fps):
 CAMERA_WAIT_SECONDS = 20.0
 
 
-def _expect_first_picture(grab, spec):
-    """FFmpeg waits without end for a camera that sends nothing, which is what
-    a Mac does when the camera is not allowed. Stop, and say so."""
+def _expect_first_picture(ways, spec):
+    """A camera opened in the first of `ways` that gives a picture. FFmpeg
+    waits without end for a camera that sends nothing, which is what a Mac
+    does when the camera is not allowed. Stop then, and say so."""
+    allow = (' Allow the camera for Terminal (or whatever started this) in '
+             'System Settings > Privacy & Security > Camera, then quit and '
+             'restart that app.' if spec.startswith('avfoundation:') else '')
+    state = {'grab': None, 'closed': False, 'left': list(ways)}
     began = threading.Event()
     gave_up = threading.Event()
+    lock = threading.Lock()
+
+    def open_next():
+        with lock:
+            if state['closed']:
+                raise RuntimeError('The camera was closed.')
+            grab = state['grab'] = state['left'].pop(0)()
+            first.proc = grab.proc
+        return grab
 
     def watch():
-        if not began.wait(CAMERA_WAIT_SECONDS) and grab.proc.poll() is None:
-            gave_up.set()
-            grab.proc.terminate()
-
-    threading.Thread(target=watch, daemon=True, name='v7-camera-watch').start()
-    allow = (' On a Mac, allow it for Terminal (or whatever started this) in '
-             'System Settings > Privacy & Security > Camera, then restart '
-             'that app.' if spec.startswith('avfoundation:') else '')
+        deadline = time.monotonic()+CAMERA_WAIT_SECONDS
+        while not began.wait(.1):
+            if time.monotonic() >= deadline:
+                gave_up.set()
+                with lock:
+                    if state['grab'] is not None:
+                        state['grab'].proc.terminate()
+                return
 
     def first(*args):
-        try:
-            frame = grab()
-        except RuntimeError as exc:
-            if began.is_set():
-                raise
+        if began.is_set():
+            return state['grab']()
+        reasons = []
+        while True:
+            try:
+                frame = state['grab']()
+            except RuntimeError as exc:
+                if state['closed']:
+                    raise
+                if gave_up.is_set():
+                    raise RuntimeError(
+                        f'The camera sent no picture for '
+                        f'{CAMERA_WAIT_SECONDS:g} s.{allow}') from exc
+                reason = short_ffmpeg_error(
+                    '\n'.join(str(exc).split('\n')[1:]) or str(exc))
+                if reason not in reasons:
+                    reasons.append(reason)
+                # "Cannot use <camera>": macOS says no, whatever the mode.
+                denied = 'Failed to create AV capture input device' in reason
+                if state['left'] and not denied:
+                    state['grab'].close()
+                    open_next()
+                    continue
+                began.set()
+                raise RuntimeError(
+                    'The camera did not start. FFmpeg says: '+
+                    '; '.join(reasons)+'.'+(allow if denied else '')) from exc
             began.set()
-            if not gave_up.is_set():
-                raise RuntimeError(f'The camera did not start: {exc}') from exc
-            raise RuntimeError('The camera sent no picture for '
-                               f'{CAMERA_WAIT_SECONDS:g} s.{allow}') from exc
-        began.set()
-        return frame
+            return frame
 
     def close():
+        with lock:
+            state['closed'] = True
+            grab = state['grab']
         began.set()
-        grab.close()
+        if grab is not None:
+            grab.close()
 
-    first.proc, first.close, first.paced = grab.proc, close, grab.paced
+    first.close, first.paced = close, True
+    open_next()
+    threading.Thread(target=watch, daemon=True, name='v7-camera-watch').start()
     return first
 
 

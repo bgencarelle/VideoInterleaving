@@ -139,7 +139,7 @@ step "Installing Python packages (the first time can take some minutes)"
 # --- 4. The V8 library ---
 step "Building the V8 library"
 V8="ready"
-if ! "$PROJECT_DIR/scripts/build_v8.sh"; then
+if ! "$PROJECT_DIR/scripts/build_v8.sh" --no-pull; then
     V8="not ready (V7 is not affected)"
     problem "V8 is not ready: see the messages under 'Building the V8 library', and docs/V8.md"
 fi

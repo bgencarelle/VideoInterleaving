@@ -422,6 +422,26 @@ def _probe_stream_types(text):
     return found or None
 
 
+# A stream that has sent nothing for this long will not start by itself.
+STREAM_WAIT_SECONDS = 20.0
+
+
+class _NoSoundtrack(RuntimeError):
+    """The stream has pictures and no sound."""
+
+
+def _end_process(proc):
+    """Stop FFmpeg for certain: one that is left behind keeps the stream's
+    port, and the next start would find it in use."""
+    if proc.poll() is None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=2)
+
+
 class SharedVideoAudioSource:
     """One FFmpeg demux/clock feeding the video and embedded-audio paths.
 
@@ -458,25 +478,28 @@ class SharedVideoAudioSource:
         if not ffmpeg or not ffprobe:
             raise RuntimeError('FFmpeg and ffprobe are required for embedded '
                                'video audio capture.')
+        # A stream is opened once, by the FFmpeg that reads it: some accept one
+        # reader only, and asking first costs seconds. _launch finds out
+        # whether it has sound.
         # JSON, not csv: csv output varies between FFmpeg versions and with
         # stream side data ("video," for a rotated or HDR clip, extra lines
         # for programs), and a misread list refuses a good file.
         probe = [ffprobe, '-v', 'error', '-show_entries',
-                 'stream=codec_type', '-of', 'json']
-        if is_stream:
-            probe += ['-rw_timeout', '10000000']
-        probe.append(source)
-        try:
-            result = subprocess.run(
-                probe, capture_output=True, text=True, encoding='utf-8',
-                errors='replace', timeout=15, check=False)
-        except subprocess.TimeoutExpired as exc:
-            raise RuntimeError('Timed out checking the video soundtrack.') from exc
-        if result.returncode:
-            detail = (result.stderr or '').strip()
-            raise RuntimeError('Could not inspect the video soundtrack.'+
-                               (f'\n{detail}' if detail else ''))
-        stream_types = _probe_stream_types(result.stdout or '')
+                 'stream=codec_type', '-of', 'json', source]
+        stream_types = {'video', 'audio'}
+        if not is_stream:
+            try:
+                result = subprocess.run(
+                    probe, capture_output=True, text=True, encoding='utf-8',
+                    errors='replace', timeout=15, check=False)
+            except subprocess.TimeoutExpired as exc:
+                raise RuntimeError(
+                    'Timed out checking the video soundtrack.') from exc
+            if result.returncode:
+                detail = (result.stderr or '').strip()
+                raise RuntimeError('Could not inspect the video soundtrack.'+
+                                   (f'\n{detail}' if detail else ''))
+            stream_types = _probe_stream_types(result.stdout or '')
         if stream_types is None:
             # The list could not be read at all: do not refuse the file on
             # that; FFmpeg itself reports a source it cannot play.
@@ -535,7 +558,12 @@ class SharedVideoAudioSource:
             os.mkfifo(self.video_path)
             if self.has_audio:
                 os.mkfifo(self.audio_path)
-            grab = self._launch(start)
+            try:
+                grab = self._launch(start)
+            except _NoSoundtrack:
+                self.has_audio = False
+                self.buffer = self.clock_match = None
+                grab = self._launch(start)
         except BaseException:
             self.errors.close()
             self._temporary.cleanup()
@@ -585,33 +613,78 @@ class SharedVideoAudioSource:
         seek) the first picture waits until the soundtrack has refilled to
         its usual level, so the two resume together as they start together.
         """
-        from tools.v7_capture import CaptureEndOfStream, _read_ppm
+        from tools.v7_capture import (CaptureEndOfStream, _read_ppm,
+                                      short_ffmpeg_error)
 
         start = max(0.0, float(start or 0.0))
         tail = (start > 0 or not self._loop) and not self._is_live
         opened = []
         proc = None
+        ready = threading.Event()
+        seen = threading.Event()        # the first picture
+        gave_up = []                    # why FFmpeg stopped before it began
+        self.errors.seek(0)
+        self.errors.truncate()
+
+        def watch():
+            """A FIFO opens only when FFmpeg opens its end. One that quits
+            before, or waits for a stream that sends nothing, would leave the
+            sender waiting for ever: stop it, and let go of the FIFO."""
+            deadline = time.monotonic()+STREAM_WAIT_SECONDS
+            silent = f'The stream sent no picture for {STREAM_WAIT_SECONDS:g} s.'
+            while not ready.wait(.05):
+                if proc.poll() is None:
+                    if not self._is_stream or time.monotonic() < deadline:
+                        continue
+                    gave_up.append(silent)
+                    _end_process(proc)
+                elif not gave_up:
+                    gave_up.append('')
+                for path in ((self.video_path, self.audio_path)
+                             if self.has_audio else (self.video_path,)):
+                    try:
+                        os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+                    except OSError:
+                        pass            # nobody waits there
+            if (self._is_stream and not gave_up and
+                    not seen.wait(max(0.0, deadline-time.monotonic())) and
+                    proc.poll() is None):
+                gave_up.append(silent)
+                _end_process(proc)
+
         try:
             proc = subprocess.Popen(
                 self._command(start), stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=self.errors, bufsize=0)
             # Each FIFO open rendezvous with FFmpeg's matching output open.
             # Open in command order; FFmpeg opens all outputs before encoding.
+            threading.Thread(target=watch, daemon=True,
+                             name='v7-source-start').start()
             opened.append(os.open(self.video_path, os.O_RDONLY))
             if self.has_audio:
                 opened.append(os.open(self.audio_path, os.O_RDONLY))
+            ready.set()
+            if gave_up:
+                self.errors.seek(0)
+                detail = self.errors.read().decode(
+                    'utf-8', errors='replace').strip()
+                if (self.has_audio and "'0:a:0'" in detail and
+                        'matches no streams' in detail):
+                    raise _NoSoundtrack(detail)
+                raise RuntimeError('FFmpeg could not open the video. '+
+                                   (gave_up[0] or short_ffmpeg_error(detail)))
             video_pipe = os.fdopen(opened[0], 'rb', buffering=0)
             audio_pipe = (os.fdopen(opened[1], 'rb', buffering=0)
                           if self.has_audio else None)
         except BaseException:
+            ready.set()
             for descriptor in opened:
                 try:
                     os.close(descriptor)
                 except OSError:
                     pass
-            if proc is not None and proc.poll() is None:
-                proc.terminate()
-                proc.wait(timeout=2)
+            if proc is not None:
+                _end_process(proc)
             raise
         stop = threading.Event()
         with self._close_lock:
@@ -619,9 +692,7 @@ class SharedVideoAudioSource:
                 video_pipe.close()
                 if audio_pipe is not None:
                     audio_pipe.close()
-                if proc.poll() is None:
-                    proc.terminate()
-                    proc.wait(timeout=2)
+                _end_process(proc)
                 raise RuntimeError('shared video capture is closed')
             self._launch_id += 1
             launch_id = self._launch_id
@@ -654,6 +725,7 @@ class SharedVideoAudioSource:
                 pass
             try:
                 frame = _read_ppm(video_pipe)
+                seen.set()
                 return (self._picture_for_sound(frame) if self.has_audio
                         else frame)
             except RuntimeError as exc:
@@ -672,7 +744,8 @@ class SharedVideoAudioSource:
                     self.errors.seek(0)
                     detail = self.errors.read().decode(
                         'utf-8', errors='replace').strip()
-                message = f'FFmpeg shared video capture failed: {exc}'
+                message = (gave_up[0] if gave_up else
+                           f'FFmpeg shared video capture failed: {exc}')
                 if detail:
                     message += f'\n{detail}'
                 raise RuntimeError(message) from exc

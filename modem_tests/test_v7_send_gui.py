@@ -1147,9 +1147,8 @@ class SenderGuiTests(unittest.TestCase):
 
         for modifier in (SenderKeyStub.MOD_CONTROL, 8):
             with self.subTest(modifier=modifier):
-                gui.edit_buffer = 'old-url'
-                clipboard = Mock(
-                    return_value='https://example.test/clip.mp4')
+                gui.edit_buffer = 'old-path'
+                clipboard = Mock(return_value='/films/clip.mp4')
                 glfw = SimpleNamespace(
                     PRESS=SenderKeyStub.PRESS,
                     REPEAT=SenderKeyStub.REPEAT,
@@ -1170,13 +1169,98 @@ class SenderGuiTests(unittest.TestCase):
                 gui._on_key(glfw, window, glfw.KEY_V, 0, glfw.PRESS, modifier)
 
                 self.assertEqual(gui.edit_buffer,
-                                 'https://example.test/clip.mp4')
+                                 '/films/clip.mp4')
                 clipboard.assert_called_once_with(None)
                 gui._on_key(glfw, None, glfw.KEY_ENTER, 0,
                             glfw.PRESS, modifier)
                 self.assertEqual(gui.settings['video_source'],
-                                 'https://example.test/clip.mp4')
+                                 '/films/clip.mp4')
                 gui.editing = True
+
+    def test_a_stream_has_its_own_source_and_field(self):
+        gui = OpenSenderGui(self.devices)
+        gui.settings.update(device=3, source='video', video_source='/x.mp4')
+        shown = gui._visible_fields()
+        self.assertIn('video_source', shown)
+        self.assertNotIn('stream_url', shown)
+        gui._assign('source', 'stream')
+        shown = gui._visible_fields()
+        self.assertNotIn('video_source', shown)
+        self.assertIn('stream_url', shown)
+        self.assertIn('video_live', shown)
+        with self.assertRaisesRegex(ValueError, 'Paste the address'):
+            build_command(gui.settings, self.devices, self.sd)
+        gui.settings['stream_url'] = 'example.test/x'
+        with self.assertRaisesRegex(ValueError, 'starts with https'):
+            build_command(gui.settings, self.devices, self.sd)
+        gui.settings.update(stream_url=' rtsp://cam.test/1 ', video_live=True)
+        command = build_command(gui.settings, self.devices, self.sd)
+        self.assertEqual(command[command.index('--source')+1], 'video')
+        self.assertEqual(command[command.index('--video-source')+1],
+                         'rtsp://cam.test/1')
+        self.assertIn('--video-live', command)
+        # The file is still there when the source goes back to it.
+        gui._assign('source', 'video')
+        command = build_command(gui.settings, self.devices, self.sd)
+        self.assertEqual(command[command.index('--video-source')+1], '/x.mp4')
+        self.assertNotIn('--video-live', command)
+
+    def test_an_address_in_the_file_field_becomes_the_stream(self):
+        gui = OpenSenderGui(self.devices)
+        gui.settings.update(source='video', video_source='/x.mp4')
+        gui.selected, gui.editing = 'video_source', True
+        gui.edit_buffer = 'https://example.test/live.m3u8'
+        gui._finish_edit()
+        self.assertEqual((gui.settings['source'], gui.settings['stream_url'],
+                          gui.settings['video_source']),
+                         ('stream', 'https://example.test/live.m3u8', '/x.mp4'))
+
+    def test_a_dropped_file_or_address_chooses_its_source(self):
+        gui = OpenSenderGui(self.devices)
+        gui.settings['source'] = 'camera'
+        gui._on_drop(None, ['/films/a.mp4'])
+        self.assertEqual((gui.settings['source'], gui.settings['video_source']),
+                         ('video', '/films/a.mp4'))
+        gui._on_drop(None, ['https://example.test/a.m3u8'])
+        self.assertEqual((gui.settings['source'], gui.settings['stream_url']),
+                         ('stream', 'https://example.test/a.m3u8'))
+
+    def test_a_saved_address_moves_to_the_stream_field(self):
+        target = dict(OpenSenderGui(self.devices).settings)
+        _restore_sender_settings(target, {
+            'source': 'video', 'video_source': 'https://example.test/a.mp4',
+            'video_live': True})
+        self.assertEqual((target['source'], target['stream_url'],
+                          target['video_source'], target['video_live']),
+                         ('stream', 'https://example.test/a.mp4', '', True))
+
+    def _click(self, gui, hit, glfw):
+        rect = gui.hits[hit]
+        glfw.get_cursor_pos = lambda _window: (rect[2]-3, (rect[1]+rect[3])/2)
+        gui._on_mouse(glfw, None, glfw.MOUSE_BUTTON_LEFT, glfw.PRESS, 0)
+
+    def test_paste_button_and_copying_the_whole_message(self):
+        gui = OpenSenderGui(self.devices)
+        gui.settings['source'] = 'stream'
+        copied = []
+        glfw = SimpleNamespace(
+            MOUSE_BUTTON_LEFT=1, MOUSE_BUTTON_RIGHT=2, PRESS=1, REPEAT=2,
+            KEY_C=67, KEY_ESCAPE=256, MOD_CONTROL=2, MOD_SUPER=8,
+            get_version=lambda: (3, 4, 0),
+            get_clipboard_string=lambda _w: ' https://example.test/a.m3u8\n',
+            set_clipboard_string=lambda _w, text: copied.append(text))
+        gui._canvas((960, 720))
+        self._click(gui, 'paste:stream_url', glfw)
+        self.assertEqual(gui.settings['stream_url'],
+                         'https://example.test/a.m3u8')
+        gui.page = 'live'
+        gui.notice = gui.failure = 'The camera did not start. '+'word '*200
+        gui._canvas((960, 720))
+        self.assertGreater(len(gui._footer_lines(960)[0]), 2)
+        self._click(gui, 'copy_notice', glfw)
+        gui._on_key(glfw, None, glfw.KEY_C, 0, glfw.PRESS, glfw.MOD_SUPER)
+        self.assertEqual(copied, [gui.failure]*2)
+        self.assertEqual(gui.page, 'live')
 
     def test_right_click_pastes_into_video_source_field(self):
         gui = OpenSenderGui(self.devices)
@@ -1772,8 +1856,8 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
 
     def _gui(self, **settings):
         gui = OpenSenderGui(self.devices)
-        gui.settings.update(device=3, source='video',
-                            video_source='clip.mp4', **settings)
+        gui.settings.update({'device': 3, 'source': 'video',
+                             'video_source': 'clip.mp4', **settings})
         return gui
 
     def _click(self, gui, key):
@@ -1799,7 +1883,8 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
         from tools.v7_send_gui import BOOL_FIELDS
         seen = set()
         # Some switches hide others, so cover them over two states.
-        for state in ({}, {'luma_adjust': False, 'pixel_encode': False}):
+        for state in ({}, {'luma_adjust': False, 'pixel_encode': False},
+                      {'source': 'stream'}):
             for dest in BOOL_FIELDS:
                 gui = self._gui(**state)
                 if dest not in gui._visible_fields():
@@ -1947,7 +2032,8 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
         before = (
             'output_mode', 'wav_path', 'channels', 'rate', 'frames', 'seconds',
             'source_passes', 'rotation', 'mirror', 'luma_adjust_linear',
-            'device', 'source', 'video_source', 'preview', 'video_live',
+            'device', 'source', 'video_source', 'stream_url', 'preview',
+            'video_live',
             'camera', 'screen_target', 'source_audio', 'source_audio_device',
             'source_audio_input_side', 'source_audio_gain',
             'source_audio_delay_ms', 'capture_fps', 'profile',

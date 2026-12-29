@@ -99,7 +99,8 @@ SOURCE_CHOICES = (
     ('VideoInterleaving local output', 'local'),
     ('Camera', 'camera'),
     ('Screen', 'screen'),
-    ('Video file / stream', 'video'),
+    ('Video file', 'video'),
+    ('Video stream (URL)', 'stream'),
     ('Test pattern', 'test'),
     ('Mouse-follow', 'mouse-follow'),
 )
@@ -187,13 +188,19 @@ FIELD_HELP = {
     'brightness': 'Live source brightness multiplier. 1.0 is neutral.',
     'gamma': 'Live source gamma; 1.0 is neutral.',
     'capture_fps': 'Choose a frame rate reported by the capture source, or leave it at Source default.',
-    'video_source': 'Choose a video with Browse, type a path or URL, or drop a file on the window.',
+    'video_source': 'Choose a video with Browse, type its path, or drop a file on the window.',
+    'stream_url': ('The address of a video stream or of a video on the web: '
+                   'http(s), HLS (.m3u8), rtsp, rtmp, srt, udp. Copy it, then '
+                   'press Paste. It must be the video itself, not a web page '
+                   'that shows it.'),
     'preview': ('In the window: the Live page shows the captured source or '
                 'the encoder input. Pop-out window: the same picture in a '
                 'separate window that can be moved and resized; it follows '
                 'pause and seek. Use the receiver to inspect the decoded '
                 'output.'),
-    'video_live': 'Treat an HTTP(S) video URL as a live stream rather than a looping clip.',
+    'video_live': ('For an http(s) address: On for a broadcast that never '
+                   'ends, Off for a clip, which then repeats. The other kinds '
+                   'of address are always live.'),
     'camera': 'Choose a camera discovered from the host capture devices.',
     'screen_target': 'Choose the monitor or screen capture device. Discovery runs only when you open this picker.',
     'ffmpeg_input': ('Optional custom FFmpeg input for a camera or display. '
@@ -286,7 +293,8 @@ FIELD_LABELS = {
     'gamma': 'Gamma',
     'screen_target': 'Screen / display',
     'preview': 'Preview',
-    'video_live': 'Treat URL as live',
+    'stream_url': 'Stream URL',
+    'video_live': 'Live broadcast',
     'camera': 'Camera',
     'ffmpeg_input': 'FFmpeg input',
     'mono_video_side': 'Mono video output',
@@ -505,6 +513,20 @@ def is_file_source(settings):
     return not _is_stream_url(video_source)
 
 
+def _is_address(text):
+    from tools.v7_capture import _is_stream_url
+    return _is_stream_url(str(text or '').strip())
+
+
+def _stream_as_video(settings):
+    """The settings as the sender knows them: a stream is a video source with
+    an address. In the window the two are apart, each with its own field."""
+    if settings.get('source') != 'stream':
+        return settings
+    return {**settings, 'source': 'video',
+            'video_source': str(settings.get('stream_url') or '').strip()}
+
+
 def resume_position(resume, video_source):
     """Where Start resumes this file, or 0 for the beginning.
 
@@ -572,8 +594,8 @@ SAVED_SETTING_FIELDS = (
     'source', 'profile', 'mono_video_side', 'source_audio',
     'source_audio_input_side', 'source_audio_gain',
     'source_audio_delay_ms', 'speed', 'encode_filter', 'brightness', 'gamma',
-    'capture_fps', 'video_source', 'preview', 'video_live', 'camera',
-    'preview_stage',
+    'capture_fps', 'video_source', 'stream_url', 'preview', 'video_live',
+    'camera', 'preview_stage',
     'ffmpeg_input', 'screen_backend', 'screen_target', 'region',
     'capture_width', 'capture_filter', 'perceptual_resize',
     'perceptual_detail_strength', 'dct_encode', 'dct_sharpen',
@@ -642,6 +664,11 @@ def _restore_sender_settings(target, saved):
                 target[key] = value
         elif value is None or isinstance(value, (str, int, float, bool)):
             target[key] = value
+    if (target.get('source') == 'video' and
+            _is_address(target.get('video_source'))):
+        # A stream used to share the video file's field.
+        target.update(source='stream', video_source='',
+                      stream_url=target['video_source'])
     if saved.get('preview') == 'external':
         # The external player became the pop-out window.
         target['preview'] = 'popout'
@@ -1192,6 +1219,14 @@ def validate_settings(settings, devices, sd_module=None, audio_devices=()):
     offline = output_mode == 'export'
     if device is None and not offline:
         raise ValueError('Select an audio output device before starting.')
+    if settings.get('source') == 'stream':
+        address = str(settings.get('stream_url') or '').strip()
+        if not address:
+            raise ValueError('Paste the address of the video stream.')
+        if not _is_address(address):
+            raise ValueError('A stream address starts with https://, http://, '
+                             'rtsp://, rtmp://, srt:// or udp://.')
+        settings = _stream_as_video(settings)
     source = settings.get('source')
     if source not in dict(SOURCE_CHOICES).values():
         raise ValueError('Choose a capture source before starting.')
@@ -1223,7 +1258,8 @@ def validate_settings(settings, devices, sd_module=None, audio_devices=()):
         raise ValueError('Offline export supports video files and test sources.')
     if offline and source == 'test' and not (frames or seconds):
         raise ValueError('Test export needs a packet or duration limit.')
-    if passes and (source != 'video' or settings.get('video_live', False)):
+    if passes and (source != 'video' or
+                   _is_address(settings.get('video_source'))):
         raise ValueError('Source passes requires a local video file.')
     rotation = _integer_setting(settings.get('rotation', 0), 'Rotation', 0)
     if rotation not in (0, 90, 180, 270):
@@ -1421,7 +1457,7 @@ def validate_settings(settings, devices, sd_module=None, audio_devices=()):
 
     video_source = str(settings.get('video_source', '')).strip()
     if source == 'video' and not video_source:
-        raise ValueError('Set a video file path or stream URL.')
+        raise ValueError('Set a video file path.')
     raw_ffmpeg_input = str(settings.get('ffmpeg_input', '')).strip()
     ffmpeg_input = (raw_ffmpeg_input
                     if (source == 'camera' or
@@ -1808,6 +1844,7 @@ class SenderGui:
     SETUP_TOP = TOOLBAR+6
     TRANSPORT_HEIGHT = 36
     LOG_LINE = 18
+    COPY_WIDTH = 42                     # room for "Copy" beside the last line
     LIVE_FIELDS = LIVE_FIELDS
     # Not signalled on the wire: the receiver must be set the same.
     MATCH_FIELDS = ('aspect_layout',)
@@ -1819,11 +1856,11 @@ class SenderGui:
     SECTIONS = (
         ('Live controls', LIVE_FIELDS),
         ('Send', ('output_mode', 'device', 'wav_path', 'source',
-                  'video_source', 'camera', 'screen_target', 'profile',
+                  'video_source', 'stream_url', 'video_live', 'camera', 'screen_target', 'profile',
                   'mono_video_side', 'preview', 'source_audio',
                   'source_audio_device', 'source_audio_input_side')),
         ('Playback', ('source_passes', 'frames', 'seconds', 'rotation',
-                      'mirror', 'video_live')),
+                      'mirror')),
         ('Sound details', ('channels', 'rate', 'speed', 'source_audio_gain',
                            'source_audio_delay_ms')),
         ('Capture details', ('capture_fps', 'aspect_layout', 'screen_backend',
@@ -1843,7 +1880,7 @@ class SenderGui:
     # Cell widths in grid columns: long values take the whole line, a few
     # take two cells, everything else (numbers, short pickers, on/off) one.
     FULL_WIDTH_FIELDS = (
-        'camera', 'screen_target', 'profile',
+        'camera', 'screen_target', 'profile', 'stream_url',
         'source_audio_device', 'ffmpeg_input', 'region',
         'pixel_detail', 'pixel_grid',
     )
@@ -1910,6 +1947,7 @@ class SenderGui:
             'gamma': '1',
             'capture_fps': '',
             'video_source': '',
+            'stream_url': '',
             'preview': 'off',
             'preview_stage': 'resized',
             'video_live': False,
@@ -1980,6 +2018,7 @@ class SenderGui:
         self.preview_reader_error_reported = False
         self.stop_requested = False
         self.close_when_stopped = False
+        self._copied_at = -10.0
         self.failure = None              # why the last sender stopped by itself
         self.sender_device_lost = False
         self.dirty = True
@@ -2185,9 +2224,10 @@ class SenderGui:
                 return
         elif dest == 'capture_fps':
             try:
+                settings = _stream_as_video(self.settings)
                 self.capture_choice_cache[dest] = enumerate_capture_fps(
-                    self.settings['source'], self.settings.get('camera'),
-                    self.settings.get('video_source', ''))
+                    settings['source'], settings.get('camera'),
+                    settings.get('video_source', ''))
             except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                 self.capture_choice_cache[dest] = _fps_choices(())
                 self.notice = f'Capture-rate discovery failed: {exc}'
@@ -2568,9 +2608,11 @@ class SenderGui:
         text, color, wrap = self._footer_content()
         small = _font(13)
         if wrap:
-            lines = _wrapped(text, small, width-28)[:2] or ['']
+            # Why the sender stopped is shown whole.
+            most = 8 if text == self.failure else 2
+            lines = _wrapped(text, small, width-28-self.COPY_WIDTH)[:most] or ['']
         else:
-            lines = [_fit(text, small, width-28)]
+            lines = [_fit(text, small, width-28-self.COPY_WIDTH)]
         return lines, color
 
     def _footer_height(self, width):
@@ -2590,7 +2632,7 @@ class SenderGui:
                 self.settings.get('dct_encode') and self.settings.get('luma_adjust')
                 and not self.settings.get('pixel_encode')) or
              dest == 'video_source' and source != 'video' or
-            dest == 'video_live' and source != 'video' or
+            dest in ('stream_url', 'video_live') and source != 'stream' or
             dest == 'camera' and source != 'camera' or
             dest == 'screen_target' and source != 'screen' or
             dest == 'ffmpeg_input' and source not in ('camera', 'screen') or
@@ -2646,7 +2688,8 @@ class SenderGui:
             dest in ('source_audio_gain', 'source_audio_delay_ms') and not (
                 self.settings['profile'] in MONO_PROFILES and
                 self.settings['source_audio'] != 'off') or
-            dest == 'capture_width' and source not in ('screen', 'video', 'mouse-follow'))]
+            dest == 'capture_width' and source not in (
+                'screen', 'video', 'stream', 'mouse-follow'))]
         # The chosen kernel's own parameters follow its row.
         return [shown for dest in fields for shown in (
             [dest, *self._kernel_param_fields()] if dest == 'dct_kernel'
@@ -3764,8 +3807,14 @@ class SenderGui:
         if commit:
             previous = self.settings.get(dest)
             self.settings[dest] = self.edit_buffer
-            if dest == 'video_source':
+            if dest in ('video_source', 'stream_url'):
+                self.settings[dest] = self.edit_buffer.strip()
                 self.capture_choice_cache.pop('capture_fps', None)
+            if dest == 'video_source' and _is_address(self.edit_buffer):
+                self._use_stream(self.edit_buffer)
+                self.settings[dest] = previous
+                self.editing = False
+                return
             try:
                 if self.process is not None and dest in LIVE_FIELDS:
                     self._send_live_tone_update()
@@ -3777,6 +3826,19 @@ class SenderGui:
                 self.settings[dest] = previous
                 self.notice = str(exc)
         self.editing = False
+        self.dirty = True
+
+    def _use_stream(self, address):
+        """Send this address: the source becomes the stream."""
+        self.settings['stream_url'] = str(address).strip()
+        if self.settings.get('source') != 'stream':
+            self._assign('source', 'stream')
+        self.capture_choice_cache.pop('capture_fps', None)
+        self.selected = 'stream_url'
+        self.notice = ('Stream address set.' if _is_address(address) else
+                       'That is not a stream address: it starts with '
+                       'https://, rtsp:// or the like.')
+        self._persist_preferences()
         self.dirty = True
 
     def _open_source_picker(self):
@@ -3921,14 +3983,16 @@ class SenderGui:
             draw.text((right-24, top+7), '▾', font=small,
                       fill=(80, 100, 114) if locked else (134, 169, 188))
             edge = right-28
-        if dest in ('video_source', 'wav_path'):
+        if dest in ('video_source', 'wav_path', 'stream_url'):
             browse = (right-78, top+4, right-6, bottom-4)
             draw.rounded_rectangle(
                 browse, radius=4, fill=(20, 36, 46) if locked else (30, 58, 76),
                 outline=(48, 68, 82) if locked else (75, 111, 132), width=1)
-            draw.text((browse[0]+10, top+8), 'Browse', font=small,
+            draw.text((browse[0]+(14 if dest == 'stream_url' else 10), top+8),
+                      'Paste' if dest == 'stream_url' else 'Browse', font=small,
                       fill=(110, 128, 142) if locked else (229, 239, 246))
-            self.hits['browse:'+dest] = browse
+            self.hits[('paste:' if dest == 'stream_url' else 'browse:')+
+                      dest] = browse
             edge = browse[0]-8
             field_right = browse[0]-4
         if (dest in self.MATCH_FIELDS and
@@ -4271,6 +4335,10 @@ class SenderGui:
         for index, line in enumerate(lines):
             draw.text((14, footer_top+8+index*17), line, font=small,
                       fill=color)
+        copied = time.monotonic()-self._copied_at < 2.0
+        draw.text((width-46, footer_top+8), 'Copied' if copied else 'Copy', font=small,
+                  fill=(147, 206, 169) if copied else (134, 169, 188))
+        self.hits['copy_notice'] = (0, footer_top, width, height)
         return image
 
     def _on_mouse(self, glfw, window, button, action, _mods):
@@ -4346,6 +4414,21 @@ class SenderGui:
                         self._assign('wav_path', path)
                 except (OSError, RuntimeError) as exc:
                     self.notice = str(exc)
+        elif hit == 'copy_notice':
+            self._copy_notice(glfw, window)
+        elif hit == 'paste:stream_url':
+            if self.process is not None:
+                self.notice = 'Settings are locked while the sender is running.'
+            else:
+                try:
+                    text = _clipboard_text(glfw, window).strip()
+                except Exception as exc:
+                    self.notice = f'Clipboard paste failed: {exc}'
+                else:
+                    if text:
+                        self._use_stream(text)
+                    else:
+                        self.notice = 'The clipboard holds no text.'
         elif hit == 'browse:video_source':
             if self.process is not None:
                 self.notice = 'Settings are locked while the sender is running.'
@@ -4386,6 +4469,17 @@ class SenderGui:
             self.dropdown = None
         self.dirty = True
 
+    def _copy_notice(self, glfw, window):
+        """All of the message at the bottom, also what did not fit there."""
+        text = self._footer_content()[0]
+        try:
+            glfw.set_clipboard_string(window, text)
+        except Exception as exc:
+            self.notice = f'Copying failed: {exc}'
+        else:
+            self._copied_at = time.monotonic()
+        self.dirty = True
+
     def _paste_clipboard(self, glfw, window):
         try:
             self.edit_buffer += _clipboard_text(glfw, window)
@@ -4410,6 +4504,10 @@ class SenderGui:
             elif key == glfw.KEY_V and mods & paste_modifiers:
                 self._paste_clipboard(glfw, window)
             self.dirty = True
+            return
+        if key == glfw.KEY_C and mods & (glfw.MOD_CONTROL |
+                                         getattr(glfw, 'MOD_SUPER', 0)):
+            self._copy_notice(glfw, window)
             return
         if key == glfw.KEY_ESCAPE:
             if self.dropdown is not None:
@@ -4512,7 +4610,14 @@ class SenderGui:
         self.dirty = True
 
     def _on_drop(self, _window, paths):
-        if paths and self.settings.get('source') == 'video':
+        if paths and self.process is not None:
+            self.notice = 'Settings are locked while the sender is running.'
+            self.dirty = True
+        elif paths and _is_address(paths[0]):
+            self._use_stream(paths[0])
+        elif paths:
+            if self.settings.get('source') != 'video':
+                self._assign('source', 'video')
             self.settings['video_source'] = paths[0]
             self.capture_choice_cache.pop('capture_fps', None)
             self.selected = 'video_source'

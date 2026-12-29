@@ -783,6 +783,7 @@ class ReceiverGui:
         self.chroma_mode = RECOMMENDED_CHROMA_MODE
         self.dither = True
         self.pixel_display = False
+        self._copy_text, self._copied_at = '', -10.0
         self.grain_seed = 0
         self.grain_cells = (1.0, 1.0)
         self.last_dct_viewport_size = None
@@ -1907,6 +1908,26 @@ class ReceiverGui:
         for line_index, line in enumerate(lines):
             draw.text((14, footer_top+8+line_index*17), line, fill=color,
                       font=small)
+        self._render_copy(draw, small, footer_top, width, height,
+                          self._footer_content()[0])
+
+    def _render_copy(self, draw, small, top, width, height, text):
+        """The message line can be clicked: that copies all of it."""
+        self._copy_text = text
+        copied = time.monotonic()-self._copied_at < 2.0
+        draw.text((width-46, top+8), 'Copied' if copied else 'Copy',
+                  fill=(147, 206, 169) if copied else (134, 169, 188),
+                  font=small)
+        self.hits['copy_notice'] = (0, top, width, height)
+
+    def _copy_notice(self, glfw, window):
+        try:
+            glfw.set_clipboard_string(window, self._copy_text)
+        except Exception as exc:
+            self.notice = f'Copying failed: {exc}'
+        else:
+            self._copied_at = time.monotonic()
+        self.dirty = True
 
     def _render_cell(self, draw, small, index, rect):
         if self.fields[index].kind == 'bool':
@@ -2144,10 +2165,11 @@ class ReceiverGui:
             if input_error:
                 detail = (f'INPUT DEVICE LOST · {input_error} · '
                           'holding last good picture')
-            draw.text((14, footer_top+11), _fit_text(detail, small, width-28),
+            draw.text((14, footer_top+11), _fit_text(detail, small, width-84),
                       fill=(255, 182, 132) if input_error else
                       (147, 206, 169) if self.started else
                       (189, 203, 214), font=small)
+            self._render_copy(draw, small, footer_top+3, width, height, detail)
 
     def _render_display_menu(self, image, draw, small):
         bounds = self._display_menu_bounds(image.size[0])
@@ -2457,9 +2479,9 @@ class ReceiverGui:
         text, color, wrap = self._footer_content()
         small = _font(13)
         if wrap:
-            lines = _text_lines(text, width-28, small)[:2] or ['']
+            lines = _text_lines(text, width-84, small)[:2] or ['']
         else:
-            lines = [_fit_text(text, small, width-28)]
+            lines = [_fit_text(text, small, width-84)]
         return lines, color
 
     def _footer_height(self, width):
@@ -2511,6 +2533,8 @@ class ReceiverGui:
         elif hit == 'info_tab':
             self.page, self.dropdown = 'info', None
             self.display_menu_open = False
+        elif hit == 'copy_notice':
+            self._copy_notice(glfw, window)
         elif hit == 'fullscreen':
             self._toggle_fullscreen(glfw, window)
         elif hit == 'image_only':
@@ -2603,6 +2627,10 @@ class ReceiverGui:
 
     def _on_key(self, glfw, window, key, _scancode, action, mods):
         if action not in (glfw.PRESS, glfw.REPEAT):
+            return
+        if (not self.editing and key == glfw.KEY_C and
+                mods & (glfw.MOD_CONTROL | getattr(glfw, 'MOD_SUPER', 0))):
+            self._copy_notice(glfw, window)
             return
         if self.image_only and key == glfw.KEY_F:
             # Fullscreen is its own switch: the picture stays image-only.
