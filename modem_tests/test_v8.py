@@ -404,18 +404,47 @@ class LiveToolTests(unittest.TestCase):
                                       r'linear|perceptual|capture-filter)')
 
     def test_the_window_adds_no_ripples(self):
-        """V8's sharp picture is pixels; reconstruction is not for them."""
+        """V8's picture is pixels: on the larger grid it must not ring."""
         from tools.v7_gl_viewer import dct_reconstruct_planes
         edge = np.full((80, 104), -.9, np.float32)
         edge[:, 50:] = .9
         colour = np.zeros((40, 52), np.float32)
-        for plane, shown in zip((edge, colour, colour), dct_reconstruct_planes(
-                (edge, colour, colour), '4x', edge='on', chroma='guided',
-                finished=True)):
-            np.testing.assert_array_equal(shown, plane)
+        for mode, scale in (('off', 1), ('2x', 2), ('4x', 4)):
+            shown = dct_reconstruct_planes((edge, colour, colour), mode,
+                                           edge='on', chroma='guided',
+                                           finished=True)
+            for plane, big in zip((edge, colour, colour), shown):
+                self.assertEqual(big.shape, tuple(scale*n for n in plane.shape))
+            luma = shown[0]
+            np.testing.assert_allclose(luma[:, :49*scale], -.9, atol=1e-5)
+            np.testing.assert_allclose(luma[:, 51*scale:], .9, atol=1e-5)
+            np.testing.assert_allclose(shown[1], 0, atol=1e-5)
+        window = dct_reconstruct_planes((edge, colour, colour), 'viewport',
+                                        (640, 480), finished=True)[0]
+        self.assertLessEqual(float(np.abs(window).max()), .9+1e-5)
         hard = dct_reconstruct_planes((edge, colour, colour), 'pixel',
                                       finished=True)[0]
         np.testing.assert_allclose(hard[::8, ::8], edge, atol=1e-5)
+
+    def test_the_preview_is_the_picture_that_is_coded(self):
+        """The sender window's "Encoder input" has the size, the shape and the
+        look of what the receiver gets over clean sound."""
+        rows, cols = np.mgrid[:480, :640]
+        rgb = np.stack([cols*255//639, rows*255//479,
+                        128+100*np.sin(cols/40)], 2).astype(np.uint8)
+        code = v7.aspect_wire_code((640, 480))
+        sender, receiver = v8.Sender(1e6), v8.Receiver()
+        for tones in ((1.0, 1.0), (1.2, 1.4)):
+            sent = v8.Source(rgb, code, *tones).planes()
+            sound = sender.packet(rgb, v8.pack_details(code, 0), *tones)
+            got = receiver.picture(np.concatenate(
+                [np.zeros(200), sound, np.zeros(200)]), 200, 1.0)
+            self.assertEqual(tuple(p.shape for p in sent), got.shapes)
+            at = 0
+            for plane in sent:
+                part = got.values[at:at+plane.size].reshape(plane.shape)
+                at += plane.size
+                self.assertLess(np.abs((part+1)*127.5-plane).mean(), 4)
 
     def test_sender_window_says_what_v8_uses(self):
         from tools import v7_send_gui as gui

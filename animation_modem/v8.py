@@ -20,7 +20,7 @@ from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
-VERSION = 5                      # must match VERSION in native/v8/src/lib.rs
+VERSION = 6                      # must match VERSION in native/v8/src/lib.rs
 PACKET = 3920
 META = 5
 # Loop details take turns, one kind per packet (V7 hides them in its checksum).
@@ -85,6 +85,10 @@ def library(may_build=True):
                     if not path.exists():
                         raise
             lib = ctypes.CDLL(str(path))
+            lib.v8_version.restype = ctypes.c_uint32
+            if lib.v8_version() != VERSION:
+                raise V8Unavailable('The V8 library is from another version: '
+                                    'run ./scripts/build_v8.sh')
             pointer, size, real = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_float
             for name, result, arguments in (
                     ('v8_version', ctypes.c_uint32, ()),
@@ -92,8 +96,12 @@ def library(may_build=True):
                     ('v8_sender_free', None, (pointer,)),
                     ('v8_sender_open', ctypes.c_int32, (pointer, ctypes.c_uint32)),
                     ('v8_send', ctypes.c_int32,
-                     (pointer, pointer, size, size, real, real, pointer,
-                      real, pointer, pointer)),
+                     (pointer, pointer, pointer, real, pointer, pointer)),
+                    ('v8_source_new', pointer,
+                     (pointer, size, size, real, real, ctypes.c_uint32)),
+                    ('v8_source_free', None, (pointer,)),
+                    ('v8_source_planes', ctypes.c_int32,
+                     (pointer, ctypes.c_uint32, pointer, pointer)),
                     ('v8_sender_error', size, (pointer, pointer, size)),
                     ('v8_receiver_new', pointer, ()),
                     ('v8_receiver_free', None, (pointer,)),
@@ -103,9 +111,6 @@ def library(may_build=True):
                       size, pointer, pointer, pointer))):
                 function = getattr(lib, name)
                 function.restype, function.argtypes = result, arguments
-            if lib.v8_version() != VERSION:
-                raise V8Unavailable('The V8 library is from another version: '
-                                    'run ./scripts/build_v8.sh')
             _library = lib
         return _library
 
@@ -157,6 +162,43 @@ def unpack_details(raw):
                    raw[3] << 8 | raw[4])
 
 
+class Source:
+    """A picture made ready for one aspect's packets: shrunk most of the way,
+    toned, in YCbCr. Never changes, so threads may share it."""
+
+    def __init__(self, rgb, aspect_code, brightness=1.0, gamma=1.0):
+        self._source = None
+        rgb = np.ascontiguousarray(rgb, np.uint8)
+        if rgb.ndim != 3 or rgb.shape[2] != 3 or min(rgb.shape[:2]) < 8:
+            raise ValueError('V8 needs an RGB picture of at least 8x8')
+        self._lib = library()
+        self.aspect = int(aspect_code) & 7
+        self._source = self._lib.v8_source_new(
+            _address(rgb), rgb.shape[0], rgb.shape[1], brightness, gamma, self.aspect)
+        if not self._source:
+            raise RuntimeError('V8 could not shrink the picture')
+
+    def __del__(self):
+        if self._source:
+            self._lib.v8_source_free(self._source)
+            self._source = None
+
+    def planes(self):
+        """The picture that is coded, before any coding: brightness and two
+        half-size colour planes, bytes, YCbCr as in JPEG."""
+        room = np.empty(self._lib.v8_most_pixels(), np.uint8)
+        shape = np.zeros(2, np.uint32)
+        if self._lib.v8_source_planes(self._source, self.aspect, _address(room),
+                                      _address(shape)):
+            raise RuntimeError('V8 could not shrink the picture')
+        rows, cols = (int(n) for n in shape)
+        planes, at = [], 0
+        for h, w in ((rows, cols), (rows//2, cols//2), (rows//2, cols//2)):
+            planes.append(room[at:at+h*w].reshape(h, w))
+            at += h*w
+        return planes
+
+
 class Sender:
     """Pictures in, packets out. Not for two threads at once."""
 
@@ -184,14 +226,16 @@ class Sender:
             self._fail()
 
     def packet(self, rgb, details, brightness=1.0, gamma=1.0):
-        rgb = np.ascontiguousarray(rgb, np.uint8)
-        if rgb.ndim != 3 or rgb.shape[2] != 3:
-            raise ValueError('V8 needs an RGB picture')
+        return self.send(Source(rgb, details[0] >> 5, brightness, gamma), details)
+
+    def send(self, source, details):
+        """``packet`` for a Source made for the aspect in ``details``."""
         meta = np.frombuffer(details, np.uint8)
+        if source.aspect != details[0] >> 5:
+            raise ValueError('the picture was made ready for another aspect')
         audio, info = np.empty(PACKET, np.float32), np.zeros(8, np.float32)
-        if self._lib.v8_send(self._sender, _address(rgb), rgb.shape[0], rgb.shape[1],
-                             brightness, gamma, _address(meta), self.budget_ms,
-                             _address(audio), _address(info)):
+        if self._lib.v8_send(self._sender, source._source, _address(meta),
+                             self.budget_ms, _address(audio), _address(info)):
             self._fail()
         self.info = {'plan': int(info[0]), 'bytes': tuple(int(n) for n in info[1:4]),
                      'tries': int(info[4]),

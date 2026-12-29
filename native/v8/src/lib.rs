@@ -21,7 +21,7 @@ use picture::Source;
 use pictures::{Compressor, Restorer};
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, from_raw_parts_mut}, time::Instant};
 
-pub const VERSION: u32 = 5;
+pub const VERSION: u32 = 6;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 
@@ -38,9 +38,9 @@ impl Sender {
     fn coder(&mut self, aspect: usize) -> usize {
         self.coders.iter().position(|x| x.0 == aspect).unwrap_or_else(|| { if self.coders.len() >= OPEN { self.coders.remove(0); } self.coders.push((aspect, Compressor::new(aspect))); self.coders.len() - 1 })
     }
-    fn packet(&mut self, rgb: &[u8], h: usize, w: usize, brightness: f32, gamma: f32, meta: &[u8], budget: f32, out: &mut [f32], info: &mut [f32]) -> Result<(), String> {
+    fn packet(&mut self, src: &Source, meta: &[u8], budget: f32, out: &mut [f32], info: &mut [f32]) -> Result<(), String> {
         let start = Instant::now(); let ms = move || start.elapsed().as_secs_f32() * 1e3; let aspect = (meta[0] >> 5) as usize; let coder = self.coder(aspect);
-        let src = Source::new(rgb, h, w, brightness, gamma, size(aspect, 0, STAGES - 1)); let c = self.coders[coder].1.picture(&src, &|share| ms() > budget * share)?;
+        let c = self.coders[coder].1.picture(src, &|share| ms() > budget * share)?;
         let mut data = vec![]; for (f, n) in c.stages.iter().zip(ROOM) { let end = data.len() + n; data.extend_from_slice(f); data.resize(end, 0); }
         let mut meta = meta.to_vec(); meta[0] = meta[0] & !12 | (c.plan as u8) << 2; let mut values = vec![0f32; 2 * CELLS]; for (&p, x) in self.l.places.iter().zip(self.grids.values(&data, &layout::coded(&meta))) { values[p as usize] = x; }
        send::packet(&self.f, &values, out); info[0] = c.plan as f32; for i in 0..STAGES { info[1 + i] = c.stages[i].len() as f32; } info[4] = c.tries as f32; info[5] = ms(); Ok(())
@@ -53,15 +53,40 @@ impl Sender {
 pub unsafe extern "C" fn v8_sender_open(s: *mut Sender, aspect: u32) -> i32 {
     let s = &mut *s; let k = s.coder(aspect as usize & 7); match s.coders[k].1.open() { Ok(()) => 0, Err(e) => { s.error = e; -1 } }
 }
-/// One picture to one packet. rgb: h x w x 3 bytes. meta: 5 bytes. budget: milliseconds it should
+/// One picture to one packet. src: made for the aspect that is in meta. meta: 5 bytes. budget: milliseconds it should
 /// take at most. out: 3,920 samples. info: plan, bytes of the three stages, tries, ms in all. 0, or -1.
 /// # Safety
 /// Every pointer covers what is said above.
 #[no_mangle]
-pub unsafe extern "C" fn v8_send(s: *mut Sender, rgb: *const u8, h: usize, w: usize, brightness: f32, gamma: f32, meta: *const u8, budget: f32, out: *mut f32, info: *mut f32) -> i32 {
-    let s = &mut *s; if h < 8 || w < 8 { s.error = "the picture is too small".into(); return -1; }
-    let r = catch_unwind(AssertUnwindSafe(|| s.packet(from_raw_parts(rgb, 3 * h * w), h, w, brightness, gamma, from_raw_parts(meta, META), budget, from_raw_parts_mut(out, PACKET), from_raw_parts_mut(info, 8))));
+pub unsafe extern "C" fn v8_send(s: *mut Sender, src: *const Source, meta: *const u8, budget: f32, out: *mut f32, info: *mut f32) -> i32 {
+    let s = &mut *s;
+    let r = catch_unwind(AssertUnwindSafe(|| s.packet(&*src, from_raw_parts(meta, META), budget, from_raw_parts_mut(out, PACKET), from_raw_parts_mut(info, 8))));
     match r { Ok(Ok(())) => 0, Ok(Err(e)) => { s.error = e; -1 } Err(_) => { s.error = "internal error".into(); s.coders.clear(); -1 } }
+}
+/// A source picture made ready for packets of one aspect: averaged down, toned, in YCbCr. It does not change after
+/// that, so any thread may read it. Null when it cannot be made.
+/// # Safety
+/// rgb: h x w x 3 bytes.
+#[no_mangle]
+pub unsafe extern "C" fn v8_source_new(rgb: *const u8, h: usize, w: usize, brightness: f32, gamma: f32, aspect: u32) -> *mut Source {
+    if h < 8 || w < 8 { return std::ptr::null_mut(); }
+    catch_unwind(AssertUnwindSafe(|| Box::into_raw(Box::new(Source::new(from_raw_parts(rgb, 3 * h * w), h, w, brightness, gamma, size(aspect as usize & 7, 0, STAGES - 1)))))).unwrap_or(std::ptr::null_mut())
+}
+/// # Safety
+/// `s` comes from v8_source_new and is not used again.
+#[no_mangle]
+pub unsafe extern "C" fn v8_source_free(s: *mut Source) { drop(Box::from_raw(s)); }
+/// The picture as V8 shrinks it, before any coding, for the sender's preview. aspect: as for v8_source_new. out:
+/// brightness then two half-size colour planes (YCbCr as in JPEG), v8_most_pixels() bytes at most. shape: height, width
+/// # Safety
+/// Every pointer covers what is said above.
+#[no_mangle]
+pub unsafe extern "C" fn v8_source_planes(src: *const Source, aspect: u32, out: *mut u8, shape: *mut u32) -> i32 {
+    catch_unwind(AssertUnwindSafe(|| {
+        let s = size(aspect as usize & 7, 0, STAGES - 1); let out = from_raw_parts_mut(out, s.0 * s.1 * 3 / 2); let mut at = 0;
+        for (p, d) in [1, 2, 2].into_iter().enumerate() { for x in (*src).plane(p, s.0 / d, s.1 / d) { out[at] = ((x + 1.0) * 127.5 + 0.5) as u8; at += 1; } }
+        from_raw_parts_mut(shape, 2).copy_from_slice(&[s.0 as u32, s.1 as u32]);
+    })).map_or(-1, |_| 0)
 }
 /// Copies the last error, cut to `room` bytes. -> its length
 /// # Safety

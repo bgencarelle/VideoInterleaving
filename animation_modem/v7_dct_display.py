@@ -12,6 +12,7 @@ from functools import lru_cache
 import math
 
 import numpy as np
+from PIL import Image
 from numba import njit
 from scipy.fft import dctn
 
@@ -185,6 +186,57 @@ def reconstruct_plane(plane, target_shape):
     return _synthesize(_basis(target_height, rows),
                        np.ascontiguousarray(block, dtype=np.float32),
                        _basis_rows(target_width, cols))
+
+
+@njit(cache=True, fastmath=True, nogil=True)
+def _hold(out, plane):
+    """Keep each enlarged sample between the darkest and brightest of the
+    received pixels around it."""
+    rows, cols = plane.shape
+    height, width = out.shape
+    low = np.empty((rows, cols), np.float32)
+    high = np.empty((rows, cols), np.float32)
+    for y in range(rows):
+        for x in range(cols):
+            a = b = plane[y, x]
+            for j in range(max(0, y-1), min(rows, y+2)):
+                for i in range(max(0, x-1), min(cols, x+2)):
+                    a = min(a, plane[j, i])
+                    b = max(b, plane[j, i])
+            low[y, x], high[y, x] = a, b
+    left = np.empty(width, np.int64)
+    right = np.empty(width, np.int64)
+    part = np.empty(width, np.float32)
+    for x in range(width):
+        at = min(max((x+.5)*cols/width-.5, 0.), cols-1.)
+        left[x] = int(at)
+        right[x] = min(left[x]+1, cols-1)
+        part[x] = at-left[x]
+    for y in range(height):
+        at = min(max((y+.5)*rows/height-.5, 0.), rows-1.)
+        top = int(at)
+        under = min(top+1, rows-1)
+        v = np.float32(at-top)
+        for x in range(width):
+            i, j, u = left[x], right[x], part[x]
+            a = ((low[top, i]*(1-u)+low[top, j]*u)*(1-v) +
+                 (low[under, i]*(1-u)+low[under, j]*u)*v)
+            b = ((high[top, i]*(1-u)+high[top, j]*u)*(1-v) +
+                 (high[under, i]*(1-u)+high[under, j]*u)*v)
+            out[y, x] = min(max(out[y, x], a), b)
+
+
+def reconstruct_pixels(plane, target_shape):
+    """``reconstruct_plane`` for a picture made of pixels (V8's). On the
+    cosine grid its hard edges ring as a mesh across the whole picture, so
+    this uses a filter with a short reach (Lanczos), held between the received
+    pixels: edges stay sharp and flat parts stay flat."""
+    plane = np.ascontiguousarray(plane, dtype=np.float32)
+    height, width = (int(value) for value in target_shape)
+    out = np.array(Image.fromarray(plane).resize(
+        (width, height), Image.Resampling.LANCZOS), dtype=np.float32, order='C')
+    _hold(out, plane)
+    return out
 
 
 def viewport_shapes(plane_shapes, viewport_size):

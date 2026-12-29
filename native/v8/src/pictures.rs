@@ -82,7 +82,7 @@ impl Compressor {
         let mut o = Compressed::default(); const LAST: usize = PLANS.len() - 1; let mut k = self.now; if self.fine >= RETRY && k > 0 { k -= 1; self.fine = 0; }
         let mut first = None;
         loop {
-            let s = &mut self.plan(k)?.stages[0]; let a = src.planes(s.size); let r = s.fit(&a, None, &|| late(0.4), &mut o.tries); let hurry = late(0.3);
+            let s = &mut self.plan(k)?.stages[0]; let a = src.lifted(s.size, 0); let r = s.fit(&a, None, &|| late(0.4), &mut o.tries); let hurry = late(0.3);
             match r {
                 Some((q, f)) if q < TOO_COARSE || k == LAST || hurry => { self.fine = if q < FINE { self.fine + 1 } else { 0 }; self.now = if hurry && q >= TOO_COARSE { (k + 1).min(LAST) } else { k }; first = Some(f); break; }
                 None if k == LAST => { self.now = k; break; }
@@ -95,7 +95,7 @@ impl Compressor {
         o.stages[0] = first.ok_or("the picture did not fit")?; let mut before = plan.decoders.picture(plan.aspect, k, 0, &o.stages[0], None).ok_or("a stage did not decode")?;
         for i in 1..STAGES {
             let part = [0.0, 0.7, 1.0][i]; if late(part) { break; }
-            let s = plan.stages[i].size; let from = enlarged(&before, s); let Some((_, f)) = plan.stages[i].fit(&src.planes(s), Some(&from), &|| late(part), &mut o.tries) else { break };
+            let s = plan.stages[i].size; let from = enlarged(&before, s); let Some((_, f)) = plan.stages[i].fit(&src.lifted(s, i), Some(&from), &|| late(part), &mut o.tries) else { break };
             if i + 1 < STAGES { let Some(p) = plan.decoders.picture(plan.aspect, k, i, &f, Some(&before)) else { break }; before = p; } o.stages[i] = f;
         }
         Ok(o)

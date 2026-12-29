@@ -15,6 +15,9 @@ from animation_modem import v7 as P
 from animation_modem import v8
 
 
+PREVIEW_SCALE = 3
+
+
 class V8Wire:
     """The mono-wire facts the live sender asks for."""
 
@@ -44,6 +47,16 @@ def _refuse(args):
                        ('pixel_encode', '--pixel-encode')):
         if getattr(args, name, False):
             raise ValueError(f'{text} does not apply to V8')
+
+
+def _preview(source):
+    """What goes into V8's coder, enlarged for the sender's window: the same
+    size of picture the receiver gets, so the two can be compared."""
+    planes = [Image.fromarray(plane) for plane in
+              source.planes()]
+    size = tuple(PREVIEW_SCALE*side for side in planes[0].size)
+    return Image.merge('YCbCr', [plane.resize(size, Image.Resampling.LANCZOS)
+                                 for plane in planes]).convert('RGB')
 
 
 def build(args, live):
@@ -97,10 +110,9 @@ def build(args, live):
         if isinstance(rgb, Image.Image):
             rgb = rgb.convert('RGB')
         rgb = np.ascontiguousarray(np.asarray(rgb, np.uint8))
-        value = SimpleNamespace(rgb=rgb, brightness=float(brightness),
-                                gamma=float(gamma))
+        value = v8.Source(rgb, aspect, float(brightness), float(gamma))
         if return_resized:
-            return value, aspect, live._dct_preview_image(rgb, brightness, gamma)
+            return value, aspect, _preview(value)
         return value, aspect
 
     def wire_audio(values, aspects, counter, source_indices, deferred_gains=None):
@@ -112,8 +124,8 @@ def build(args, live):
             details = v8.pack_details(aspect, index, loop, direction,
                                       turn=counter+offset)
             with lock:
-                packets.append(wire.stereo(sender.packet(
-                    value.rgb, details, value.brightness, value.gamma)))
+                packets.append(wire.stereo(sender.send(
+                    value, details)))
         return np.concatenate(packets)
 
     def warmup():

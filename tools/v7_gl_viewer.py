@@ -345,8 +345,9 @@ def dct_reconstruct_planes(planes, mode, viewport_size=None, edge=False,
     unchanged except with ``mode`` 'off', where they come back at the luma
     plane's size.
 
-    ``finished`` planes (V8's sharp picture) are pixels, not a spectrum, and come back as they
-    are, except in mode 'pixel': the window's filter enlarges them.
+    ``finished`` planes (V8's picture) are pixels, not a spectrum. They are
+    projected onto the larger grid too, held between the received pixels so
+    that nothing rings; ``edge`` and ``chroma`` do not apply to them.
     """
     if chroma not in CHROMA_MODES:
         raise ValueError(f'unknown colour detail mode {chroma!r}')
@@ -356,8 +357,22 @@ def dct_reconstruct_planes(planes, mode, viewport_size=None, edge=False,
     if not planes or any(plane.ndim != 2 or min(plane.shape) <= 0
                          for plane in planes):
         raise ValueError('DCT reconstruction needs non-empty 2-D planes')
-    if finished and mode != 'pixel':
+    if finished and mode == 'off':
         return planes
+    if finished and mode != 'pixel':
+        from animation_modem.v7_dct_display import (reconstruct_pixels,
+                                                    viewport_shapes)
+        if mode == 'viewport':
+            if viewport_size is None or len(viewport_size) != 2:
+                raise ValueError('viewport-size DCT reconstruction needs a size')
+            shapes = viewport_shapes(tuple(plane.shape for plane in planes),
+                                     viewport_size)
+        else:
+            scale = int(mode[:-1])
+            shapes = tuple((plane.shape[0]*scale, plane.shape[1]*scale)
+                           for plane in planes)
+        return tuple(reconstruct_pixels(plane, shape)
+                     for plane, shape in zip(planes, shapes))
     if mode == 'pixel':
         # The sent grid itself, as hard pixels; edge reconstruction does not
         # apply (nothing is interpolated).
