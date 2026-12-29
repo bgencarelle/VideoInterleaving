@@ -78,6 +78,23 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(picture.details.aspect_code, 1)
             self.assertLess(error(picture, self.sources[index]), 20)
 
+    def test_the_sender_knows_what_the_receiver_shows(self):
+        sender = v8.Sender(1e6)
+        self.assertIsNone(sender.shown())
+        for budget in (1e6, 0.0):           # with the finest detail, without
+            sender.budget_ms = budget
+            source = v8.Source(self.sources[0], 1)
+            packet = sender.send(source, v8.pack_details(1, 1))
+            got = self._read(packet)
+            shown = np.concatenate([p.ravel() for p in sender.shown()])
+            self.assertEqual(got.finest, budget > 0)
+            error = np.abs(shown/127.5-1-got.values)*127.5
+            self.assertLess(error.mean(), 0.7)
+            self.assertLess(np.quantile(error, .999), 3)
+            before = np.concatenate([p.ravel() for p in source.planes()])
+            if got.finest:                  # after coding, not before
+                self.assertGreater(np.abs(shown-before.astype(float)).mean(), .5)
+
     def test_every_packet_stands_alone(self):
         """A receiver that has seen others, in any order, reads each packet
         exactly as one that has seen nothing."""

@@ -29,11 +29,11 @@ pub const VERSION: u32 = 9;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 
-pub struct Sender { f: Format, l: Layout, grids: Grids, coders: Vec<(usize, Compressor)>, error: String }
+pub struct Sender { f: Format, l: Layout, grids: Grids, coders: Vec<(usize, Compressor)>, error: String, keep: bool, shown: Option<av1::Planes> }
 /// Aspects whose AV1 coders stay open.
 const OPEN: usize = 3;
 #[no_mangle]
-pub extern "C" fn v8_sender_new() -> *mut Sender { let f = Format::new(); let l = Layout::new(&f); Box::into_raw(Box::new(Sender { f, l, grids: Grids::new(), coders: vec![], error: String::new() })) }
+pub extern "C" fn v8_sender_new() -> *mut Sender { let f = Format::new(); let l = Layout::new(&f); Box::into_raw(Box::new(Sender { f, l, grids: Grids::new(), coders: vec![], error: String::new(), keep: false, shown: None })) }
 /// # Safety
 /// `s` comes from v8_sender_new and is not used again.
 #[no_mangle]
@@ -44,10 +44,10 @@ impl Sender {
     }
     fn packet(&mut self, src: &Source, meta: &[u8], budget: f32, out: &mut [f32], info: &mut [f32]) -> Result<(), String> {
         let start = Instant::now(); let ms = move || start.elapsed().as_secs_f32() * 1e3; let coder = self.coder((meta[0] >> 5) as usize);
-        let c = self.coders[coder].1.picture(src, &|share| ms() > budget * share)?;
+        self.coders[coder].1.keep = self.keep; let mut c = self.coders[coder].1.picture(src, &|share| ms() > budget * share)?;
         let mut data = c.base.clone(); data.resize(ROOM[0], 0); data.extend_from_slice(&c.finest); data.resize(ROOM[0] + ROOM[1], 0);
         let mut meta = meta.to_vec(); meta[0] = meta[0] & !PLAN | (c.plan as u8) << 2; let mut values = vec![0f32; 2 * CELLS]; for (&p, x) in self.l.places.iter().zip(self.grids.values(&data, &c.steps, &c.touches, &layout::coded(&meta))) { values[p as usize] = x; }
-        send::packet(&self.f, &values, out); for (o, x) in info.iter_mut().zip([c.plan as f32, c.base.len() as f32, c.finest.len() as f32, c.tries as f32, ms()]) { *o = x; } Ok(())
+        send::packet(&self.f, &values, out); for (o, x) in info.iter_mut().zip([c.plan as f32, c.base.len() as f32, c.finest.len() as f32, c.tries as f32, ms()]) { *o = x; } self.shown = c.shown.take(); Ok(())
     }
 }
 /// The plan's bits in the first byte of the details.
@@ -111,6 +111,16 @@ pub unsafe extern "C" fn v8_receiver_free(r: *mut Receiver) { drop(Box::from_raw
 /// Samples a receiver's planes can take, three together.
 #[no_mangle]
 pub extern "C" fn v8_most_pixels() -> usize { (0..8).map(|a| size(a, 0, FINEST)).map(|(h, w)| h * w * 3 / 2).max().unwrap() }
+/// The picture of the last packet as a receiver shows it when everything arrives, for the sender's preview.
+/// out, shape: as for v8_source_planes. keep: hold on to it from the next packet on (costs a little time). 0, or -1: there is none.
+/// # Safety
+/// `s` comes from v8_sender_new, out and shape are as large as said.
+#[no_mangle]
+pub unsafe extern "C" fn v8_sender_shown(s: *mut Sender, keep: i32, out: *mut u8, shape: *mut u32) -> i32 {
+    let s = &mut *s; s.keep = keep != 0; let Some(x) = &s.shown else { return -1 }; if out.is_null() { return -1; }
+    let n = x.h * x.w; let out = from_raw_parts_mut(out, x.data.len()); for (i, (o, &x)) in out.iter_mut().zip(&x.data).enumerate() { *o = (if i < n { (x as f32 / picture::LUMA).min(1023.0) } else { x as f32 } * (255.0 / 1023.0) + 0.5) as u8; }
+    *shape = x.h as u32; *shape.add(1) = x.w as u32; 0
+}
 /// One packet of sound to one picture. start, scale: where the header was found, in samples of `audio`, and
 /// how many of them make one 48 kHz sample. planes: brightness then two half-size colour planes, -1..1.
 /// info: height, width, noise next to signal (power), plan, start, scale, how much of the map's numbers got through

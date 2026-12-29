@@ -77,12 +77,14 @@ impl Stage {
 }
 /// The parts of one picture, ready for a packet: the base, the step of every value (detail.rs), and the finest detail
 /// (empty when there was no time for it).
-pub struct Compressed { pub plan: usize, pub base: Vec<u8>, pub steps: Vec<u8>, pub finest: Vec<u8>, pub touches: Vec<f32>, pub tries: u32 }
+pub struct Compressed { pub plan: usize, pub base: Vec<u8>, pub steps: Vec<u8>, pub finest: Vec<u8>, pub touches: Vec<f32>, pub tries: u32,
+    /// what a receiver makes of it when everything arrives (kept only when asked for)
+    pub shown: Option<Planes> }
 #[derive(Default)]
 struct Plan { stages: [Option<Stage>; KINDS], decoders: Decoders }
-pub struct Compressor { aspect: usize, plans: [Plan; PLANS.len()], now: usize, fine: u32 }
+pub struct Compressor { aspect: usize, plans: [Plan; PLANS.len()], now: usize, fine: u32, pub keep: bool }
 impl Compressor {
-    pub fn new(aspect: usize) -> Compressor { Compressor { aspect, plans: Default::default(), now: 0, fine: 0 } }
+    pub fn new(aspect: usize) -> Compressor { Compressor { aspect, plans: Default::default(), now: 0, fine: 0, keep: false } }
     /// Open everything now, so that the first pictures are not late.
     pub fn open(&mut self) -> Result<(), String> { for k in 0..PLANS.len() { for i in 0..KINDS { self.stage(k, i)?; } } Ok(()) }
     fn stage(&mut self, k: usize, i: usize) -> Result<&mut Stage, String> { let s = &mut self.plans[k].stages[i]; if s.is_none() { *s = Some(Stage::open(self.aspect, k, i)?); } Ok(s.as_mut().unwrap()) }
@@ -102,13 +104,13 @@ impl Compressor {
         Err("the picture did not fit".into())
     }
     pub fn picture(&mut self, src: &Source, late: &dyn Fn(f32) -> bool) -> Result<Compressed, String> {
-        let mut tries = 0; let (plan, base) = self.base(src, late, &mut tries)?;
+        let mut tries = 0; let keep = self.keep; let (plan, base) = self.base(src, late, &mut tries)?;
         let small = self.plans[plan].decoders.picture(self.aspect, plan, BASE, &base, None).ok_or("the base did not decode")?;
-        let s = size(self.aspect, plan, MAP); let big = enlarged(&small, s); let map = Map::new(&big, plan); let steps = detail::steps(&map, &src.planes(s), &big); let mut o = Compressed { plan, base, steps, finest: vec![], touches: vec![], tries };
-        if late(0.7) { return Ok(o); }
-        let known: Vec<_> = o.steps.iter().map(|&m| detail::sure(m)).collect(); let shown = detail::picture(&map, &big, &known).0; let s = self.stage(plan, FINEST)?; let from = enlarged(&shown, s.size);
+        let s = size(self.aspect, plan, MAP); let big = enlarged(&small, s); let map = Map::new(&big, plan); let steps = detail::steps(&map, &src.planes(s), &big); let mut o = Compressed { plan, base, steps, finest: vec![], touches: vec![], tries, shown: None };
+        let hurry = late(0.7); if hurry && !keep { return Ok(o); }
+        let known: Vec<_> = o.steps.iter().map(|&m| detail::sure(m)).collect(); let shown = detail::picture(&map, &big, &known).0; if hurry { o.shown = Some(shown); return Ok(o); } let s = self.stage(plan, FINEST)?; let from = enlarged(&shown, s.size);
         let full = src.planes(s.size);
-        if let Some((_, f)) = s.fit(&full, Some(&from), &|| late(1.0), &mut o.tries) { if let Some(done) = self.plans[plan].decoders.picture(self.aspect, plan, FINEST, &f, Some(&shown)) { o.touches = Touches::new(&done, plan).take(&full, &done); } o.finest = f; } Ok(o)
+        if let Some((_, f)) = s.fit(&full, Some(&from), &|| late(1.0), &mut o.tries) { if let Some(done) = self.plans[plan].decoders.picture(self.aspect, plan, FINEST, &f, Some(&shown)) { let t = Touches::new(&done, plan); o.touches = t.take(&full, &done); if keep { let mut done = done; t.put(&mut done, &o.touches); o.shown = Some(done); } } o.finest = f; } if keep && o.shown.is_none() { o.shown = Some(shown); } Ok(o)
     }
     /// For learn_detail.py: the squares of the numbers a picture of this plan would have to send.
     pub fn count(&mut self, src: &Source, plan: usize, sums: &mut [f64], n: &mut [f64]) -> Option<()> {

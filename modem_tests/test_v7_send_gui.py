@@ -1532,6 +1532,18 @@ class SenderGuiTests(unittest.TestCase):
         self.assertEqual(gui.settings['preview_stage'], 'source')
         self.assertIs(gui.preview_image, source)
 
+    def test_the_sent_pixels_are_offered_for_v8_only(self):
+        gui = OpenSenderGui(self.devices)
+        gui.page = 'live'
+        gui.settings.update(preview='window', preview_stage='sent')
+        gui._canvas((960, 720))
+        self.assertNotIn('preview_stage:sent', gui.hits)
+        self.assertEqual(gui._stage(), 'resized')
+        gui.settings['profile'] = 'v8-mono'
+        gui._canvas((960, 720))
+        self.assertIn('preview_stage:sent', gui.hits)
+        self.assertEqual(gui._stage(), 'sent')
+
     def test_preview_receiver_retains_both_stages_for_live_selection(self):
         gui = OpenSenderGui(self.devices)
         process = object()

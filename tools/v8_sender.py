@@ -15,9 +15,6 @@ from animation_modem import v7 as P
 from animation_modem import v8
 
 
-PREVIEW_SCALE = 3
-
-
 class V8Wire:
     """The mono-wire facts the live sender asks for."""
 
@@ -49,14 +46,16 @@ def _refuse(args):
             raise ValueError(f'{text} does not apply to V8')
 
 
-def _preview(source):
-    """What goes into V8's coder, enlarged for the sender's window: the same
-    size of picture the receiver gets, so the two can be compared."""
-    planes = [Image.fromarray(plane) for plane in
-              source.planes()]
-    size = tuple(PREVIEW_SCALE*side for side in planes[0].size)
-    return Image.merge('YCbCr', [plane.resize(size, Image.Resampling.LANCZOS)
-                                 for plane in planes]).convert('RGB')
+def _picture(planes):
+    """Brightness and half-size colour as the receiver's "Exact pixels" shows
+    them: each value a square, nothing smoothed. Marked, so that the preview
+    keeps it that way."""
+    planes = [Image.fromarray(plane) for plane in planes]
+    image = Image.merge('YCbCr', [
+        plane.resize(planes[0].size, Image.Resampling.NEAREST)
+        for plane in planes]).convert('RGB')
+    image.info['exact'] = '1'
+    return image
 
 
 def build(args, live):
@@ -87,6 +86,8 @@ def build(args, live):
     budget = 1e6 if getattr(args, 'write', None) else .5*1000/(P.PULSE_FPS*speed)
     sender = v8.Sender(budget)
     lock = threading.Lock()                  # the producer; warm-up before it
+    previewing = threading.Event()
+    sent = {}                                # packet number: its picture
     tone_controls = live.LiveToneControls(args.brightness, args.gamma)
     registry = live.K.open_registry(())
     kernel_controls = live.LiveKernelControls(registry, live.K.REFERENCE, {})
@@ -112,7 +113,9 @@ def build(args, live):
         rgb = np.ascontiguousarray(np.asarray(rgb, np.uint8))
         value = v8.Source(rgb, aspect, float(brightness), float(gamma))
         if return_resized:
-            return value, aspect, _preview(value)
+            sender.keep_shown()
+            previewing.set()
+            return value, aspect, _picture(value.planes())
         return value, aspect
 
     def wire_audio(values, aspects, counter, source_indices, deferred_gains=None):
@@ -126,6 +129,12 @@ def build(args, live):
             with lock:
                 packets.append(wire.stereo(sender.send(
                     value, details)))
+                if previewing.is_set():
+                    planes = sender.shown()
+                    if planes is not None:
+                        sent[counter+offset] = _picture(planes)
+                        while len(sent) > 64:       # nobody took them
+                            sent.pop(next(iter(sent)))
         return np.concatenate(packets)
 
     def warmup():
@@ -138,7 +147,8 @@ def build(args, live):
         wire_audio([value], [aspect], 1, [0])
 
     return SimpleNamespace(
-        v8=True, sender=sender, frame_values=frame_values,
+        v8=True, sent_picture=lambda counter: sent.pop(counter, None),
+        sender=sender, frame_values=frame_values,
         wire_audio=wire_audio, warmup=warmup, aspect_wire=None,
         audio_gain=audio_gain, chroma_sent_for=lambda code: None,
         clip_aware=False, clip_aware_values=None, dct_options={},

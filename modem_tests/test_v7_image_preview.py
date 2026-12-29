@@ -20,8 +20,8 @@ from animation_modem import v7                                      # noqa: E402
 from tools import v7_live                                            # noqa: E402
 from tools import v7_image_preview                                    # noqa: E402
 from tools.v7_image_preview import ImagePreviewWorker                # noqa: E402
-from tools.v7_preview_protocol import (HEADER, pack_preview_datagram,  # noqa: E402
-                                       parse_preview_datagram)
+from tools.v7_preview_protocol import (Joiner, pack_preview_datagram,  # noqa: E402
+                                       parse_preview_datagram, split_message)
 
 
 TARGET = .1521/np.sqrt(1+10**(v7.CLOCK_REL_DB/10))
@@ -64,31 +64,53 @@ class ImagePreviewTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'unknown image preview stage'):
             pack_preview_datagram(1, 0, 1, 'encoded', b'jpeg-data')
 
-    def test_high_detail_preview_datagram_stays_under_the_hard_size_limit(self):
-        noisy = np.random.default_rng(73).integers(
-            0, 256, (320, 256, 3), dtype=np.uint8)
-        jpeg = v7_image_preview._preview_jpeg(Image.fromarray(noisy))
-        packet = pack_preview_datagram(1, 0, 1, 'source', jpeg)
-
-        self.assertLessEqual(len(jpeg), v7_image_preview._MAX_JPEG_BYTES)
-        self.assertLessEqual(len(packet), v7_image_preview._MAX_DATAGRAM_BYTES)
-        self.assertEqual(len(packet), len(jpeg)+HEADER.size)
-
     def test_preview_datagrams_fit_the_macos_udp_limit(self):
         # macOS rejects a UDP datagram over net.inet.udp.maxdgram (9216 by
         # default) with EMSGSIZE; the sender GUI showed "Errno 40".
         macos_default_limit = 9216
-        self.assertLessEqual(v7_image_preview._MAX_DATAGRAM_BYTES,
-                             macos_default_limit)
         rng = np.random.default_rng(5)
-        for width, height in ((256, 144), (256, 192), (240, 320), (320, 240)):
-            # Pixel-level detail: the worst case for a JPEG of this size.
-            blocks = rng.integers(0, 256, (height//2, width//2, 3),
-                                  dtype=np.uint8).repeat(2, 0).repeat(2, 1)
+        for width, height in ((200, 112), (256, 320), (1280, 720)):
+            noisy = rng.integers(0, 256, (height, width, 3), dtype=np.uint8)
             with self.subTest(size=(width, height)):
-                jpeg = v7_image_preview._preview_jpeg(Image.fromarray(blocks))
-                packet = pack_preview_datagram(1, 0, 1, 'source', jpeg)
-                self.assertLessEqual(len(packet), macos_default_limit)
+                message = pack_preview_datagram(
+                    1, 0, 1, 'source',
+                    v7_image_preview._preview_bytes(Image.fromarray(noisy)))
+                pieces = split_message(message)
+                self.assertGreater(len(pieces), 1)
+                self.assertLessEqual(max(map(len, pieces)), macos_default_limit)
+                joiner = Joiner()
+                rng.shuffle(pieces)
+                *early, last = [joiner.feed(piece) for piece in pieces]
+                self.assertEqual(set(early), {None})
+                self.assertEqual(last, message)
+
+    def test_a_message_with_a_lost_piece_is_dropped(self):
+        joiner = Joiner()
+        first, second = (split_message(bytes([mark])*20000) for mark in (1, 2))
+        self.assertIsNone(joiner.feed(first[0]))
+        self.assertIsNone(joiner.feed(first[2]))
+        self.assertEqual([joiner.feed(piece) for piece in second][-1],
+                         b'\2'*20000)
+        self.assertEqual(joiner.feed(b'small'), b'small')
+
+    def test_the_pictures_of_the_wire_arrive_without_loss(self):
+        noisy = Image.fromarray(np.random.default_rng(73).integers(
+            0, 256, (112, 200, 3), dtype=np.uint8))
+        for exact in (False, True):
+            if exact:
+                noisy.info['exact'] = '1'
+            with Image.open(BytesIO(
+                    v7_image_preview._preview_bytes(noisy))) as image:
+                image.load()
+                shown = image.convert('RGB')
+            np.testing.assert_array_equal(np.asarray(shown), np.asarray(noisy))
+            large = v7_image_preview.fit_picture(shown, (650, 400))
+            if exact:                       # squares of 3 x 3, nothing else
+                self.assertEqual(large.size, (600, 336))
+                np.testing.assert_array_equal(
+                    np.asarray(large)[1::3, 1::3], np.asarray(noisy))
+            else:
+                self.assertEqual(large.size, (650, 364))
 
     def test_worker_publishes_latest_stage_image_over_loopback(self):
         source = Image.new('RGB', (640, 480), (90, 120, 150))
@@ -101,13 +123,13 @@ class ImagePreviewTests(unittest.TestCase):
             worker.submit(41, 3, source, source)
             worker.submit(42, 4, source, source)
             deadline = time.monotonic()+4
-            newest = {}
+            newest, joiner = {}, Joiner()
             while time.monotonic() < deadline:
                 try:
-                    packet, _address = receiver.recvfrom(65507)
+                    packet = joiner.feed(receiver.recvfrom(65507)[0])
                 except socket.timeout:
                     continue
-                parsed = parse_preview_datagram(packet)
+                parsed = parse_preview_datagram(packet or b'')
                 if parsed is not None and parsed[0] == 42:
                     newest[parsed[3]] = parsed
                     if set(newest) == {'source', 'resized'}:
@@ -118,8 +140,7 @@ class ImagePreviewTests(unittest.TestCase):
                 self.assertGreater(parsed[2], 0)
                 self.assertEqual(parsed[3], stage)
                 with Image.open(BytesIO(parsed[4])) as image:
-                    self.assertLessEqual(image.width, 256)
-                    self.assertLessEqual(image.height, 320)
+                    self.assertEqual(image.size, (640, 480))
         finally:
             worker.close()
             receiver.close()
@@ -154,7 +175,7 @@ class ImagePreviewTests(unittest.TestCase):
     def test_slow_image_renderer_keeps_only_the_latest_bounded_job(self):
         entered = threading.Event()
         release = threading.Event()
-        original = v7_image_preview._preview_jpeg
+        original = v7_image_preview._preview_bytes
 
         def slow_encode(frame):
             entered.set()
@@ -168,7 +189,7 @@ class ImagePreviewTests(unittest.TestCase):
         worker = ImagePreviewWorker(receiver.getsockname()[1])
         frame = Image.new('RGB', (80, 96), (20, 30, 40))
         try:
-            with mock.patch.object(v7_image_preview, '_preview_jpeg',
+            with mock.patch.object(v7_image_preview, '_preview_bytes',
                                    slow_encode):
                 worker.start()
                 worker.submit(50, 1, frame, frame)

@@ -2018,6 +2018,9 @@ def _run_send_session(args):
             audio, frames, source_audio, audio_delay,
             mono_wire.carrier_index, output_rate, audio_gain)
 
+    # What the receiver makes of a packet, for the preview (V8 only).
+    sent_picture = getattr(encoder, 'sent_picture', None) or (lambda _counter: None)
+
     def encode_batch(frames, aspects, counter, deferred_gains=None, stamps=None):
         if stamps is not None:
             with P.send_stamps({index: (loop, way) for index, loop, way in stamps}):
@@ -2209,8 +2212,9 @@ def _run_send_session(args):
                                                     else None))
                 stamps = []
                 preview_frames = (
-                    tuple((counter+index, aspects[index], frame)
-                          for index, frame in enumerate(preview_images))
+                    tuple((counter+index, aspects[index],
+                           (*images, sent_picture(counter+index)))
+                          for index, images in enumerate(preview_images))
                     if image_preview_port is not None else ())
                 batches.put((counter, record_sound(audio, len(frames)),
                              stats, preview_frames))
@@ -2233,8 +2237,9 @@ def _run_send_session(args):
                                             stamps=(stamps if len(stamps) == len(frames)
                                                     else None))
                 preview_frames = (
-                    tuple((counter+index, aspects[index], frame)
-                          for index, frame in enumerate(preview_images))
+                    tuple((counter+index, aspects[index],
+                           (*images, sent_picture(counter+index)))
+                          for index, images in enumerate(preview_images))
                     if image_preview_port is not None else ())
                 batches.put((counter, record_sound(audio, len(frames)),
                              stats, preview_frames))
@@ -2577,10 +2582,10 @@ def _run_send_session(args):
                         if preview_worker is not None:
                             handoff_ns = time.monotonic_ns()
                             frame_counter, aspect, values = preview_frames[index]
-                            source_image, resized_image = values
+                            source_image, resized_image, sent_image = values
                             preview_worker.submit(
                                 frame_counter, aspect, source_image,
-                                resized_image, handoff_ns)
+                                resized_image, handoff_ns, sent_image)
                         offset += count
                 else:
                     # sounddevice requires a C-contiguous interleaved buffer;
@@ -2592,10 +2597,10 @@ def _run_send_session(args):
                     if preview_worker is not None:
                         handoff_ns = time.monotonic_ns()
                         for frame_counter, aspect, images in preview_frames:
-                            source_image, resized_image = images
+                            source_image, resized_image, sent_image = images
                             preview_worker.submit(
                                 frame_counter, aspect, source_image,
-                                resized_image, handoff_ns)
+                                resized_image, handoff_ns, sent_image)
                 if args.log and not args.no_log:
                     print({
                         'sent_through_frame': (

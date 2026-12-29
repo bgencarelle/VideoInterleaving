@@ -103,6 +103,8 @@ def library(may_build=True):
                     ('v8_source_planes', ctypes.c_int32,
                      (pointer, ctypes.c_uint32, pointer, pointer)),
                     ('v8_sender_error', size, (pointer, pointer, size)),
+                    ('v8_sender_shown', ctypes.c_int32,
+                     (pointer, ctypes.c_int32, pointer, pointer)),
                     ('v8_receiver_new', pointer, ()),
                     ('v8_receiver_free', None, (pointer,)),
                     ('v8_most_pixels', size, ()),
@@ -111,6 +113,8 @@ def library(may_build=True):
                       size, pointer, pointer, pointer)),
                     ('v8_find', ctypes.c_int32,
                      (pointer, pointer, size, ctypes.c_double, pointer))):
+                if name == 'v8_sender_shown' and not hasattr(lib, name):
+                    continue            # built before the preview had it
                 function = getattr(lib, name)
                 function.restype, function.argtypes = result, arguments
             _library = lib
@@ -164,6 +168,14 @@ def unpack_details(raw):
                    raw[3] << 8 | raw[4])
 
 
+def _split(room, rows, cols):
+    planes, at = [], 0
+    for h, w in ((rows, cols), (rows//2, cols//2), (rows//2, cols//2)):
+        planes.append(room[at:at+h*w].reshape(h, w))
+        at += h*w
+    return planes
+
+
 class Source:
     """A picture made ready for one aspect's packets: shrunk most of the way,
     toned, in YCbCr. Never changes, so threads may share it."""
@@ -194,11 +206,7 @@ class Source:
                                       _address(shape)):
             raise RuntimeError('V8 could not shrink the picture')
         rows, cols = (int(n) for n in shape)
-        planes, at = [], 0
-        for h, w in ((rows, cols), (rows//2, cols//2), (rows//2, cols//2)):
-            planes.append(room[at:at+h*w].reshape(h, w))
-            at += h*w
-        return planes
+        return _split(room, rows, cols)
 
 
 class Sender:
@@ -226,6 +234,23 @@ class Sender:
         """Prepare an aspect before its first picture is due."""
         if self._lib.v8_sender_open(self._sender, int(aspect_code) & 7):
             self._fail()
+
+    def keep_shown(self, keep=True):
+        """Hold on to what ``shown`` gives, from the next packet on."""
+        if hasattr(self._lib, 'v8_sender_shown'):
+            self._lib.v8_sender_shown(self._sender, bool(keep), None, None)
+
+    def shown(self):
+        """The last packet's picture as a receiver has it when everything
+        arrives, as ``Source.planes`` gives the one before coding. None
+        without ``keep_shown``."""
+        room = np.empty(self._lib.v8_most_pixels(), np.uint8)
+        shape = np.zeros(2, np.uint32)
+        if (not hasattr(self._lib, 'v8_sender_shown') or
+                self._lib.v8_sender_shown(self._sender, True, _address(room),
+                                          _address(shape))):
+            return None
+        return _split(room, *(int(n) for n in shape))
 
     def packet(self, rgb, details, brightness=1.0, gamma=1.0):
         return self.send(Source(rgb, details[0] >> 5, brightness, gamma), details)

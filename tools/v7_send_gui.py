@@ -29,7 +29,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.v7_preview_protocol import parse_preview_datagram
+from tools.v7_preview_protocol import (Joiner, parse_preview_datagram,
+                                       split_message)
 from animation_modem import v7_kernels
 # What an untouched GUI sends is what a sender with no switches sends.
 from tools.v7_send_defaults import (GUI_DEFAULT_PROFILE, NESTED_BASE_PROFILES,
@@ -153,7 +154,8 @@ PREVIEW_CHOICES = (
     ('In the window', 'window'),
     ('Pop-out window', 'popout'),
 )
-PREVIEW_STAGE_LABELS = (('source', 'Source'), ('resized', 'Encoder input'))
+PREVIEW_STAGE_LABELS = (('source', 'Source'), ('resized', 'Encoder input'),
+                        ('sent', 'Sent pixels'))
 MONO_VIDEO_SIDE_CHOICES = (
     ('Left output · right stays clear', 'left'),
     ('Right output · left stays clear', 'right'),
@@ -194,7 +196,8 @@ FIELD_HELP = {
                    'press Paste. It must be the video itself, not a web page '
                    'that shows it.'),
     'preview': ('In the window: the Live page shows the captured source or '
-                'the encoder input. Pop-out window: the same picture in a '
+                'the encoder input and, for V8, the pixels sent. '
+                'Pop-out window: the same picture in a '
                 'separate window that can be moved and resized; it follows '
                 'pause and seek. Use the receiver to inspect the decoded '
                 'output.'),
@@ -682,7 +685,7 @@ def _restore_sender_settings(target, saved):
         target['preview'] = ('window' if image else
                              'popout' if saved.get('video_preview') is True
                              else 'off')
-    if target.get('preview_stage') not in ('source', 'resized'):
+    if target.get('preview_stage') not in dict(PREVIEW_STAGE_LABELS):
         target['preview_stage'] = 'resized'
     if (target.get('profile') in ('adaptive-mono-nested', 'adaptive-stereo-nested')
             and saved.get('adaptive_sample_revision') != 1):
@@ -3297,16 +3300,23 @@ class SenderGui:
         self.events.put(('popout_exit', (process, message)))
         self._wake()
 
+    def _stage(self):
+        """The picture shown. Only V8 can say what its packets hold."""
+        stage = self.settings.get('preview_stage', 'resized')
+        return ('resized' if stage == 'sent' and
+                self.settings.get('profile') != V8_PROFILE else stage)
+
     def _forward_popout(self, stage=None):
         """Send the newest picture of the selected stage to the pop-out."""
-        selected = self.settings.get('preview_stage', 'resized')
+        selected = self._stage()
         address, channel = self._popout_address, self._preview_socket
         newest = self.preview_datagrams.get(selected)
         if (stage not in (None, selected) or address is None or
                 channel is None or newest is None):
             return
         try:
-            channel.sendto(newest[1], address)
+            for datagram in split_message(newest[1]):
+                channel.sendto(datagram, address)
         except OSError:
             pass                          # the next picture follows shortly
 
@@ -3434,7 +3444,7 @@ class SenderGui:
                     preview_socket = socket.socket(socket.AF_INET,
                                                    socket.SOCK_DGRAM)
                     preview_socket.setsockopt(socket.SOL_SOCKET,
-                                              socket.SO_RCVBUF, 256*1024)
+                                              socket.SO_RCVBUF, 1024*1024)
                     preview_socket.bind(('127.0.0.1', 0))
                     preview_socket.settimeout(.2)
                 except OSError as exc:
@@ -3530,6 +3540,7 @@ class SenderGui:
             })))
             self._wake()
 
+        joiner = Joiner()
         while (self.process is process and
                self._preview_socket is preview_socket):
             try:
@@ -3541,7 +3552,10 @@ class SenderGui:
                 return
             newest_by_stage = {}
 
-            def remember(candidate):
+            def remember(datagram):
+                candidate = joiner.feed(datagram)
+                if candidate is None:
+                    return
                 parsed_candidate = parse_preview_datagram(candidate)
                 if parsed_candidate is None:
                     return
@@ -3605,7 +3619,7 @@ class SenderGui:
                                int(handoff_ns))
                 self.preview_stage_frames[stage] = image_state
                 self.preview_error = None
-                if stage == self.settings.get('preview_stage', 'resized'):
+                if stage == self._stage():
                     (self.preview_image, self.preview_counter,
                      self.preview_aspect, self.preview_handoff_ns) = image_state
                     self.preview_stage = stage
@@ -4072,13 +4086,16 @@ class SenderGui:
         return '  ·  '.join(facts)
 
     def _render_stage_buttons(self, draw, small, left, top, limit):
-        """The Source / Encoder input switch; returns where it ends."""
+        """The Source / Encoder input / Sent pixels switch; returns where it ends."""
         for stage, label in PREVIEW_STAGE_LABELS:
+            if (stage == 'sent' and
+                    self.settings.get('profile') != V8_PROFILE):
+                continue
             right = left+int(_width(small, label))+20
             if right > limit:
                 break
             rect = (left, top, right, top+24)
-            active = self.settings.get('preview_stage') == stage
+            active = self._stage() == stage
             draw.rounded_rectangle(
                 rect, radius=4, fill=(42, 78, 99) if active else (17, 29, 39),
                 outline=(94, 143, 168) if active else (48, 73, 90))
@@ -4170,7 +4187,7 @@ class SenderGui:
                           fill=(183, 201, 214))
             return
 
-        from PIL import ImageOps
+        from tools.v7_image_preview import fit_picture
         panel = (gutter, area_top, width-gutter, max(area_top+40, bottom))
         draw.rounded_rectangle(panel, radius=6, fill=(12, 21, 29),
                                outline=(48, 73, 90))
@@ -4194,8 +4211,7 @@ class SenderGui:
         cached = getattr(self, '_thumbnail_cache', None)
         if (cached is None or cached[0] is not self.preview_image or
                 cached[1] != inner):
-            thumbnail = ImageOps.contain(self.preview_image, inner).convert(
-                'RGBA')
+            thumbnail = fit_picture(self.preview_image, inner).convert('RGBA')
             self._thumbnail_cache = (self.preview_image, inner, thumbnail)
         else:
             thumbnail = cached[2]
@@ -4399,7 +4415,7 @@ class SenderGui:
                 self._stop()
             else:
                 self._open_source_picker()
-        elif hit in ('preview_stage:source', 'preview_stage:resized'):
+        elif hit and hit.startswith('preview_stage:'):
             self._assign('preview_stage', hit.rsplit(':', 1)[1])
         elif hit in ('transport:play_pause', 'transport:restart'):
             self._transport(hit.split(':', 1)[1])

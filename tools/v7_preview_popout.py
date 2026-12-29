@@ -24,12 +24,13 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.v7_preview_protocol import parse_preview_datagram
+from tools.v7_preview_protocol import Joiner, parse_preview_datagram
 
 
 WINDOW_SIZE = (512, 640)
 BACKGROUND = (8, 14, 20)
-STAGE_NAMES = {'source': 'Source', 'resized': 'Encoder input'}
+STAGE_NAMES = {'source': 'Source', 'resized': 'Encoder input',
+               'sent': 'Sent pixels'}
 TITLE = 'V7 Sender · Preview'
 
 
@@ -72,12 +73,12 @@ class PopoutFrames:
 
     def compose(self, size):
         """The window contents: the picture scaled to fit, centred."""
-        from PIL import Image, ImageOps
+        from PIL import Image
+        from tools.v7_image_preview import fit_picture
         size = (max(1, int(size[0])), max(1, int(size[1])))
         canvas = Image.new('RGB', size, BACKGROUND)
         if self.image is not None:
-            picture = ImageOps.contain(self.image, size,
-                                       method=Image.Resampling.BILINEAR)
+            picture = fit_picture(self.image, size)
             canvas.paste(picture, ((size[0]-picture.width)//2,
                                    (size[1]-picture.height)//2))
         return canvas
@@ -92,6 +93,7 @@ def _say(output, **message):
 
 
 def _receive(receiver, frames, lock, state, wake):
+    joiner = Joiner()
     while not state['closing']:
         try:
             datagram, _address = receiver.recvfrom(65507)
@@ -99,8 +101,11 @@ def _receive(receiver, frames, lock, state, wake):
             continue
         except OSError:
             return
+        message = joiner.feed(datagram)
+        if message is None:
+            continue
         with lock:
-            if frames.feed(datagram):
+            if frames.feed(message):
                 state['dirty'] = True
         wake()
 
@@ -157,7 +162,7 @@ def run(control=None, output=None):
         program['image'].value = 0
         vertex_array = context.vertex_array(program, [])
         receiver = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        receiver.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 256*1024)
+        receiver.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1024*1024)
         receiver.bind(('127.0.0.1', 0))
         receiver.settimeout(.2)
     except Exception as exc:              # headless, no GL, no socket

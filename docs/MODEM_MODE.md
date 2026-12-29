@@ -171,7 +171,7 @@ Ctrl+C (Cmd+C on a Mac). The copy holds all of it, also what did not fit.
 **Preview** is one setting: off, the picture in the window, or
 **Pop-out window**, the same picture in a separate window that can be moved
 and resized. Both show the sender's own frames (the captured source or the
-encoder input), so both follow pause and seek; they are never open together.
+encoder input; for V8 also "Sent pixels", what the packet holds), so both follow pause and seek; they are never open together.
 For a video file the Live page has play/pause, restart and a seek bar that
 can be clicked or dragged; pause keeps transmitting the held picture. If the
 pop-out window cannot be opened (no display), the GUI says so and sends

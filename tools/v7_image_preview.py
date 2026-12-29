@@ -8,44 +8,52 @@ import time
 from io import BytesIO
 
 import numpy as np
-from PIL import Image, ImageOps
+from PIL import Image, ImageOps, PngImagePlugin
 
-from tools.v7_preview_protocol import HEADER, pack_preview_datagram
-
-
-# One preview picture is one loopback UDP datagram. macOS limits a UDP
-# datagram to net.inet.udp.maxdgram, 9216 bytes by default, and rejects a
-# larger one with EMSGSIZE ("Message too long", errno 40); Linux allows far
-# more, which hid this. Stay under the macOS limit, header included.
-_MAX_DATAGRAM_BYTES = 8*1024
-_MAX_JPEG_BYTES = _MAX_DATAGRAM_BYTES-HEADER.size
-_THUMBNAIL_SIZE = (256, 320)
+from tools.v7_preview_protocol import pack_preview_datagram, split_message
 
 
-def _preview_jpeg(frame):
+# Pictures up to this many pixels (the ones the wire carries) are shown as they
+# are, without any loss: this is where to look for what the coder does.
+_LOSSLESS_PIXELS = 256*320
+# The source is larger than its preview needs to be.
+_SOURCE_SIZE = (720, 720)
+_SOURCE_QUALITY = 92
+
+
+def _preview_bytes(frame):
     if isinstance(frame, Image.Image):
         image = frame.convert('RGB')
     else:
         image = Image.fromarray(np.asarray(frame)).convert('RGB')
-    image = ImageOps.contain(
-        image, _THUMBNAIL_SIZE, method=Image.Resampling.LANCZOS)
-    while True:
-        for quality in (80, 68, 56, 44, 32):
-            output = BytesIO()
-            image.save(output, format='JPEG', quality=quality, optimize=False)
-            jpeg = output.getvalue()
-            if len(jpeg) <= _MAX_JPEG_BYTES:
-                return jpeg
-        if image.width == 1 and image.height == 1:
-            # Even this minimal JPEG is far below the production datagram cap.
-            return jpeg
-        reduced_size = (max(1, int(image.width*.75)),
-                        max(1, int(image.height*.75)))
-        image = image.resize(reduced_size, Image.Resampling.BILINEAR)
+    output = BytesIO()
+    if image.width*image.height <= _LOSSLESS_PIXELS:
+        info = PngImagePlugin.PngInfo()
+        if image.info.get('exact'):
+            info.add_text('exact', '1')
+        image.save(output, format='PNG', compress_level=1, pnginfo=info)
+        return output.getvalue()
+    scale = min(1.0, *(most/side for most, side in zip(_SOURCE_SIZE, image.size)))
+    if scale < 1:
+        image = image.resize(tuple(max(1, round(side*scale)) for side in image.size),
+                             Image.Resampling.HAMMING)     # half LANCZOS's time
+    image.save(output, format='JPEG', quality=_SOURCE_QUALITY, subsampling=0)
+    return output.getvalue()
+
+
+def fit_picture(image, size):
+    """``image`` as large as fits in ``size``. One marked exact (the sender's
+    pixels) keeps its pixels: squares of the same whole size, not smoothed."""
+    if image.info.get('exact'):
+        times = min(size[0]//image.width, size[1]//image.height)
+        if times >= 1:
+            return image.resize((times*image.width, times*image.height),
+                                Image.Resampling.NEAREST)
+    return ImageOps.contain(image, size, method=Image.Resampling.BICUBIC)
 
 
 class ImagePreviewWorker:
-    """Publish both stages of only the newest frame to loopback."""
+    """Publish the stages of only the newest frame to loopback."""
 
     def __init__(self, port):
         self.destination = ('127.0.0.1', int(port))
@@ -61,10 +69,11 @@ class ImagePreviewWorker:
     def start(self):
         self.thread.start()
 
-    def submit(self, counter, aspect, source, resized, handoff_ns=None):
-        """Queue both image stages after handoff without waiting for rendering."""
+    def submit(self, counter, aspect, source, resized, handoff_ns=None,
+               sent=None):
+        """Queue the image stages after handoff without waiting for rendering."""
         try:
-            item = (int(counter), int(aspect), source, resized,
+            item = (int(counter), int(aspect), source, resized, sent,
                     time.monotonic_ns() if handoff_ns is None else int(handoff_ns))
             with self.lock:
                 if self.closed:
@@ -106,7 +115,7 @@ class ImagePreviewWorker:
         publisher = None
         try:
             publisher = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            publisher.setblocking(False)
+            publisher.settimeout(.2)
             while True:
                 try:
                     generation, item = self.jobs.get(timeout=.1)
@@ -115,11 +124,13 @@ class ImagePreviewWorker:
                         break
                     continue
                 try:
-                    counter, aspect, source, resized, handoff_ns = item
+                    counter, aspect, source, resized, sent, handoff_ns = item
                     for stage, frame in (('source', source),
-                                         ('resized', resized)):
+                                         ('resized', resized), ('sent', sent)):
+                        if frame is None:
+                            continue
                         try:
-                            jpeg = _preview_jpeg(frame)
+                            encoded = _preview_bytes(frame)
                         except Exception as exc:
                             self._report_error(exc, f'rendering {stage} image')
                             continue
@@ -127,9 +138,10 @@ class ImagePreviewWorker:
                             if generation != self.generation:
                                 break
                         message = pack_preview_datagram(
-                            counter, aspect, handoff_ns, stage, jpeg)
+                            counter, aspect, handoff_ns, stage, encoded)
                         try:
-                            publisher.sendto(message, self.destination)
+                            for datagram in split_message(message):
+                                publisher.sendto(datagram, self.destination)
                         except OSError as exc:
                             self._report_error(exc, f'sending {stage} datagram')
                 except Exception as exc:
