@@ -132,18 +132,23 @@ class PacketGateTests(unittest.TestCase):
 
     def test_guard_is_on_by_default_and_keeps_a_minimum_hold(self):
         self.assertTrue(ReceiverRuntimeOptions().snapshot()['noise_guard'])
-        self.assertEqual(self._hold_ms(self._playing()), 150)
+        passthrough = self._playing()
+        self.assertEqual(self._hold_ms(passthrough), 94)      # 84 to hear it, 10
+        passthrough.queue_capture(self.RATE, np.zeros((1024, 2), np.float32))
+        self.assertGreaterEqual(
+            passthrough._guard_floor_locked(),
+            passthrough.guard.need+1024+passthrough.guard.margin)
 
     def test_guard_off_lets_the_hold_follow_the_picture_alone(self):
         self.assertEqual(self._hold_ms(self._playing(noise_guard=False)), 0)
 
     def test_guard_can_be_switched_while_playing(self):
         passthrough = self._playing()
-        self.assertEqual(self._hold_ms(passthrough), 150)
+        self.assertEqual(self._hold_ms(passthrough), 94)
         passthrough.set_noise_guard(False)
         self.assertEqual(self._hold_ms(passthrough), 0)
         passthrough.set_noise_guard(True)             # at once, no picture
-        self.assertEqual(self._hold_ms(passthrough, shown=0), 150)
+        self.assertEqual(self._hold_ms(passthrough, shown=0), 94)
 
     def test_guard_follows_the_slowest_recent_report_up_to_its_ceiling(self):
         passthrough = self._playing()
@@ -157,7 +162,7 @@ class PacketGateTests(unittest.TestCase):
         self.assertEqual(self._hold_ms(passthrough, shown=0), 600)
         for _ in range(AudioPassthrough.GUARD_REPORTS):
             passthrough.gate_packet(0, late(95), late(13))
-        self.assertEqual(self._hold_ms(passthrough), 150)
+        self.assertEqual(self._hold_ms(passthrough), 138)
 
     def test_picture_later_than_the_guard_needs_sets_the_hold(self):
         passthrough = self._playing()
@@ -169,16 +174,15 @@ class PacketGateTests(unittest.TestCase):
         due = passthrough.picture_due(end)
         return None if due is None else due-now
 
-    def test_the_picture_waits_as_long_as_its_sound_is_held(self):
+    def test_the_picture_waits_for_its_sound_less_the_lead(self):
         passthrough = self._playing()
         passthrough.stream = SimpleNamespace(latency=.05)
-        # Packet over 20 ms ago; guard 150 ms, output buffer 50 ms.
+        # Packet over 20 ms ago; guard 94 ms, output buffer 50 ms, lead 80 ms.
         self.assertAlmostEqual(
-            self._due_in(passthrough, int(.98*self.RATE)), .18, delta=.02)
+            self._due_in(passthrough, int(.98*self.RATE)), .044, delta=.02)
         passthrough.set_noise_guard(False)
         passthrough._due_offset = None
-        self.assertAlmostEqual(
-            self._due_in(passthrough, int(.98*self.RATE)), .03, delta=.02)
+        self.assertIsNone(self._due_in(passthrough, int(.98*self.RATE)))
 
     def test_a_late_picture_or_one_without_sound_does_not_wait(self):
         passthrough = self._playing()
@@ -194,7 +198,7 @@ class PacketGateTests(unittest.TestCase):
         for _ in range(30):
             wait = self._due_in(passthrough, self.RATE)
             passthrough.picture_shown(self.RATE, wait)
-        self.assertEqual(round(1000*passthrough._gate_delay/self.RATE), 150)
+        self.assertEqual(round(1000*passthrough._gate_delay/self.RATE), 94)
 
     def test_muted_sound_does_not_disturb_the_hold(self):
         passthrough = self._playing(noise_guard=False)

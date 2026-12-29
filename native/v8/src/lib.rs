@@ -170,7 +170,10 @@ fn read(grids: &mut Grids, rx: &mut receive::Rx, l: &Layout, p: &mut receive::Pa
         let before = known.got; let (mut y, mut v) = p.look(l);
         // until the base is read, every value as the clearest look so far had it
         if before == 0 { if let Some((a, b)) = &clearest { for i in 0..y.len() { if b[i] < v[i] { y[i] = a[i]; v[i] = b[i]; } } } clearest = Some((y.clone(), v.clone())); }
-        grids.read(&y, &v, &mut known); if known.got == GRIDS { return (known, (y, v)); }
+        grids.read(&y, &v, &mut known); if known.got == GRIDS {
+            // everything is known now: timing and channel once more with it, which leaves the last touches less noise
+            let mut last = noise(&v); for _ in 0..2 { let (x, open) = grids.guess(&y, &v, &known); rx.better(l, p, &x, &open); let (a, b) = p.look(l); let m = noise(&b); if m >= last { break; } (y, v) = (a, b); if m > 0.8 * last { break; } last = m; }
+            return (known, (y, v)); }
         if known.got == before { idle += 1; } else { idle = 0; } if idle > looks { return (known, (y, v)); }
         if known.settled { let m = noise(&v); // the finest is out of reach; the map's numbers still gain by another look, as long as the noise goes down
             if m > QUIET * QUIET { if more == 0 || m > 0.93 * last { return (known, (y, v)); } last = m; more -= 1; idle = 0; } }

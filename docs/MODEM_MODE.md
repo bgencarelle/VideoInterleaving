@@ -372,12 +372,14 @@ sync-warning control. The Info view reports the detected profile, video/audio
 channel assignment, output state, and sync state; the decoded-image destination
 is chosen with **Browse**. Device preferences are matched by device name and
 host API when PortAudio indices change. **Picture and sound together:** the sound is
-held (0.15 s or more with the noise guard on) and buffered before it is heard, so
-each picture waits in the receiver until its own sound reaches the speaker. When no
+held (about 0.12 s with the noise guard on: as long as the guard needs to hear
+modem noise coming) and buffered before it is heard, so each picture waits in the
+receiver for its own sound, less 80 ms, which centres the two on each other. In the
+simulated sound path a picture is up some 0.19 s after its packet's end. When no
 sound is played pictures appear at once; when reading a picture takes longer, the
 sound is held for it instead. On the sending side a file waits when the sound
 output stalls, so that its pictures and sound stay together. Measured with a
-flash and a beep through sender and receiver: within the 82 ms one picture lasts.
+flash and a beep through sender and receiver: within about 55 ms, either way.
 Passthrough plays through a PortAudio
 blocking stream: PortAudio's own thread plays from a short output buffer (about
 46 ms) and a Python writer refills it, so a decoder or GUI stall spends

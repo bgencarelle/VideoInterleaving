@@ -82,6 +82,15 @@ fn spline() -> &'static [[f32; TAPS]; 2] {
         for z in [-0.430_575_347_099_973_f64, -0.043_096_288_203_264_4] { let g = (1.0 - z) * (1.0 - 1.0 / z); for v in c.iter_mut() { *v *= g; } for i in 1..2 * MID { c[i] += z * c[i - 1]; } c[2 * MID - 1] *= z / (z * z - 1.0); for i in (0..2 * MID - 1).rev() { c[i] = z * (c[i + 1] - c[i]); } }
         std::array::from_fn(|odd| std::array::from_fn(|k| c[(MID + odd) as isize as usize + 2 * BEFORE - 2 * k] as f32)) })
 }
+/// The middle of a block, in samples from the packet's start.
+fn centre(s: usize) -> f64 { (288 + s * 272 + 144) as f64 }
+/// Is the timing curve a straight line, but for less than an eighth of a sample? Its height in the packet's middle, its slope.
+fn line(w: &[f32; SY]) -> Option<(f64, f64)> {
+    let mid = centre(SY / 2); let mean = w.iter().sum::<f32>() as f64 / SY as f64; let (mut n, mut d) = (0f64, 0f64); for s in 0..SY { let x = centre(s) - mid; n += x * w[s] as f64; d += x * x; }
+    let slope = n / d; (0..SY).all(|s| (w[s] as f64 - mean - slope * (centre(s) - mid)).abs() <= 0.12).then_some((mean, slope))
+}
+/// How much of a block's first samples counts, against the same ones at its end.
+fn fade() -> &'static [f32; GAP] { static F: std::sync::OnceLock<[f32; GAP]> = std::sync::OnceLock::new(); F.get_or_init(|| std::array::from_fn(|j| 0.5 - 0.5 * (PI * (j as f32 + 0.5) / GAP as f32).cos())) }
 impl Rx {
     pub fn new(f: &Format) -> Rx {
         let (mut twr, mut twi) = (vec![0f32; CELLS], vec![0f32; CELLS]);
@@ -102,21 +111,27 @@ impl Rx {
         // smooth curve through the block centres, zero at both ends of the packet
         const K: usize = SY + 2; let mut kx = [0f64; K]; let mut ky = [0f64; K]; kx[0] = 16.0; kx[K - 1] = 3892.0;
         for s in 0..SY { kx[s + 1] = (288 + s * 272 + 16 + 128) as f64; ky[s + 1] = warp[s] as f64; }
+        // a start or a speed that was a little off is a line, and goes on to the packet's ends
+        if let Some((mean, slope)) = line(warp) { for i in [0, K - 1] { ky[i] = mean + slope * (kx[i] - centre(SY / 2)); } }
         let mut m = [0f64; K]; let mut u = [0f64; K];
         for i in 1..K - 1 { let sg = (kx[i] - kx[i - 1]) / (kx[i + 1] - kx[i - 1]); let p = sg * m[i - 1] + 2.0; m[i] = (sg - 1.0) / p;
             let d = (ky[i + 1] - ky[i]) / (kx[i + 1] - kx[i]) - (ky[i] - ky[i - 1]) / (kx[i] - kx[i - 1]); u[i] = (6.0 * d / (kx[i + 1] - kx[i - 1]) - sg * u[i - 1]) / p; }
         m[K - 1] = 0.0; for i in (0..K - 1).rev() { m[i] = m[i] * m[i + 1] + u[i]; }
         let n = self.co.len() as isize;
-        for s in 0..SY { let first = (288 + s * 272 + 16) as f64 - EY as f64; let cut = ((kx[s + 1] - first).ceil() as usize).min(N); let mut pos = [0f64; N];
-            for (k, a, b) in [(s, 0, cut), (s + 1, cut, N)] { let h = kx[k + 1] - kx[k]; let hi = 1.0 / h; let (y0, y1, m0, m1, x1, h6) = (ky[k], ky[k + 1], m[k], m[k + 1], kx[k + 1], h * h / 6.0); let base = p0 - self.origin;
+        const M: usize = N + GAP; for s in 0..SY { let first = (288 + s * 272) as f64; let cut = ((kx[s + 1] - first).ceil() as usize).min(M); let mut pos = [0f64; M];
+            for (k, a, b) in [(s, 0, cut), (s + 1, cut, M)] { let h = kx[k + 1] - kx[k]; let hi = 1.0 / h; let (y0, y1, m0, m1, x1, h6) = (ky[k], ky[k + 1], m[k], m[k + 1], kx[k + 1], h * h / 6.0); let base = p0 - self.origin;
                 for t in a..b { let g = first + t as f64; let a = (x1 - g) * hi; let b = 1.0 - a; pos[t] = base + (g + a * y0 + b * y1 + (a * (a * a - 1.0) * m0 + b * (b * b - 1.0) * m1) * h6) * sc; } } for p in pos.iter_mut() { *p *= 2.0; }
-            if pos[0] < 3.0 || pos[N - 1] as isize + 4 > n { self.x[s * N..(s + 1) * N].fill(0.0); continue; }
-            let mut w = [[0f32; N]; 6]; let mut ix = [0i32; N]; let mut f = [0f32; N]; for t in 0..N { ix[t] = pos[t] as i32; f[t] = (pos[t] - ix[t] as f64) as f32; }
-            for t in 0..N { let f = f[t]; let e = 1.0 - f; let (f2, e2) = (f * f, e * e); w[0][t] = e2 * e2 * e * (1.0 / 120.0); w[5][t] = f2 * f2 * f * (1.0 / 120.0);
+            if pos[0] < 3.0 || pos[M - 1] as isize + 4 > n { self.x[s * N..(s + 1) * N].fill(0.0); continue; }
+            let mut w = [[0f32; M]; 6]; let mut ix = [0i32; M]; let mut f = [0f32; M]; for t in 0..M { ix[t] = pos[t] as i32; f[t] = (pos[t] - ix[t] as f64) as f32; }
+            for t in 0..M { let f = f[t]; let e = 1.0 - f; let (f2, e2) = (f * f, e * e); w[0][t] = e2 * e2 * e * (1.0 / 120.0); w[5][t] = f2 * f2 * f * (1.0 / 120.0);
                 w[2][t] = 0.55 + f2 * (-0.5 + f2 * (0.25 - f * (1.0 / 12.0))); w[3][t] = 0.55 + e2 * (-0.5 + e2 * (0.25 - e * (1.0 / 12.0)));
                 let g = 1.0 + f; w[1][t] = 0.425 + g * (0.625 + g * (-1.75 + g * (1.25 + g * (-0.375 + g * (1.0 / 24.0))))); let g = 1.0 + e; w[4][t] = 0.425 + g * (0.625 + g * (-1.75 + g * (1.25 + g * (-0.375 + g * (1.0 / 24.0))))); }
             if ix.iter().any(|&i| i < 2 || i as usize + 4 > self.co.len()) { self.x[s * N..(s + 1) * N].fill(0.0); continue; }
-            let co = &self.co[..]; let x = &mut self.x[s * N..(s + 1) * N]; for t in 0..N { let c = &co[ix[t] as usize - 2..ix[t] as usize + 4]; x[t] = c[0] * w[0][t] + c[1] * w[1][t] + c[2] * w[2][t] + c[3] * w[3][t] + c[4] * w[4][t] + c[5] * w[5][t]; } }
+            let co = &self.co[..]; let mut z = [0f32; M]; let x = &mut self.x[s * N..(s + 1) * N]; for t in 0..M { let c = &co[ix[t] as usize - 2..ix[t] as usize + 4]; z[t] = c[0] * w[0][t] + c[1] * w[1][t] + c[2] * w[2][t] + c[3] * w[3][t] + c[4] * w[4][t] + c[5] * w[5][t]; }
+            // Two times where a block may begin and end say the same twice: fade from one to the other. A sharp cut there would
+            // spill what lies above and between the tones (reading between samples cannot follow it exactly) over all of them.
+            let up = fade();
+            for t in 0..N { x[t] = z[t + GAP / 2]; } for j in 0..GAP { let v = up[j] * z[j] + (1.0 - up[j]) * z[j + N]; x[(j + N - GAP / 2) % N] = v; } }
         for ((x, &g), &p) in self.x.iter_mut().zip(&self.gap).zip(&self.patch) { if g { *x = p; } }
         let Rx { blocks, x, zr, zi, twr, twi, .. } = self; blocks.tones(x, |k, r, i| { zr[k] = r * twr[k] - i * twi[k]; zi[k] = r * twi[k] + i * twr[k]; });
     }
@@ -312,11 +327,8 @@ impl Rx {
         None
     }
     /// Two clocks that differ, and nothing worse: the timing curve is a straight line. Then that is the packet's speed.
-    /// (The curve is held at both ends of the packet, which is right for warble and slightly wrong for a line.)
     fn straighten(&mut self, a: &[f64], up: f64) {
-        let w = self.state.warp; let at = |s: usize| (288 + s * 272 + 144) as f64; let mid = at(SY / 2); let mean = w.iter().sum::<f32>() as f64 / SY as f64; let (mut n, mut d) = (0f64, 0f64);
-        for s in 0..SY { let x = at(s) - mid; n += x * w[s] as f64; d += x * x; } let slope = n / d; let left: [f64; SY] = std::array::from_fn(|s| w[s] as f64 - mean - slope * (at(s) - mid));
-        if left.iter().any(|x| x.abs() > 0.12) { return; }
+        let Some((mean, slope)) = line(&self.state.warp) else { return }; let mid = centre(SY / 2); let left: [f64; SY] = std::array::from_fn(|s| self.state.warp[s] as f64 - mean - slope * (centre(s) - mid));
         let (p0, sc) = self.found; self.found = (p0 + (mean - slope * mid) * sc, sc * (1.0 + slope)); for s in 0..SY { self.state.warp[s] = (left[s] / (1.0 + slope)) as f32; } self.load(a, self.found.0, self.found.1, up);
     }
     /// Is sound missing that can be mended? Then more looks are worth it.

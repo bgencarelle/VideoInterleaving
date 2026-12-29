@@ -382,13 +382,20 @@ class AudioPassthrough:
     # (picture_shown); it moves only when off by more than this.
     SYNC_STEP_SECONDS = 0.015
     DUE_JUMP_SECONDS = 0.06
+    # A picture goes up this much before the sound at its packet's end is
+    # heard. A flash falls anywhere within a picture's 82 ms, so waiting for
+    # all of the hold put sound some 40 ms ahead. Flash and beep are now within
+    # about 55 ms, either way, and the picture is that much sooner.
+    PICTURE_LEAD_SECONDS = 0.08
     # Modem-noise guard (on by default): the hold never drops below what an
     # early cut needs. SoundGuard hears modem signal within a known time. A
     # packet it missed (heavy noise) is cut when the decoder reports it, so
     # the slowest of the last GUARD_REPORTS of those counts too. Off, the
     # hold follows the picture alone and cuts can come too late.
-    GUARD_MIN_SECONDS = 0.15
-    GUARD_MARGIN_SECONDS = 0.04
+    # The guard counts captured samples, so its own margin is small; reports
+    # come from the decoder, whose timing varies.
+    GUARD_MARGIN_SECONDS = 0.01
+    REPORT_MARGIN_SECONDS = 0.04
     GUARD_REPORTS = 64
     # Silence played on before the output goes idle.
     IDLE_SECONDS = 0.25
@@ -912,12 +919,11 @@ class AudioPassthrough:
         """Shortest hold, in samples, that still lets a packet be cut."""
         if not self.noise_guard:
             return 0
-        need = max(self.GUARD_MIN_SECONDS*self.input_rate,
-                   self.guard.need+self._largest_push +
-                   self.GUARD_MARGIN_SECONDS*self.input_rate)
+        need = (self.guard.need+self._largest_push +
+                self.GUARD_MARGIN_SECONDS*self.input_rate)
         if self._report_needs:
             need = max(need, max(self._report_needs) +
-                       self.GUARD_MARGIN_SECONDS*self.input_rate)
+                       self.REPORT_MARGIN_SECONDS*self.input_rate)
         return int(round(min(need, self.gate_seconds*self.input_rate)))
 
     def set_noise_guard(self, enabled):
@@ -930,8 +936,8 @@ class AudioPassthrough:
 
     def picture_due(self, end):
         """When (time.monotonic) to show the picture whose packet ended at
-        capture ``end``: when its sound is heard. None: now, there is no sound
-        to wait for.
+        capture ``end``: PICTURE_LEAD_SECONDS before its sound is heard. None:
+        now, there is no sound to wait for.
 
         The noise guard and the output's own buffer hold the sound longer than
         reading a picture takes, so without this the sound trailed the picture
@@ -955,7 +961,8 @@ class AudioPassthrough:
                 self._due_offset = offset
             else:
                 self._due_offset += .1*(offset-self._due_offset)
-            due = self._due_offset+end/self.input_rate
+            due = (self._due_offset+end/self.input_rate -
+                   self.PICTURE_LEAD_SECONDS)
         return due if now < due < now+self.gate_seconds+1.0 else None
 
     def picture_shown(self, end, wait=0.0):

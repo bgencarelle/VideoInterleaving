@@ -184,6 +184,15 @@ class PacketTests(unittest.TestCase):
             self.assertIsNotNone(got, parts)
             self.assertTrue(got.finest, parts)
 
+    def test_a_start_that_is_a_little_off_costs_no_detail(self):
+        """A packet is found to a fraction of a sample, sometimes only to a few."""
+        sound = np.concatenate([np.zeros(600), self.packets[0], np.zeros(600)])
+        for off in (.1, .5, 1., 2.2, 3.3):
+            got = v8.Receiver().picture(sound, 600+off, 1.0)
+            self.assertIsNotNone(got, off)
+            self.assertTrue(got.finest, off)
+            self.assertGreater(got.signal_db, 62, off)
+
     def test_a_packet_is_found_without_its_header(self):
         from scipy.signal import resample
         audio = np.concatenate([*self.packets[:3], np.zeros(400)])
