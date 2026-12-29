@@ -1,4 +1,5 @@
 //! Pictures: shrinking the source, and to patterns (a cosine transform of the whole picture) and back.
+use crate::av1::Planes;
 /// The source, averaged down to a little over what the largest stage needs: red, green, blue in 0..255.
 struct Rough { h: usize, w: usize, high: f64, wide: f64, c: [Vec<f32>; 3] }
 fn rough(rgb: &[u8], h: usize, w: usize, tone: &[f32; 256], need: (usize, usize)) -> Rough {
@@ -41,6 +42,15 @@ impl Source {
     /// One plane at a size, -1..1.
     pub fn plane(&self, p: usize, h: usize, w: usize) -> Vec<f32> {
         let r = &self.rough; let mut t = vec![0f32; h * w]; resize(&r.c[p], r.w, &shrink(r.h, r.high, h), &shrink(r.w, r.wide, w), &mut t); for x in t.iter_mut() { *x = x.clamp(0.0, 255.0) / 127.5 - 1.0; } t
+    }
+}
+/// Brightness is coded at this share of its range, so that colour gets a finer step than brightness: at an
+/// equal step small coloured things come out grey in places.
+pub const LUMA: f32 = 0.5;
+impl Source {
+    /// The picture at a size for the coder: 10 bits, colour at half size.
+    pub fn planes(&self, s: (usize, usize)) -> Planes {
+        let mut o = Planes::new(s.0, s.1); for p in 0..3 { let (h, w) = o.shape(p); let k = 511.5 * if p == 0 { LUMA } else { 1.0 }; for (o, x) in o.plane_mut(p).iter_mut().zip(self.plane(p, h, w)) { *o = ((x + 1.0) * k + 0.5) as u16; } } o
     }
 }
 /// Cosine patterns of a side of `n` samples, the first `k` of them: k x n, each with mean square 1.

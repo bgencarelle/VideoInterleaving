@@ -52,7 +52,7 @@ def find(audio, scale=1.0):
 class PacketTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.sender = v8.Sender()
+        cls.sender = v8.Sender(1e6)          # no hurry: the same packets every time
         cls.sources = [scenery(index) for index in range(6)]
         cls.packets = [cls.sender.packet(source, v8.pack_details(1, index))
                        for index, source in enumerate(cls.sources)]
@@ -95,6 +95,16 @@ class PacketTests(unittest.TestCase):
         for better, worse in zip(errors, errors[1:]):
             self.assertLess(better, worse+.2)
             self.assertLess(worse, 2.2*better)
+
+    def test_good_sound_brings_the_sharp_pictures(self):
+        """Three of them on a clean copy, fewer with more noise, then the
+        levels; and what is shown gets no worse than those alone."""
+        rng = np.random.default_rng(6)
+        for noise, least, most in ((0, 3, 3), (.004, 2, 2), (.012, 1, 1), (.05, 0, 0)):
+            for packet in self.packets:
+                picture = self._read(packet+rng.normal(0, noise, PACKET))
+                self.assertTrue(least <= picture.sharp <= most, (noise, picture.sharp))
+                self.assertEqual(picture.room is None, picture.sharp > 0)
 
     def _through(self, change, least=5, worst=45):
         """All packets as one recording, changed, then read. How many must
@@ -284,6 +294,20 @@ class LiveToolTests(unittest.TestCase):
         for word in command:
             self.assertNotRegex(word, r'^--(no-)?(dct|pixel|luma|clip|encode|'
                                       r'linear|perceptual|capture-filter)')
+
+    def test_the_window_adds_no_ripples(self):
+        """V8's sharp picture is pixels; reconstruction is not for them."""
+        from tools.v7_gl_viewer import dct_reconstruct_planes
+        edge = np.full((80, 104), -.9, np.float32)
+        edge[:, 50:] = .9
+        colour = np.zeros((40, 52), np.float32)
+        for plane, shown in zip((edge, colour, colour), dct_reconstruct_planes(
+                (edge, colour, colour), '4x', edge='on', chroma='guided',
+                finished=True)):
+            np.testing.assert_array_equal(shown, plane)
+        hard = dct_reconstruct_planes((edge, colour, colour), 'pixel',
+                                      finished=True)[0]
+        np.testing.assert_allclose(hard[::8, ::8], edge, atol=1e-5)
 
     def test_sender_window_says_what_v8_uses(self):
         from tools import v7_send_gui as gui

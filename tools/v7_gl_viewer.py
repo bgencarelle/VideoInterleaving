@@ -320,7 +320,7 @@ def grain_detail_mask(luma):
 
 def dct_reconstruct_planes(planes, mode, viewport_size=None, edge=False,
                            edge_strength=1.0, pixel_shapes=None,
-                           chroma='off', luma_room=None):
+                           chroma='off', luma_room=None, finished=False):
     """Resample decoded planes by evaluating their retained DCT spectrum.
 
     The input planes are already spatial-domain inverse-DCT output. Transforming
@@ -344,6 +344,9 @@ def dct_reconstruct_planes(planes, mode, viewport_size=None, edge=False,
     grid with luma-predicted detail (CHROMA_MODES); their output sizes are
     unchanged except with ``mode`` 'off', where they come back at the luma
     plane's size.
+
+    ``finished`` planes (V8's sharp picture) are pixels, not a spectrum, and come back as they
+    are, except in mode 'pixel': the window's filter enlarges them.
     """
     if chroma not in CHROMA_MODES:
         raise ValueError(f'unknown colour detail mode {chroma!r}')
@@ -353,12 +356,15 @@ def dct_reconstruct_planes(planes, mode, viewport_size=None, edge=False,
     if not planes or any(plane.ndim != 2 or min(plane.shape) <= 0
                          for plane in planes):
         raise ValueError('DCT reconstruction needs non-empty 2-D planes')
+    if finished and mode != 'pixel':
+        return planes
     if mode == 'pixel':
         # The sent grid itself, as hard pixels; edge reconstruction does not
         # apply (nothing is interpolated).
         from animation_modem.v7_dct_display import reconstruct_plane
         if pixel_shapes is None or len(pixel_shapes) != len(planes):
             pixel_shapes = tuple(
+                plane.shape if finished else
                 (max(1, plane.shape[0]//2), max(1, plane.shape[1]//2))
                 for plane in planes)
         return tuple(np.ascontiguousarray(np.repeat(np.repeat(
@@ -1330,7 +1336,8 @@ def run(frame_source, status_source, aspect_ratios, fullscreen=False,
                         edge=edge_mode, edge_strength=edge_strength,
                         pixel_shapes=getattr(frame, 'pixel_shapes', None),
                         chroma=chroma_mode,
-                        luma_room=getattr(frame, 'luma_room', None))
+                        luma_room=getattr(frame, 'luma_room', None),
+                        finished=getattr(frame, 'finished', False))
                 planes_viewport_size = float_viewport_size
                 filtered_intermediate = (
                     display_mode in FILTER_PRECOMPUTE_MODES and

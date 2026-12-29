@@ -20,7 +20,7 @@ from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
-VERSION = 3                      # must match VERSION in native/v8/src/lib.rs
+VERSION = 4                      # must match VERSION in native/v8/src/lib.rs
 PACKET = 3920
 META = 5
 # Loop details take turns, one kind per packet (V7 hides them in its checksum).
@@ -45,7 +45,8 @@ def _stale(path):
     if not path.exists():
         return True
     built = path.stat().st_mtime
-    sources = [FOLDER/'Cargo.toml', *(FOLDER/'src').iterdir()]
+    sources = [FOLDER/'Cargo.toml', FOLDER/'build.rs',
+               *(FOLDER/'src').iterdir(), *(FOLDER/'csrc').iterdir()]
     return any(source.stat().st_mtime > built for source in sources)
 
 
@@ -89,10 +90,10 @@ def library(may_build=True):
                     ('v8_version', ctypes.c_uint32, ()),
                     ('v8_sender_new', pointer, ()),
                     ('v8_sender_free', None, (pointer,)),
-                    ('v8_sender_open', None, (pointer, ctypes.c_uint32)),
+                    ('v8_sender_open', ctypes.c_int32, (pointer, ctypes.c_uint32)),
                     ('v8_send', ctypes.c_int32,
                      (pointer, pointer, size, size, real, real, pointer,
-                      pointer, pointer)),
+                      real, pointer, pointer)),
                     ('v8_sender_error', size, (pointer, pointer, size)),
                     ('v8_receiver_new', pointer, ()),
                     ('v8_receiver_free', None, (pointer,)),
@@ -124,7 +125,7 @@ def _address(array):
 
 def pack_details(aspect_code, source_index, loop=None, direction=1, turn=0):
     """The five bytes in front of the picture: aspect (3 bits), screen bit,
-    two spare bits, loop kind (2 bits), direction and index + 1 as in V7's
+    two bits the library fills in (size of the sharp pictures), loop kind (2 bits), direction and index + 1 as in V7's
     metadata, and the loop length or phase."""
     kind, field = LOOP_NONE, 0
     if loop is not None:
@@ -159,8 +160,9 @@ def unpack_details(raw):
 class Sender:
     """Pictures in, packets out. Not for two threads at once."""
 
-    def __init__(self):
+    def __init__(self, budget_ms=57.0):
         self._lib = library()
+        self.budget_ms = float(budget_ms)
         self._sender = self._lib.v8_sender_new()
         self.info = {}
 
@@ -178,18 +180,22 @@ class Sender:
 
     def open(self, aspect_code):
         """Prepare an aspect before its first picture is due."""
-        self._lib.v8_sender_open(self._sender, int(aspect_code) & 7)
+        if self._lib.v8_sender_open(self._sender, int(aspect_code) & 7):
+            self._fail()
 
     def packet(self, rgb, details, brightness=1.0, gamma=1.0):
         rgb = np.ascontiguousarray(rgb, np.uint8)
         if rgb.ndim != 3 or rgb.shape[2] != 3:
             raise ValueError('V8 needs an RGB picture')
         meta = np.frombuffer(details, np.uint8)
-        audio, info = np.empty(PACKET, np.float32), np.zeros(2, np.float32)
+        audio, info = np.empty(PACKET, np.float32), np.zeros(8, np.float32)
         if self._lib.v8_send(self._sender, _address(rgb), rgb.shape[0], rgb.shape[1],
-                             brightness, gamma, _address(meta), _address(audio), _address(info)):
+                             brightness, gamma, _address(meta), self.budget_ms,
+                             _address(audio), _address(info)):
             self._fail()
-        self.info = {'zone': int(info[0]), 'ms': float(info[1])}
+        self.info = {'zone': int(info[0]), 'plan': int(info[1]),
+                     'bytes': (int(info[2]), int(info[3]), int(info[4])), 'tries': int(info[5]),
+                     'compress_ms': float(info[6]), 'ms': float(info[7])}
         return audio
 
 
@@ -197,7 +203,8 @@ class Sender:
 class Picture:
     values: np.ndarray            # brightness, then two colour planes, -1..1
     shapes: tuple                 # their (rows, columns)
-    room: np.ndarray              # how far each brightness pattern may be off
+    room: np.ndarray | None       # how far each brightness pattern may be off
+    sharp: int                    # 0: from the levels; 1..3: sharp pictures read
     signal_db: float              # sound quality: signal over noise in the values
     details: Details
     info: dict
@@ -225,7 +232,7 @@ class Receiver:
         """Do the details at a header hit pass their check? Cheaper than
         ``picture``, and as sure a sign as there is."""
         audio = np.ascontiguousarray(audio, np.float64)
-        meta, info = np.zeros(META, np.uint8), np.zeros(6)
+        meta, info = np.zeros(META, np.uint8), np.zeros(8)
         return bool(self._lib.v8_receive(
             self._receiver, _address(audio), len(audio), float(start), float(scale),
             1, _address(meta), None, None, _address(info)))
@@ -237,7 +244,7 @@ class Receiver:
         audio = np.ascontiguousarray(audio, np.float64)
         if audio.ndim == 2:
             audio = np.ascontiguousarray(audio[:, 0])
-        meta, info = np.zeros(META, np.uint8), np.zeros(6)
+        meta, info = np.zeros(META, np.uint8), np.zeros(8)
         found = self._lib.v8_receive(self._receiver, _address(audio), len(audio),
                                      float(start), float(scale), self.looks,
                                      _address(meta), _address(self._planes),
@@ -245,9 +252,11 @@ class Receiver:
         self.info = {'start': float(info[4]), 'scale': float(info[5])}
         if not found:
             return None
-        rows, cols = int(info[0]), int(info[1])
+        rows, cols, sharp = int(info[0]), int(info[1]), int(info[7])
+        self.info['parts'] = int(info[6])
         return Picture(self._planes[:rows*cols*3//2].copy(),
                        ((rows, cols), (rows//2, cols//2), (rows//2, cols//2)),
-                       self._room[:rows*cols].reshape(rows, cols).copy(),
+                       None if sharp else self._room[:rows*cols].reshape(rows, cols).copy(),
+                       sharp,
                        float(-10*np.log10(max(info[2], 1e-9))),
                        unpack_details(bytes(meta)), self.info)

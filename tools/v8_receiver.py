@@ -10,6 +10,9 @@ import numpy as np
 from animation_modem import v7 as P
 from animation_modem import v8
 
+# What a packet's picture was made from, worst sound first.
+SHOWN = ('soft picture', 'basic sharp picture', 'sharp picture', 'full picture')
+
 
 class V8PacketReader:
     """Reads one packet per wake and remembers only the loop clock."""
@@ -115,11 +118,13 @@ class V8PacketReader:
         # 0 dB is noise only, 30 dB a good tape; the picture softens in between.
         quality = min(max(picture.signal_db/30, 0.0), 1.0)
         diag.update(displayable=True, head_confidence=quality, head_coverage=quality,
-                    v8_quality=f'V8 · sound quality {picture.signal_db:.0f} dB',
+                    v8_quality=(f'V8 {SHOWN[picture.sharp]} · '
+                                f'sound quality {picture.signal_db:.0f} dB'),
                     signal_db=picture.signal_db, source_index=details.source_index,
                     aspect_code=details.aspect_code,
                     aspect_screen=details.screen_aspect,
                     direction=details.direction, loop=self._loop(details),
-                    display_grids=picture.shapes, luma_room=picture.room)
+                    display_grids=picture.shapes, luma_room=picture.room,
+                    finished_pixels=bool(picture.sharp), v8_sharp=picture.sharp)
         return [P.Result(details.source_index+1, 'received', picture.values,
                          diag)], info

@@ -5159,6 +5159,7 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                         latest, latest_grids, meter['aspect'],
                         pixel_shapes=result.diag.get('pixel_shapes'),
                         luma_room=result.diag.get('luma_room'),
+                        finished=result.diag.get('finished_pixels', False),
                         capture_end=capture_position(
                             absolute_arrival+P.PULSE_FRAME*packet_scale))
                     shown_times.append(time.monotonic())

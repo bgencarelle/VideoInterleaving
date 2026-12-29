@@ -3,7 +3,8 @@
 //! 3,920 samples at 48 kHz, one channel: 288 of header (the V7 pulse word, ID 6), 13 blocks of 256
 //! samples with a 16 sample gap before each, 96 of tail with the V7 end marker. Every block holds the
 //! tones 375 Hz to 18 kHz (2..=96 of 256). Some cells are known in advance (pilots), some hold the details,
-//! and the rest hold the picture as plain levels: see levels.rs.
+//! and the rest hold the picture twice: as plain levels (levels.rs), which every packet shows, and as a sharp
+//! layer of bits in between them (sharp.rs), for good sound.
 use std::f64::consts::PI;
 
 pub const PACKET: usize = 3920;
@@ -19,7 +20,12 @@ pub const PILOT: f32 = 1.4 * std::f32::consts::SQRT_2;
 /// packet details, bytes
 pub const META: usize = 5;
 
-/// Turn of every tone cell and the filtered header; made by make_tables.
+/// bytes in each of the four parts of the sharp layer, two check bytes included, coarse steps first
+pub const PARTS: [usize; 4] = [258, 174, 230, 206];
+/// bytes of the three sharp pictures: worn tape, decent sound, clean copies
+pub const ROOM: [usize; 3] = [PARTS[0] - 2, PARTS[1] - 2, PARTS[2] + PARTS[3] - 4];
+
+/// Turn of every tone cell, the filtered header, and the AV1 openings (see `openings`); made by make_tables.
 static TABLES: &[u8] = include_bytes!("tables.bin");
 fn floats(from: usize, n: usize) -> Vec<f32> { TABLES[4 * from..4 * (from + n)].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect() }
 
@@ -46,4 +52,16 @@ const ASPECT: [(usize, usize); 8] = [(1, 1), (4, 3), (3, 2), (16, 9), (1, 1), (3
 /// (height, width) of the brightness picture: multiples of 8, SHORT on the short side. Colour is half that.
 pub fn size(aspect: usize) -> (usize, usize) {
     const SHORT: usize = 112; let (w, h) = ASPECT[aspect & 7]; let m = w.min(h); let side = |x: usize| (2 * SHORT * x + 8 * m) / (16 * m) * 8; (side(h), side(w))
+}
+/// Short side of the three sharp pictures. The second row is for what does not fit otherwise, such as noise.
+pub const PLANS: [[usize; 3]; 2] = [[64, 80, 104], [40, 56, 72]];
+/// (height, width) of a sharp picture: multiples of 8
+pub fn sharp_size(aspect: usize, plan: usize, stage: usize) -> (usize, usize) {
+    let (w, h) = ASPECT[aspect & 7]; let short = PLANS[plan & 1][stage]; let m = w.min(h); let side = |x: usize| (2 * short * x + 8 * m) / (16 * m) * 8; (side(h), side(w))
+}
+/// What every encoder of a size writes first: (sequence header, one grey picture). Known, so never sent.
+pub fn openings(aspect: usize, plan: usize, stage: usize) -> Option<(&'static [u8], &'static [u8])> {
+    let mut i = 4 * (2 * CELLS + HEAD); let want = (aspect * PLANS.len() + plan) * 3 + stage;
+    for k in 0.. { let n = *TABLES.get(i)? as usize; let m = *TABLES.get(i + 1 + n)? as usize; let r = (TABLES.get(i + 1..i + 1 + n)?, TABLES.get(i + 2 + n..i + 2 + n + m)?); if k == want { return Some(r); } i += 2 + n + m; }
+    None
 }
