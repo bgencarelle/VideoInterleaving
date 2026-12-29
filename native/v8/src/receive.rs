@@ -27,6 +27,9 @@ const ENOUGH: f32 = 0.75;
 const DOUBTFUL: f32 = 0.7;
 /// a block with more than this share of it missing is not mended
 const MOSTLY: f32 = 0.7;
+/// A cell with this much more noise than signal (power) did not arrive: raised from nothing, it says nothing about the
+/// channel, and would spoil what its neighbours say.
+const GONE: f32 = 2.0;
 struct Guess { good: f32, start: f64, scale: f64, warp: [f32; SY], trust: [f32; SY], energy: [f32; SY] }
 /// What is known of the channel: per tone, per block, and the timing curve.
 #[derive(Clone)]
@@ -53,6 +56,12 @@ impl Packet {
     /// Values and their noise in the order of the layout's places.
     pub fn look(&self, l: &Layout) -> (Vec<f32>, Vec<f32>) { l.places.iter().map(|&k| (self.values.y[k as usize], self.values.v[k as usize])).unzip() }
 }
+/// Half way between two samples: a windowed sinc, flat to 18.4 kHz.
+fn between() -> &'static [f64; 16] {
+    static H: std::sync::OnceLock<[f64; 16]> = std::sync::OnceLock::new();
+    H.get_or_init(|| { let pi = std::f64::consts::PI; let bessel = |x: f64| { let (mut t, mut s) = (1.0, 1.0); for k in 1..40 { t *= (x / 2.0 / k as f64).powi(2); s += t; } s };
+        let mut h: [f64; 16] = std::array::from_fn(|j| { let d = j as f64 + 0.5; (pi * d).sin() / (pi * d) * bessel(9.0 * (1.0 - (d / 16.0).powi(2)).sqrt()) / bessel(9.0) }); let s: f64 = 2.0 * h.iter().sum::<f64>(); for h in h.iter_mut() { *h /= s; } h })
+}
 impl Rx {
     pub fn new(f: &Format) -> Rx {
         let (mut twr, mut twi) = (vec![0f32; CELLS], vec![0f32; CELLS]);
@@ -65,8 +74,11 @@ impl Rx {
     /// Spline coefficients of this packet's stretch of audio.
     fn load(&mut self, a: &[f64], p0: f64, sc: f64, up: f64) {
         let lo = (p0 + 200.0 * sc) as isize - 40; let hi = (p0 + 3900.0 * sc) as isize + 48; let n = (hi - lo) as usize;
-        self.origin = lo as f64; let mut c = vec![0f64; n];
-        for i in 0..n { let k = lo + i as isize; if k >= 0 && (k as usize) < a.len() { c[i] = up * a[k as usize]; } }
+        // Twice as many samples first: the spline is exact enough only for tones far below half the rate, and where the
+        // speed is not exactly the header's its error would be a noise that drowns the finest detail.
+        const SIDE: usize = 16; self.origin = lo as f64; let mut x = vec![0f64; n + 2 * SIDE]; let h = between();
+        for (i, x) in x.iter_mut().enumerate() { let k = lo + i as isize - SIDE as isize; if k >= 0 && (k as usize) < a.len() { *x = up * a[k as usize]; } }
+        let mut c = vec![0f64; 2 * n]; for (i, c) in c.chunks_exact_mut(2).enumerate() { c[0] = x[i + SIDE]; let (l, r) = (&x[i + 1..i + 1 + SIDE], &x[i + 1 + SIDE..i + 1 + 2 * SIDE]); let mut s = 0f64; for j in 0..SIDE { s += h[j] * (l[SIDE - 1 - j] + r[j]); } c[1] = s; } let n = 2 * n;
         for z in [-0.430_575_347_099_973_f64, -0.043_096_288_203_264_4] {
             let g = (1.0 - z) * (1.0 - 1.0 / z); for v in c.iter_mut() { *v *= g; }
             for i in 1..n { c[i] += z * c[i - 1]; }
@@ -87,12 +99,13 @@ impl Rx {
         let n = self.co.len() as isize;
         for s in 0..SY { let first = (288 + s * 272 + 16) as f64 - EY as f64; let cut = ((kx[s + 1] - first).ceil() as usize).min(N); let mut pos = [0f64; N];
             for (k, a, b) in [(s, 0, cut), (s + 1, cut, N)] { let h = kx[k + 1] - kx[k]; let hi = 1.0 / h; let (y0, y1, m0, m1, x1, h6) = (ky[k], ky[k + 1], m[k], m[k + 1], kx[k + 1], h * h / 6.0); let base = p0 - self.origin;
-                for t in a..b { let g = first + t as f64; let a = (x1 - g) * hi; let b = 1.0 - a; pos[t] = base + (g + a * y0 + b * y1 + (a * (a * a - 1.0) * m0 + b * (b * b - 1.0) * m1) * h6) * sc; } }
+                for t in a..b { let g = first + t as f64; let a = (x1 - g) * hi; let b = 1.0 - a; pos[t] = base + (g + a * y0 + b * y1 + (a * (a * a - 1.0) * m0 + b * (b * b - 1.0) * m1) * h6) * sc; } } for p in pos.iter_mut() { *p *= 2.0; }
             if pos[0] < 3.0 || pos[N - 1] as isize + 4 > n { self.x[s * N..(s + 1) * N].fill(0.0); continue; }
             let mut w = [[0f32; N]; 6]; let mut ix = [0i32; N]; let mut f = [0f32; N]; for t in 0..N { ix[t] = pos[t] as i32; f[t] = (pos[t] - ix[t] as f64) as f32; }
             for t in 0..N { let f = f[t]; let e = 1.0 - f; let (f2, e2) = (f * f, e * e); w[0][t] = e2 * e2 * e * (1.0 / 120.0); w[5][t] = f2 * f2 * f * (1.0 / 120.0);
                 w[2][t] = 0.55 + f2 * (-0.5 + f2 * (0.25 - f * (1.0 / 12.0))); w[3][t] = 0.55 + e2 * (-0.5 + e2 * (0.25 - e * (1.0 / 12.0)));
                 let g = 1.0 + f; w[1][t] = 0.425 + g * (0.625 + g * (-1.75 + g * (1.25 + g * (-0.375 + g * (1.0 / 24.0))))); let g = 1.0 + e; w[4][t] = 0.425 + g * (0.625 + g * (-1.75 + g * (1.25 + g * (-0.375 + g * (1.0 / 24.0))))); }
+            if ix.iter().any(|&i| i < 2 || i as usize + 4 > self.co.len()) { self.x[s * N..(s + 1) * N].fill(0.0); continue; }
             let co = &self.co[..]; let x = &mut self.x[s * N..(s + 1) * N]; for t in 0..N { let c = &co[ix[t] as usize - 2..ix[t] as usize + 4]; x[t] = c[0] * w[0][t] + c[1] * w[1][t] + c[2] * w[2][t] + c[3] * w[3][t] + c[4] * w[4][t] + c[5] * w[5][t]; } }
         for ((x, &g), &p) in self.x.iter_mut().zip(&self.gap).zip(&self.patch) { if g { *x = p; } }
         const H: usize = N / 2;
@@ -154,7 +167,13 @@ impl Rx {
                 for b in 0..NB { if n[b] <= 0.02 { continue; } let (r, i) = (hr[b] / n[b] / self.pv, hi[b] / n[b] / self.pv); let m = (r * r + i * i).sqrt(); let mut a = i.atan2(r);
                     match last { None => { for j in 0..b { hr[j] = m * a.cos(); hi[j] = m * a.sin(); } }
                         Some((b_, m_, a_)) => { while a - a_ > PI { a -= 2.0 * PI; } while a - a_ < -PI { a += 2.0 * PI; }
-                            for j in b_ + 1..b { let t = (j - b_) as f32 / (b - b_) as f32; let (sn, cs) = (a_ + (a - a_) * t).sin_cos(); let mm = m_ + (m - m_) * t; cliff[j] = 1.2 * (((m + 1e-9) / (m_ + 1e-9)).ln().abs() - 0.5).max(0.0).powi(2) * t * (1.0 - t); hr[j] = mm * cs; hi[j] = mm * sn; } } }
+                            let steep = (((m + 1e-9) / (m_ + 1e-9)).ln().abs() - 0.5).max(0.0);
+                            for j in b_ + 1..b { let t = (j - b_) as f32 / (b - b_) as f32; let (mut turned, mut mm) = (a_ + (a - a_) * t, m_ + (m - m_) * t); cliff[j] = 1.2 * steep.powi(2) * t * (1.0 - t);
+                                // A steep change: the edge of a band that is missing. Where it is, the tones say themselves, by
+                                // how strongly they arrived; their turn is mostly that of the stronger pilot.
+                                if steep > 0.7 { let (mut e, mut w) = (0f32, 1e-6f32); for s in 0..SY { let k = s * NB + j; if self.is_pilot[k] { continue; } e += tr[s] * (self.zr[k] * self.zr[k] + self.zi[k] * self.zi[k]) / (2.0 * g[s] * g[s]); w += tr[s]; }
+                                    mm = (e / w).sqrt(); let (p, q) = (m_ * (1.0 - t), m * t); turned = (a_ * p + a * q) / (p + q + 1e-12); cliff[j] = 0.02; }
+                                let (sn, cs) = turned.sin_cos(); hr[j] = mm * cs; hi[j] = mm * sn; } } }
                     hr[b] = r; hi[b] = i; last = Some((b, m, a)); }
                 if let Some((b_, _, _)) = last { for j in b_ + 1..NB { hr[j] = hr[b_]; hi[j] = hi[b_]; } } else { return None; }
                 for s in 0..SY { turn(d[s], &mut c, &mut q); let (mut nu, mut de) = (0f32, 1e-30f32);
@@ -173,7 +192,7 @@ impl Rx {
                     if tr.iter().filter(|&&t| t > 0.02).count() < 5 { return None; } } }
             if ps + 1 < self.passes { for s in 0..SY { warp[s] -= d[s]; } } }
         // noise per tone as it arrived, spread smoothly from the pilots, and per block; evening a weak tone out raises it
-        // (`cliff`: where the level changes steeply between two pilots, nobody knows where between them)
+        // (`cliff`: where the level changes steeply between two pilots, it is less clear between them)
         let power: [f32; NB] = std::array::from_fn(|b| hr[b] * hr[b] + hi[b] * hi[b] + 1e-12);
         let mut nr = [0f32; NB]; let mut nn = [0f32; NB]; let mut r2 = vec![0f32; CELLS]; let mut er = vec![0f32; CELLS]; let mut ei = vec![0f32; CELLS];
         for s in 0..SY { turn(d[s], &mut c, &mut q); for b in 0..NB { let (r, i) = self.even(s, b, &c, &q, &hr, &hi, g[s]); let k = s * NB + b; er[k] = r; ei[k] = i;
@@ -223,11 +242,11 @@ impl Rx {
         const FEW: f32 = 5.0;      // the fit to the known cells swallows some of their noise: the more, the fewer there are
         let r2: Vec<f32> = (0..CELLS).map(|k| { let (x, z) = (er[k] - a[k], ei[k] - b[k]); (0.5 * (x * x + z * z) - extra[k]) * h[k] }).collect(); let mut vb = [1f32; NB]; let mut vs = [1f32; SY];
         // a few blocks may be far worse than the rest (a hole in the sound): start from that, or they spoil the tones' part for all
-        for s in 0..SY { let (mut e, mut n) = (0f32, 1e-6f32); for k in s * NB..(s + 1) * NB { let w = if self.guessed { 1.0 } else { sure[k] }; e += w * r2[k].max(0.0); n += w; } vs[s] = e / n; } let mid = median(&vs).max(1e-12); for v in vs.iter_mut() { *v = (*v / mid).max(1.0); if *v < 4.0 { *v = 1.0; } }
+        for s in 0..SY { let (mut e, mut n) = (0f32, 1e-6f32); for k in s * NB..(s + 1) * NB { let w = if self.guessed && sure[k] > 0.0 { 1.0 } else { sure[k] }; e += w * r2[k].max(0.0); n += w; } vs[s] = e / n; } let mid = median(&vs).max(1e-12); for v in vs.iter_mut() { *v = (*v / mid).max(1.0); if *v < 4.0 { *v = 1.0; } }
         for _ in 0..2 {
-            let (mut e, mut n, mut least) = ([0f32; NB], [0f32; NB], [0f32; NB]); for k in 0..CELLS { let w = sure[k] / vs[k / NB].max(0.3); e[k % NB] += if self.guessed { r2[k] / vs[k / NB].max(0.3) } else { w * r2[k] }; n[k % NB] += sure[k]; least[k % NB] += w * extra[k] * h[k]; }
+            let (mut e, mut n, mut least) = ([0f32; NB], [0f32; NB], [0f32; NB]); for k in 0..CELLS { let w = sure[k] / vs[k / NB].max(0.3); e[k % NB] += if self.guessed && w > 0.0 { r2[k] / vs[k / NB].max(0.3) } else { w * r2[k] }; n[k % NB] += sure[k]; least[k % NB] += w * extra[k] * h[k]; }
             for t in 0..NB { let (mut x, mut y, mut z) = (0f32, 1e-9f32, 0f32); for j in t.saturating_sub(16)..(t + 17).min(NB) { let d = j as f32 - t as f32; let w = (-0.06 * d * d).exp() + 0.01 * (-0.01 * d * d).exp(); x += w * e[j]; y += w * n[j]; z += w * least[j]; } vb[t] = 1.1 * x.max(0.03 * z) / y * (1.0 + FEW / y) + 1e-12; }
-            for s in 0..SY { let (mut x, mut y) = (2f32, 2f32); for t in 0..NB { let k = s * NB + t; x += if self.guessed { 1.0 } else { sure[k] } * r2[k] / vb[t]; y += sure[k]; } vs[s] = x.max(1.0) / y; }
+            for s in 0..SY { let (mut x, mut y) = (2f32, 2f32); for t in 0..NB { let k = s * NB + t; x += if self.guessed && sure[k] > 0.0 { 1.0 } else { sure[k] } * r2[k] / vb[t]; y += sure[k]; } vs[s] = x.max(1.0) / y; }
         }
         (0..CELLS).map(|k| vb[k % NB] * vs[k / NB] / h[k] + 1e-9).collect()
     }
@@ -267,10 +286,10 @@ impl Rx {
         // the header tells which way up the sound is, but it may be damaged or missing
         if best.as_ref().map_or(true, |b| b.good < DOUBTFUL) { let mut other = None; let marks = end_marks(a, start, scale, -up); self.guesses(a, start, scale, -up, &marks, &mut other); if other.as_ref().map_or(0.0, |b| b.good) > best.as_ref().map_or(0.0, |b| b.good) { best = other; up = -up; } }
         if best.as_ref().map_or(true, |b| b.good < DOUBTFUL) { for (p, q) in copies(a, start, scale, up) { self.guesses(a, p, q, up, &[1.0], &mut best); if best.as_ref().map_or(false, |b| b.good > SURE) { break; } } }
-                self.gap.fill(false); self.share = [0.0; SY]; self.patch.fill(0.0); let best = best?; let (p0, sc) = (best.start, best.scale); self.load(a, p0, sc, up); self.found = (p0, sc); let mut now = self.first(p0, sc, best.warp, best.trust, best.energy)?; self.bend.reset();
+                self.gap.fill(false); self.share = [0.0; SY]; self.patch.fill(0.0); let best = best?; let (p0, sc) = (best.start, best.scale); self.load(a, p0, sc, up); self.found = (p0, sc); let mut now = self.first(p0, sc, best.warp, best.trust, best.energy)?; self.bend.reset(); self.straighten(a, up);
         if let Some(meta) = layout::read_details(l, &now.y, &now.v) { return Some(Packet { meta, values: now }); }
         // not clear yet: look again with what the details probably are
-        let mut extra = [0f32; CELLS]; for &k in &l.details { extra[k as usize] = ON_TOP; } let (mut re, mut im, mut sure) = (vec![0f32; CELLS], vec![0f32; CELLS], vec![0f32; CELLS]);
+        let mut extra = [0f32; CELLS]; for &k in &l.details { extra[k as usize] = ON_TOP; } let (p0, sc) = self.found; let (mut re, mut im, mut sure) = (vec![0f32; CELLS], vec![0f32; CELLS], vec![0f32; CELLS]);
         for _ in 0..looks {
             for k in 0..CELLS { if self.is_pilot[k] { re[k] = self.pv; im[k] = 0.0; sure[k] = 1.0; } else { re[k] = now.y[2 * k] / (1.0 + now.v[2 * k]); im[k] = now.y[2 * k + 1] / (1.0 + now.v[2 * k + 1]); } }
             for &k in &l.details { let k = k as usize; let v = now.v[2 * k]; let t = [2 * k, 2 * k + 1].map(|i| (now.y[i] / (now.v[i] + ON_TOP)).clamp(-20.0, 20.0).tanh()); re[k] = t[0]; im[k] = t[1]; sure[k] = (t[0] * t[0]).min(t[1] * t[1]) * v / (v + ON_TOP); }
@@ -278,13 +297,21 @@ impl Rx {
         }
         None
     }
+    /// Two clocks that differ, and nothing worse: the timing curve is a straight line. Then that is the packet's speed.
+    /// (The curve is held at both ends of the packet, which is right for warble and slightly wrong for a line.)
+    fn straighten(&mut self, a: &[f64], up: f64) {
+        let w = self.state.warp; let at = |s: usize| (288 + s * 272 + 144) as f64; let mid = at(SY / 2); let mean = w.iter().sum::<f32>() as f64 / SY as f64; let (mut n, mut d) = (0f64, 0f64);
+        for s in 0..SY { let x = at(s) - mid; n += x * w[s] as f64; d += x * x; } let slope = n / d; let left: [f64; SY] = std::array::from_fn(|s| w[s] as f64 - mean - slope * (at(s) - mid));
+        if left.iter().any(|x| x.abs() > 0.12) { return; }
+        let (p0, sc) = self.found; self.found = (p0 + (mean - slope * mid) * sc, sc * (1.0 + slope)); for s in 0..SY { self.state.warp[s] = (left[s] / (1.0 + slope)) as f32; } self.load(a, self.found.0, self.found.1, up);
+    }
     /// Is sound missing that can be mended? Then more looks are worth it.
     pub fn torn(&self) -> bool { self.share.iter().any(|&q| q > 0.0 && q <= MOSTLY) }
     /// One more look at the last packet with the best guess of every value, by place. `open`: what the guess
     /// leaves open, squared; negative where the guess was made from the value itself and so followed its noise.
     pub fn better(&mut self, l: &Layout, p: &mut Packet, guess: &[f32], open: &[f32]) {
         let (mut re, mut im, mut sure, mut extra) = (vec![0f32; CELLS], vec![0f32; CELLS], vec![1f32; CELLS], [0f32; CELLS]); for k in 0..CELLS { if self.is_pilot[k] { re[k] = self.pv; } }
-        for i in (0..ALL).step_by(2) { let k = l.places[i] as usize / 2; re[k] = guess[i]; im[k] = guess[i + 1]; let e = 0.5 * (open[i] + open[i + 1]); let v = p.values.v[2 * k]; extra[k] = e.max(0.0); self.followed[k] = 2.0 * (-e).max(0.0); sure[k] = if e < 0.0 { (1.0 + e / v).max(0.05) } else { v / (v + e) }; }
+        for i in (0..ALL).step_by(2) { let k = l.places[i] as usize / 2; re[k] = guess[i]; im[k] = guess[i + 1]; let e = 0.5 * (open[i] + open[i + 1]); let v = p.values.v[2 * k]; extra[k] = e.max(0.0); self.followed[k] = 2.0 * (-e).max(0.0); sure[k] = if v > GONE { 0.0 } else if e < 0.0 { (1.0 + e / v).max(0.05) } else { v / (v + e) }; if v > GONE { self.followed[k] = 0.0; } }
         // what is left between a value and a guess made from it is only the part of the noise not followed (1 + e / v)
         self.guessed = open.iter().any(|&e| e < 0.0); let (p0, sc) = self.found; p.values = self.again(p0, sc, &re, &im, &sure, &extra, true); self.guessed = false; self.followed.fill(0.0);
     }

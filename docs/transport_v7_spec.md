@@ -830,7 +830,7 @@ Further display stages (receiver GUI settings):
   DCT is zero-padded to the target size, scaled by the square root of the
   size ratio and inverted. `viewport` uses the picture viewport's framebuffer
   size.
-- **Pixel display**: shows the sent grid as hard pixels (the pixel grid the
+- **View** (`TV`, `Exact pixels`): Exact pixels shows the sent grid as hard pixels (the pixel grid the
   packet names, else 40 × 48 luma) and locks the other display settings.
 - **Edge reconstruction** (`on`, `high`, `off`) with strength 100, 75, 50 or
   25%: rebuilds luma as a flatter, sharper picture that still matches the
@@ -842,7 +842,7 @@ Further display stages (receiver GUI settings):
   picture has detail and absent in black. It adds no information.
 - **Output dither** (on, off): adds ±1 code of triangular noise per channel
   before the 8-bit framebuffer rounds, so smooth gradients do not band on a
-  large screen. On by default; Pixel display is never dithered.
+  large screen. On by default; Exact pixels are never dithered.
 - **Colour detail** (`off`, `guided`): rebuilds each chroma plane on the luma
   grid. Within a small neighbourhood the slope of chroma against luma is
   measured in the band both planes were sent in; that slope times the luma

@@ -17,7 +17,7 @@ class DisplayFrame:
     generation: int
     published_at: float
     # ((rows, cols) luma, chroma, chroma) when the picture was sent on a
-    # pixel grid: what the Pixel display shows instead of half the planes.
+    # pixel grid: what the Exact pixels view shows instead of half the planes.
     pixel_shapes: object = None
     # What the decoder knows about the luma coefficients, when it says: a
     # luma-grid array, infinite where a coefficient was not sent, otherwise

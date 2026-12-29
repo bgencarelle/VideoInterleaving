@@ -1,7 +1,7 @@
 //! The picture, in three parts that all belong to the same packet: a small AV1 picture (the base), the numbers of the
 //! map on top of it (detail.rs), and one more AV1 picture that starts from the two and holds the finest detail.
 use crate::av1::{Decoder, Encoder, Planes, Role};
-use crate::detail::{self, Map};
+use crate::detail::{self, Map, Touches};
 use crate::format::{openings, size, BASE, FINEST, KINDS, MAP, PLANS, ROOM};
 use crate::picture::Source;
 
@@ -44,12 +44,12 @@ impl Stage {
     /// The best quality that fits, in a few tries. `late` says when time is up: then the best so far will do.
     fn fit(&mut self, a: &Planes, from: Option<&Planes>, late: &dyn Fn() -> bool, tries: &mut u32) -> Option<(i32, Vec<u8>)> {
         let b = busy(a, from); let mut q = self.step; if self.busy > 0.0 { q = (q as f32 + 16.0 * (b / self.busy).ln()).round().clamp(8.0, 62.0) as i32; } self.busy = b;
-        let room = self.room as f32; let goal = (room * 0.95).ln(); let mut best: Option<(i32, Vec<u8>)> = None; let mut seen: Vec<(i32, f32)> = vec![];
+        let room = self.room as f32; let goal = (room * if from.is_some() { 0.965 } else { 0.95 }).ln(); let mut best: Option<(i32, Vec<u8>)> = None; let mut seen: Vec<(i32, f32)> = vec![];
         for t in 0..9 {
             let r = self.encoder.frame(a, q, from)?; *tries += 1; let n = r.len() as f32; seen.push((q, n));
             // the receiver drops the zeros that fill up the stage, so a frame may not end in one
             if n <= room && r.last() != Some(&0) && best.as_ref().map_or(true, |b| r.len() > b.1.len()) { best = Some((q, r)); }
-            if best.as_ref().map_or(false, |b| t >= 4 || b.1.len() as f32 >= 0.86 * room || late()) { break; }
+            if best.as_ref().map_or(false, |b| t >= 4 || b.1.len() as f32 >= if from.is_some() { 0.93 } else { 0.86 } * room || late()) { break; }
             if from.is_some() && late() { break; }
             let over = seen.iter().filter(|s| s.1 > room).max_by_key(|s| s.0); let under = seen.iter().filter(|s| s.1 <= room).min_by_key(|s| s.0);
             let next = match (over, under) {
@@ -66,7 +66,7 @@ impl Stage {
 }
 /// The parts of one picture, ready for a packet: the base, the step of every value (detail.rs), and the finest detail
 /// (empty when there was no time for it).
-pub struct Compressed { pub plan: usize, pub base: Vec<u8>, pub steps: Vec<u8>, pub finest: Vec<u8>, pub tries: u32 }
+pub struct Compressed { pub plan: usize, pub base: Vec<u8>, pub steps: Vec<u8>, pub finest: Vec<u8>, pub touches: Vec<f32>, pub tries: u32 }
 #[derive(Default)]
 struct Plan { stages: [Option<Stage>; KINDS], decoders: Decoders }
 pub struct Compressor { aspect: usize, plans: [Plan; PLANS.len()], now: usize, fine: u32 }
@@ -93,15 +93,22 @@ impl Compressor {
     pub fn picture(&mut self, src: &Source, late: &dyn Fn(f32) -> bool) -> Result<Compressed, String> {
         let mut tries = 0; let (plan, base) = self.base(src, late, &mut tries)?;
         let small = self.plans[plan].decoders.picture(self.aspect, plan, BASE, &base, None).ok_or("the base did not decode")?;
-        let s = size(self.aspect, plan, MAP); let big = enlarged(&small, s); let map = Map::new(&big, plan); let steps = detail::steps(&map, &src.planes(s), &big); let mut o = Compressed { plan, base, steps, finest: vec![], tries };
+        let s = size(self.aspect, plan, MAP); let big = enlarged(&small, s); let map = Map::new(&big, plan); let steps = detail::steps(&map, &src.planes(s), &big); let mut o = Compressed { plan, base, steps, finest: vec![], touches: vec![], tries };
         if late(0.7) { return Ok(o); }
         let known: Vec<_> = o.steps.iter().map(|&m| detail::sure(m)).collect(); let shown = detail::picture(&map, &big, &known).0; let s = self.stage(plan, FINEST)?; let from = enlarged(&shown, s.size);
-        if let Some((_, f)) = s.fit(&src.planes(s.size), Some(&from), &|| late(1.0), &mut o.tries) { o.finest = f; } Ok(o)
+        let full = src.planes(s.size);
+        if let Some((_, f)) = s.fit(&full, Some(&from), &|| late(1.0), &mut o.tries) { if let Some(done) = self.plans[plan].decoders.picture(self.aspect, plan, FINEST, &f, Some(&shown)) { o.touches = Touches::new(&done, plan).take(&full, &done); } o.finest = f; } Ok(o)
     }
     /// For learn_detail.py: the squares of the numbers a picture of this plan would have to send.
     pub fn count(&mut self, src: &Source, plan: usize, sums: &mut [f64], n: &mut [f64]) -> Option<()> {
         let s = self.stage(plan, BASE).ok()?; let (_, f) = s.fit(&src.planes(s.size), None, &|| false, &mut 0)?; let small = self.plans[plan].decoders.picture(self.aspect, plan, BASE, &f, None)?;
         let s = size(self.aspect, plan, MAP); detail::count(&src.planes(s), &enlarged(&small, s), sums, n); Some(())
+    }
+    /// The same for the last touches: what a whole picture still lacks.
+    pub fn count_touches(&mut self, src: &Source, plan: usize, sums: &mut [f64], n: &mut [f64]) -> Option<()> {
+        let s = self.stage(plan, BASE).ok()?; let (_, f) = s.fit(&src.planes(s.size), None, &|| false, &mut 0)?; let small = self.plans[plan].decoders.picture(self.aspect, plan, BASE, &f, None)?;
+        let s = size(self.aspect, plan, MAP); let big = enlarged(&small, s); let map = Map::new(&big, plan); let known: Vec<_> = detail::steps(&map, &src.planes(s), &big).iter().map(|&m| detail::sure(m)).collect(); let shown = detail::picture(&map, &big, &known).0;
+        let s = self.stage(plan, FINEST).ok()?; let full = src.planes(s.size); let from = enlarged(&shown, s.size); let (_, f) = s.fit(&full, Some(&from), &|| false, &mut 0)?; let done = self.plans[plan].decoders.picture(self.aspect, plan, FINEST, &f, Some(&shown))?; detail::count_touches(&full, &done, sums, n); Some(())
     }
 }
 /// One decoder for every kind of AV1 picture of a plan, opened when needed.
@@ -118,9 +125,9 @@ impl Decoders {
 pub struct Restorer { open: Vec<((usize, usize), Decoders)> }
 impl Restorer {
     /// `known`: of the map's step in every value. `finest`: when it arrived. -> (how much of the map got through, was the finest used, the picture)
-    pub fn picture(&mut self, aspect: usize, plan: usize, base: &[u8], known: &[detail::Step], finest: Option<&[u8]>) -> Option<(f32, bool, Planes)> {
+    pub fn picture(&mut self, aspect: usize, plan: usize, base: &[u8], known: &[detail::Step], finest: Option<&[u8]>, touches: &[f32]) -> Option<(f32, bool, Planes)> {
         let k = self.open.iter().position(|d| d.0 == (aspect, plan)).unwrap_or_else(|| { if self.open.len() >= 4 { self.open.remove(0); } self.open.push(((aspect, plan), Decoders::default())); self.open.len() - 1 }); let d = &mut self.open[k].1;
         let big = enlarged(&d.picture(aspect, plan, BASE, base, None)?, size(aspect, plan, MAP)); let (shown, there) = detail::picture(&Map::new(&big, plan), &big, known);
-        if let Some(p) = finest.and_then(|f| d.picture(aspect, plan, FINEST, f, Some(&shown))) { return Some((1.0, true, p)); } Some((there, false, shown))
+        if let Some(mut p) = finest.and_then(|f| d.picture(aspect, plan, FINEST, f, Some(&shown))) { Touches::new(&p, plan).put(&mut p, touches); return Some((1.0, true, p)); } Some((there, false, shown))
     }
 }

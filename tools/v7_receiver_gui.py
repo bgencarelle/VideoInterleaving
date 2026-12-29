@@ -210,9 +210,9 @@ ASPECT_OPTION_LABELS = {
 # dest (label for the display options, which have no parser action); one that
 # is named nowhere goes to the last section.
 CONFIG_SECTIONS = (
-    ('Receive', ('device', 'read', 'audio_output_device', 'audio_volume',
-                 'audio_muted')),
-    ('Display', ('Display upscaler', 'Display grain', 'Pixel display',
+    ('Receive', ('device', 'read', 'audio_output_device', 'View',
+                 'audio_volume', 'audio_muted')),
+    ('Display', ('Display upscaler', 'Display grain',
                  'Output dither', 'show_sync_warning')),
     ('Sound details', ('channels', 'noise_guard', 'freewheel_seconds')),
     ('Picture details', ('Edge reconstruction', 'Edge strength', 'DCT reconstruction',
@@ -240,10 +240,11 @@ HIDDEN_DECODE_OPTIONS = frozenset((
     'tone_equalization'))
 
 
-# Pixel display: the sent grid as hard pixels (for the sender's Pixel encode).
-# It replaces the whole smooth display chain, so while it is on the other
-# display choices are locked and have no effect.
-PIXEL_DISPLAY_LABEL = 'Pixel display'
+# View: like a TV, or the received pixels exactly, for testing (and for the V7
+# sender's Pixel encode). Exact pixels replace the whole smooth display chain,
+# so the other display choices are then locked and have no effect.
+VIEW_LABEL = 'View'
+VIEW_LABELS = {'tv': 'TV (slightly soft)', 'pixels': 'Exact pixels (testing)'}
 SMOOTH_DISPLAY_LABELS = ('Display upscaler', 'DCT reconstruction',
                          'Display grain', 'Edge reconstruction',
                          'Edge strength', 'Colour detail',
@@ -534,7 +535,9 @@ def _make_fields(receive_parser, device_choices, audio_output_choices=()):
                 value = str(value)
             fields.append(OptionField(action, value, _field_label(action),
                                       'text'))
-    fields.append(OptionField(None, False, PIXEL_DISPLAY_LABEL, 'bool'))
+    fields.append(OptionField(
+        None, 'tv', VIEW_LABEL, 'choice',
+        tuple((label, name) for name, label in VIEW_LABELS.items())))
     fields.append(OptionField(None, RECOMMENDED_DISPLAY_MODE,
                               'Display upscaler', 'choice',
                               tuple((DISPLAY_LABELS[name], name)
@@ -674,6 +677,17 @@ def _image_only_viewport(framebuffer_size, aspect):
             abs((width/height)/aspect-1) <= IMAGE_ONLY_SNAP):
         return 0, 0, width, height
     return fit_viewport(framebuffer_size, aspect)
+
+
+def _whole_pixels(viewport, shape):
+    """``viewport`` cut down so that every pixel of a (rows, columns) picture
+    covers the same whole number of screen pixels; as it is when too small."""
+    x, y, width, height = viewport
+    times = min(width//shape[1], height//shape[0])
+    if times < 1:
+        return viewport
+    return (x+(width-times*shape[1])//2, y+(height-times*shape[0])//2,
+            times*shape[1], times*shape[0])
 
 
 class ReceiverGui:
@@ -819,13 +833,10 @@ class ReceiverGui:
                     'Choose a WAV file…' if field.dest == 'read' else
                     'Choose a folder…')
         if field.locked and field.label in SMOOTH_DISPLAY_LABELS:
-            return 'Off while Pixel display is on'
+            return 'Off while View is Exact pixels'
         if field.kind == 'bool':
             if field.locked:
                 return 'On · required for this integrated viewer'
-            if field.label == PIXEL_DISPLAY_LABEL:
-                return ('On · hard pixels on the sent grid' if field.value
-                        else 'Off')
             return 'On' if field.value else 'Off'
         if field.kind == 'choice':
             return next((label for label, value in field.options
@@ -1173,13 +1184,16 @@ class ReceiverGui:
         self.picture_dirty = True
         self.dirty = True
 
+    def _labelled(self, label):
+        return next(field for field in self.fields if field.label == label)
+
     def _apply_display_fields(self):
-        """Set the display state from the display fields. With Pixel display
-        on, the smooth-display fields keep their values but are locked and
+        """Set the display state from the display fields. With View on Exact
+        pixels, the smooth-display fields keep their values but are locked and
         the picture is the sent grid as hard pixels."""
         values = {field.label: field for field in self.fields
                   if field.action is None}
-        self.pixel_display = bool(values[PIXEL_DISPLAY_LABEL].value)
+        self.pixel_display = values[VIEW_LABEL].value == 'pixels'
         for label in SMOOTH_DISPLAY_LABELS:
             values[label].locked = self.pixel_display
         if self.pixel_display:
@@ -1464,9 +1478,9 @@ class ReceiverGui:
         if field.action is None:
             self._apply_display_fields()
         self.notice = f'{field.label}: {self._field_value_label(field)}'
-        if field.label == PIXEL_DISPLAY_LABEL and field.value:
-            self.notice = ('Pixel display: on · the other display choices '
-                           'are off while it is on')
+        if field.label == VIEW_LABEL and self.pixel_display:
+            self.notice = ('View: exact pixels · the other display choices '
+                           'are off')
         self._update_runtime_option(field)
         if field.dest in ('device', 'audio_output_device', 'audio_muted',
                           'audio_volume', 'noise_guard', 'freewheel_seconds',
@@ -2189,7 +2203,7 @@ class ReceiverGui:
                 ('config_tab', 'Setup', 12, 104),
                 ('info_tab', 'Live', 112, 184),
                 ('start_stop', 'Stop' if self.started else 'Start', 192, 284),
-                ('mode_button', 'Pixel display' if self.pixel_display else
+                ('mode_button', 'Exact pixels' if self.pixel_display else
                  f'{DISPLAY_LABELS[self.display_mode]}  ▾',
                  width-414, width-300),
                 ('details_button', 'Info On' if diagnostics_visible else
@@ -2515,9 +2529,7 @@ class ReceiverGui:
         elif hit in ('volume_down', 'volume_up'):
             self._step_volume(-0.1 if hit == 'volume_down' else 0.1)
         elif hit == 'mode_button' and self.pixel_display:
-            self.notice = ('Pixel display is on; turn it off to choose a '
-                           'display upscaler.')
-            self.dirty = True
+            self._select_choice(self._labelled(VIEW_LABEL), 'tv')
         elif hit == 'mode_button':
             self.dropdown = None
             self.display_menu_open = not self.display_menu_open
@@ -2700,7 +2712,7 @@ class ReceiverGui:
                 if field.kind == 'bool':
                     self._adjust_field(field, 1)
                 elif field.kind == 'choice' and field.locked:
-                    self.notice = ('Pixel display is on; turn it off to '
+                    self.notice = ('View is Exact pixels; set it to TV to '
                                    'change this.')
                 elif field.kind == 'choice':
                     if field.dest == 'device':
@@ -3182,6 +3194,10 @@ class ReceiverGui:
                     elif self.page == 'info':
                         picture_viewport = self._picture_viewport(
                             window_size, framebuffer_size, aspect)
+                if (self.pixel_display and picture_viewport is not None and
+                        getattr(self.current_frame, 'finished', False)):
+                    picture_viewport = _whole_pixels(
+                        picture_viewport, self.current_frame.shapes[0])
                 viewport_size = (picture_viewport[2:]
                                  if picture_viewport is not None and
                                  picture_viewport[2] > 0 and

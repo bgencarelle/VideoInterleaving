@@ -20,9 +20,11 @@ fn rough(rgb: &[u8], h: usize, w: usize, tone: &[f32; 256], need: (usize, usize)
 }
 /// Shrinking weights from `len` samples (true length `span`) to `out`: (first sample, weights). Mitchell's cubic
 /// (B = C = 1/3). Sharper ones (Catmull-Rom, Lanczos) let more false detail in, and the coder makes noise of it
-/// that changes with every packet: this one boils about a fifth less on text and charts.
+/// that changes with every packet: this one boils about a fifth less on text and charts. It also softens a little, so
+/// nearer to the final size it turns into Catmull-Rom's, and a picture that has the size already goes through untouched.
 fn shrink(len: usize, span: f64, out: usize) -> Vec<(usize, Vec<f32>)> {
-    let step = span / out as f64; let wide = step.max(1.0); let cubic = |x: f64| if x < 1.0 { (7.0 * x * x * x - 12.0 * x * x + 16.0 / 3.0) / 6.0 } else if x < 2.0 { (-7.0 / 3.0 * x * x * x + 12.0 * x * x - 20.0 * x + 32.0 / 3.0) / 6.0 } else { 0.0 };
+    let step = span / out as f64; let wide = step.max(1.0); let b = (step - 1.0).clamp(0.0, 1.0) / 3.0; let c = (1.0 - b) / 2.0;
+    let cubic = |x: f64| if x < 1.0 { ((12.0 - 9.0 * b - 6.0 * c) * x * x * x + (12.0 * b + 6.0 * c - 18.0) * x * x + 6.0 - 2.0 * b) / 6.0 } else if x < 2.0 { ((-b - 6.0 * c) * x * x * x + (6.0 * b + 30.0 * c) * x * x - (12.0 * b + 48.0 * c) * x + 8.0 * b + 24.0 * c) / 6.0 } else { 0.0 };
     (0..out).map(|i| { let mid = (i as f64 + 0.5) * step; let a = (mid - 2.0 * wide).floor().max(0.0) as usize; let b = ((mid + 2.0 * wide).ceil() as usize).clamp(a + 1, len);
         let w: Vec<f64> = (a..b).map(|j| cubic(((j as f64 + 0.5 - mid) / wide).abs())).collect(); let n: f64 = w.iter().sum();
         (a, w.iter().map(|x| (x / n) as f32).collect()) }).collect()

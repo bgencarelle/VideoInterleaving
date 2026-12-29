@@ -346,8 +346,9 @@ def dct_reconstruct_planes(planes, mode, viewport_size=None, edge=False,
     plane's size.
 
     ``finished`` planes (V8's picture) are pixels, not a spectrum. They are
-    projected onto the larger grid too, held between the received pixels so
-    that nothing rings; ``edge`` and ``chroma`` do not apply to them.
+    projected onto the larger grid too, very slightly softened first and held
+    between the pixels so that nothing rings; ``edge`` and ``chroma`` do not
+    apply to them. Mode 'pixel' shows them exactly as received.
     """
     if chroma not in CHROMA_MODES:
         raise ValueError(f'unknown colour detail mode {chroma!r}')
@@ -360,8 +361,9 @@ def dct_reconstruct_planes(planes, mode, viewport_size=None, edge=False,
     if finished and mode == 'off':
         return planes
     if finished and mode != 'pixel':
-        from animation_modem.v7_dct_display import (reconstruct_pixels,
-                                                    viewport_shapes)
+        from animation_modem.v7_dct_display import (TV_SOFTNESS,
+                                                    reconstruct_pixels,
+                                                    soften, viewport_shapes)
         if mode == 'viewport':
             if viewport_size is None or len(viewport_size) != 2:
                 raise ValueError('viewport-size DCT reconstruction needs a size')
@@ -371,6 +373,9 @@ def dct_reconstruct_planes(planes, mode, viewport_size=None, edge=False,
             scale = int(mode[:-1])
             shapes = tuple((plane.shape[0]*scale, plane.shape[1]*scale)
                            for plane in planes)
+        # Brightness only: colour is sent at half the size and soft already.
+        planes = (soften(np.ascontiguousarray(planes[0]), TV_SOFTNESS),
+                  *planes[1:])
         return tuple(reconstruct_pixels(plane, shape)
                      for plane, shape in zip(planes, shapes))
     if mode == 'pixel':

@@ -538,26 +538,26 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         gui._apply_display_fields()
         self.assertFalse(gui.dither)
         dither.value = True
-        by_label['Pixel display'].value = True
+        by_label['View'].value = 'pixels'
         gui._apply_display_fields()
         self.assertFalse(gui.dither)            # hard pixels are shown exactly
         self.assertTrue(dither.locked)
-        by_label['Pixel display'].value = False
+        by_label['View'].value = 'tv'
         gui._apply_display_fields()
         self.assertTrue(gui.dither)
         self.assertFalse(dither.locked)
 
-    def test_pixel_display_is_a_toggle_that_locks_the_other_display_choices(self):
+    def test_exact_pixels_view_locks_the_other_display_choices(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser,
                           (('test input device', 3),))
         gui.open_sections.update(dict(CONFIG_SECTIONS))
         by_label = {field.label: field for field in gui.fields}
-        pixel = by_label['Pixel display']
+        pixel = by_label['View']
         smooth = [by_label[label] for label in (
             'Display upscaler', 'DCT reconstruction', 'Display grain',
             'Edge reconstruction', 'Edge strength')]
         self.assertEqual((pixel.kind, pixel.value, gui.pixel_display),
-                         ('bool', False, False))
+                         ('choice', 'tv', False))
         self.assertIn(gui.fields.index(pixel), gui._config_field_indexes())
         self.assertLess(gui.fields.index(pixel), gui.fields.index(smooth[0]))
         before = [field.value for field in smooth]
@@ -571,7 +571,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         self.assertEqual(gui.chroma_mode, 'off')
         self.assertTrue(all(field.locked for field in smooth))
         self.assertEqual(gui._field_value_label(smooth[0]),
-                         'Off while Pixel display is on')
+                         'Off while View is Exact pixels')
         # Locked: neither stepping nor choosing changes them.
         for field in smooth:
             gui._adjust_field(field, 1)
@@ -723,7 +723,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         sections = dict(gui._config_sections())
         self.assertEqual([gui.fields[index].dest for index in sections['Receive']],
                          ['device', 'read', 'audio_output_device',
-                          'audio_volume', 'audio_muted'])
+                          'View', 'audio_volume', 'audio_muted'])
         self.assertEqual(gui._config_field_indexes(), sections['Receive'])
         gui.open_sections.update(sections)
         shown = {gui.fields[index].dest
@@ -1599,7 +1599,7 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
         gui = self._gui()
         live = {index for index, field in enumerate(gui.fields)
                 if field.dest in {'audio_output_device', 'audio_volume', 'audio_muted',
-             'noise_guard', 'freewheel_seconds', 'show_sync_warning', 'Pixel display',
+             'noise_guard', 'freewheel_seconds', 'show_sync_warning', 'View',
              'Display upscaler', 'DCT reconstruction', 'Display grain',
              'Edge reconstruction', 'Edge strength', 'Colour detail',
              'Output dither'}}

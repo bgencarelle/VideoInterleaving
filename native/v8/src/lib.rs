@@ -23,7 +23,7 @@ use picture::Source;
 use pictures::{Compressor, Restorer};
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, from_raw_parts_mut}, time::Instant};
 
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 
@@ -44,7 +44,7 @@ impl Sender {
         let start = Instant::now(); let ms = move || start.elapsed().as_secs_f32() * 1e3; let coder = self.coder((meta[0] >> 5) as usize);
         let c = self.coders[coder].1.picture(src, &|share| ms() > budget * share)?;
         let mut data = c.base.clone(); data.resize(ROOM[0], 0); data.extend_from_slice(&c.finest); data.resize(ROOM[0] + ROOM[1], 0);
-        let mut meta = meta.to_vec(); meta[0] = meta[0] & !PLAN | (c.plan as u8) << 2; let mut values = vec![0f32; 2 * CELLS]; for (&p, x) in self.l.places.iter().zip(self.grids.values(&data, &c.steps, &layout::coded(&meta))) { values[p as usize] = x; }
+        let mut meta = meta.to_vec(); meta[0] = meta[0] & !PLAN | (c.plan as u8) << 2; let mut values = vec![0f32; 2 * CELLS]; for (&p, x) in self.l.places.iter().zip(self.grids.values(&data, &c.steps, &c.touches, &layout::coded(&meta))) { values[p as usize] = x; }
         send::packet(&self.f, &values, out); for (o, x) in info.iter_mut().zip([c.plan as f32, c.base.len() as f32, c.finest.len() as f32, c.tries as f32, ms()]) { *o = x; } Ok(())
     }
 }
@@ -131,7 +131,7 @@ pub unsafe extern "C" fn v8_receive(r: *mut Receiver, audio: *const f64, n: usiz
         }
         info[2] = noise(&values.1) as f64; if known.got == 0 { return None; }
         let end = |s: &[u8]| s.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1); let (base, finest) = known.data.split_at(ROOM[0]); let steps = r.grids.steps(&values.0, &values.1, &known); let plan = ((p.meta[0] & PLAN) >> 2) as usize;
-        let (there, whole, x) = r.pictures.picture((p.meta[0] >> 5) as usize, plan, &base[..end(base)], &steps, if known.got == GRIDS && end(finest) > 0 { Some(&finest[..end(finest)]) } else { None })?;
+        let (there, whole, x) = r.pictures.picture((p.meta[0] >> 5) as usize, plan, &base[..end(base)], &steps, if known.got == GRIDS && end(finest) > 0 { Some(&finest[..end(finest)]) } else { None }, &if known.got == GRIDS { r.grids.touches(&values.0, &values.1, &known) } else { vec![] })?;
         info[0] = x.h as f64; info[1] = x.w as f64; info[3] = plan as f64; info[6] = there as f64; info[7] = whole as u8 as f64; let n = x.h * x.w;
         for (i, (o, x)) in from_raw_parts_mut(planes, x.data.len()).iter_mut().zip(&x.data).enumerate() { *o = if i < n { (*x as f32 / picture::LUMA).min(1023.0) } else { *x as f32 } * (2.0 / 1023.0) - 1.0; } Some(())
     }));
@@ -140,7 +140,7 @@ pub unsafe extern "C" fn v8_receive(r: *mut Receiver, audio: *const f64, n: usiz
 /// Noise of the values: the middle one's, next to a signal of 1.
 fn noise(v: &[f32]) -> f32 { let mut q = v.to_vec(); let n = q.len(); *q.select_nth_unstable_by(n / 2, |a, b| a.total_cmp(b)).1 }
 /// With more noise than this it is worth looking for an echo.
-const NOISY: f32 = 0.03;
+const NOISY: f32 = 0.015;
 /// A packet in the last stretch of `audio` (about two packets), found without its header. scale: the expected one.
 /// found: its start and scale. -> 1 when there is one and its details can be read
 /// # Safety
@@ -153,9 +153,12 @@ pub unsafe extern "C" fn v8_find(r: *mut Receiver, audio: *const f64, n: usize, 
 /// Everything coded that can be read, and the values as last seen. When a part cannot be read, they are looked at again
 /// with the best guess of them all serving as pilots, for as long as that helps.
 fn read(grids: &mut Grids, rx: &mut receive::Rx, l: &Layout, p: &mut receive::Packet, looks: usize) -> (grids::Known, (Vec<f32>, Vec<f32>)) {
-    let mut known = grids.start(&layout::coded(&p.meta)); let (mut idle, mut last, mut more) = (0, f32::MAX, 2 * looks); let looks = if rx.torn() { 3 * looks } else { looks };
+    let mut known = grids.start(&layout::coded(&p.meta)); let mut clearest: Option<(Vec<f32>, Vec<f32>)> = None; let (mut idle, mut last, mut more) = (0, f32::MAX, 2 * looks); let looks = if rx.torn() { 3 * looks } else { looks };
     loop {
-        let before = known.got; let (y, v) = p.look(l); grids.read(&y, &v, &mut known); if known.got == GRIDS { return (known, (y, v)); }
+        let before = known.got; let (mut y, mut v) = p.look(l);
+        // until the base is read, every value as the clearest look so far had it
+        if before == 0 { if let Some((a, b)) = &clearest { for i in 0..y.len() { if b[i] < v[i] { y[i] = a[i]; v[i] = b[i]; } } } clearest = Some((y.clone(), v.clone())); }
+        grids.read(&y, &v, &mut known); if known.got == GRIDS { return (known, (y, v)); }
         if known.got == before { idle += 1; } else { idle = 0; } if idle > looks { return (known, (y, v)); }
         if known.settled { let m = noise(&v); // the finest is out of reach; the map's numbers still gain by another look, as long as the noise goes down
             if m > QUIET * QUIET { if more == 0 || m > 0.93 * last { return (known, (y, v)); } last = m; more -= 1; idle = 0; } }
@@ -179,4 +182,11 @@ pub unsafe extern "C" fn v8_opening(aspect: usize, plan: usize, kind: usize, out
 #[no_mangle]
 pub unsafe extern "C" fn v8_detail_count(s: *mut Sender, src: *const Source, aspect: usize, plan: usize, sums: *mut f64, n: *mut f64) -> i32 {
     let s = &mut *s; let k = s.coder(aspect); s.coders[k].1.count(&*src, plan, from_raw_parts_mut(sums, detail::KINDS), from_raw_parts_mut(n, detail::KINDS)).map_or(-1, |_| 0)
+}
+/// The same for the last touches. The map's table must be in place.
+/// # Safety
+/// Every pointer covers what is said above.
+#[no_mangle]
+pub unsafe extern "C" fn v8_touch_count(s: *mut Sender, src: *const Source, aspect: usize, plan: usize, sums: *mut f64, n: *mut f64) -> i32 {
+    let s = &mut *s; let k = s.coder(aspect); s.coders[k].1.count_touches(&*src, plan, from_raw_parts_mut(sums, detail::KINDS_TOUCH), from_raw_parts_mut(n, detail::KINDS_TOUCH)).map_or(-1, |_| 0)
 }

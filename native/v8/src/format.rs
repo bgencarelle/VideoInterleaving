@@ -19,14 +19,14 @@ pub const PILOT: f32 = 1.4 * std::f32::consts::SQRT_2;
 /// packet details, bytes
 pub const META: usize = 5;
 
-/// Coded parts of a packet (grids.rs), and which of a value's ten bits, coarse to fine, each is made of. The three bits
+/// Coded parts of a packet (grids.rs), and which of a value's twelve bits, coarse to fine, each is made of. The five bits
 /// between them are not coded: they are the numbers of the map (detail.rs).
 pub const GRIDS: usize = 2;
-pub const SPAN: [(usize, usize); GRIDS] = [(0, 2), (5, 10)];
+pub const SPAN: [(usize, usize); GRIDS] = [(0, 2), (7, 12)];
 /// Bytes in each, its two check bytes included.
-pub const GRID_BYTES: [usize; GRIDS] = [297, 802];
+pub const GRID_BYTES: [usize; GRIDS] = [297, 722];
 /// Bytes of picture in each: the base, and the finest detail.
-pub const ROOM: [usize; GRIDS] = [295, 800];
+pub const ROOM: [usize; GRIDS] = [295, 720];
 
 /// Turn of every tone cell, the filtered header, and the AV1 openings (see `openings`); made by make_tables.
 static TABLES: &[u8] = include_bytes!("tables.bin");

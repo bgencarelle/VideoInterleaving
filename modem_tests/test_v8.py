@@ -147,6 +147,26 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(picture.details.source_index, index)
                 self.assertLess(error(picture, self.sources[index]), 30)
 
+    def test_sound_that_ends_at_11_khz_still_gives_a_picture(self):
+        from scipy.signal import fftconvolve, firwin
+        lower = firwin(1025, 11000, fs=48000, window=('kaiser', 8))
+        self._through(lambda audio: fftconvolve(audio, lower, 'same'))
+
+    def test_clocks_that_differ_do_not_cost_the_finest_detail(self):
+        sound = np.concatenate([np.zeros(600), self.packets[0], np.zeros(600)])
+        spectrum = np.fft.rfft(sound, 1 << 13)
+        turns = np.arange(len(spectrum))*2*np.pi/(1 << 13)
+        weight = np.ones(len(spectrum))*2
+        weight[[0, -1]] = 1
+        for parts in (-200, 50, 200):          # in a million
+            at = np.arange(len(sound))*(1+parts*1e-6)
+            late = np.concatenate([
+                (np.exp(1j*np.outer(some, turns))*spectrum*weight).real.sum(1)
+                for some in np.array_split(at, 20)])/(1 << 13)
+            got = v8.Receiver().picture(late, 600, 1.0)
+            self.assertIsNotNone(got, parts)
+            self.assertTrue(got.finest, parts)
+
     def test_a_packet_is_found_without_its_header(self):
         from scipy.signal import resample
         audio = np.concatenate([*self.packets[:3], np.zeros(400)])
@@ -479,8 +499,9 @@ class LiveToolTests(unittest.TestCase):
             for plane, big in zip((edge, colour, colour), shown):
                 self.assertEqual(big.shape, tuple(scale*n for n in plane.shape))
             luma = shown[0]
-            np.testing.assert_allclose(luma[:, :49*scale], -.9, atol=1e-5)
-            np.testing.assert_allclose(luma[:, 51*scale:], .9, atol=1e-5)
+            # (the TV view softens the edge: one pixel to each side, and the way there)
+            np.testing.assert_allclose(luma[:, :47*scale], -.9, atol=1e-5)
+            np.testing.assert_allclose(luma[:, 53*scale:], .9, atol=1e-5)
             np.testing.assert_allclose(shown[1], 0, atol=1e-5)
         window = dct_reconstruct_planes((edge, colour, colour), 'viewport',
                                         (640, 480), finished=True)[0]
@@ -488,6 +509,24 @@ class LiveToolTests(unittest.TestCase):
         hard = dct_reconstruct_planes((edge, colour, colour), 'pixel',
                                       finished=True)[0]
         np.testing.assert_allclose(hard[::8, ::8], edge, atol=1e-5)
+
+    def test_tv_is_slightly_soft_and_exact_pixels_are_exact(self):
+        from tools.v7_gl_viewer import dct_reconstruct_planes
+        from tools.v7_receiver_gui import _whole_pixels
+        dot = np.full((80, 104), -.5, np.float32)
+        dot[40, 50] = .5
+        planes = dot, np.zeros((40, 52), np.float32), np.zeros((40, 52), np.float32)
+        tv = dct_reconstruct_planes(planes, 'viewport', (1040, 800), finished=True)[0]
+        # A wrong pixel stands out less, and only its neighbours change.
+        self.assertGreater(tv.max(), 0.0)
+        self.assertLess(tv.max(), .3)
+        np.testing.assert_allclose(tv[:350], -.5, atol=1e-5)
+        exact = dct_reconstruct_planes(planes, 'pixel', finished=True)[0]
+        np.testing.assert_allclose(exact, np.kron(dot, np.ones((8, 8))), atol=1e-6)
+        # On screen each of them takes the same whole number of pixels.
+        self.assertEqual(_whole_pixels((10, 20, 1100, 850), (80, 104)),
+                         (40, 45, 1040, 800))
+        self.assertEqual(_whole_pixels((0, 0, 60, 50), (80, 104)), (0, 0, 60, 50))
 
     def test_the_preview_is_the_picture_that_is_coded(self):
         """The sender window's "Encoder input" has the size, the shape and the

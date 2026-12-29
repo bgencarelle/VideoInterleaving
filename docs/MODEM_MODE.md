@@ -307,11 +307,11 @@ source's own leading coefficients weighted from an area average's roll-off
 repetition and so also returns block art exactly). They hold more detail per
 pixel, and because nothing aliases, hard edges ring: flat areas beside edges
 show a faint mesh that grows from Soft to Crisp. Receiver:
-**Pixel display** (its own On/Off setting above the display choices) shows
-the sent grid as hard pixels; while it is on, Display upscaler, DCT
+**View: Exact pixels (testing)** (the other choice, **TV**, is the usual picture) shows
+the sent grid as hard pixels; while it is chosen, Display upscaler, DCT
 reconstruction, Display grain, Edge reconstruction and Edge strength are
-locked and have no effect, and they return to their previous values when it
-is turned off. It shows the grid the packet names (Aspect Fold 500 pixel
+locked and have no effect, and they return to their previous values with
+TV. It shows the grid the packet names (Aspect Fold 500 pixel
 grids), else 40×48. Colour has half the resolution (one colour sample per
 2×2 pixels), and with the Fixed tail about 200 of its lowest frequencies per
 plane, so single-pixel colour detail bleeds. Real modem, pixel art with

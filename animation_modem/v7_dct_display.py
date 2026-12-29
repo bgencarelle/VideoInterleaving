@@ -226,6 +226,29 @@ def _hold(out, plane):
             out[y, x] = min(max(out[y, x], a), b)
 
 
+TV_SOFTNESS = .1       # share of each neighbour, across and down
+
+
+@njit(cache=True)
+def soften(plane, share):
+    """A little of each neighbour mixed in, as a TV tube does: rounding and
+    damage of single pixels stand out less."""
+    rows, cols = plane.shape
+    keep = np.float32(1-2*share)
+    share = np.float32(share)
+    across = np.empty_like(plane)
+    for y in range(rows):
+        for x in range(cols):
+            across[y, x] = keep*plane[y, x]+share*(
+                plane[y, max(x-1, 0)]+plane[y, min(x+1, cols-1)])
+    out = np.empty_like(plane)
+    for y in range(rows):
+        up, down = max(y-1, 0), min(y+1, rows-1)
+        for x in range(cols):
+            out[y, x] = keep*across[y, x]+share*(across[up, x]+across[down, x])
+    return out
+
+
 def reconstruct_pixels(plane, target_shape):
     """``reconstruct_plane`` for a picture made of pixels (V8's). On the
     cosine grid its hard edges ring as a mesh across the whole picture, so

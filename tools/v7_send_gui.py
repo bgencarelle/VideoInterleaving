@@ -230,7 +230,7 @@ FIELD_HELP = {
                      'pixel grid, exactly. Pixel art at a whole multiple of '
                      'the grid passes unchanged. On Aspect Fold 500 the grid '
                      'follows the picture shape (see Pixel grid); on Fold '
-                     '500 it is 40×48. Use the receiver\'s Pixel display. '
+                     '500 it is 40×48. Set the receiver\'s View to Exact pixels. '
                      'Turning it on turns Direct DCT off, and back.'),
     'pixel_grid': ('Pixel encode on Aspect Fold 500. Robust fits the '
                    'ordinary slots and stays exact on tape and MP3: 52×36 '

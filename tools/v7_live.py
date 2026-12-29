@@ -5433,7 +5433,7 @@ def parser():
               'whole multiple of the grid passes unchanged). On '
               'aspect-fold-500 the grid follows the picture shape (see '
               '--pixel-grid); on fold-500 it is 40x48. Use the receiver\'s '
-              'Pixel display. Turns off the DCT enhancements and luma '
+              'Exact pixels view. Turns off the DCT enhancements and luma '
               'adjustment.'))
     send.add_argument(
         '--pixel-grid', choices=('robust', 'large'), default=DEFAULT_PIXEL_GRID,
