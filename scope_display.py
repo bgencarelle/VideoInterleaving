@@ -1909,6 +1909,9 @@ def run_scope(clock_source=None):
         # filtered picture after a live mode switch.
         from scope_lowpass import warm_cascaded_one_pole
         warm_cascaded_one_pole(order=4, channels=2)
+    # A null output with no window draws only for web viewers. The first
+    # seconds always run, so a start-up fault still shows in the log.
+    pause_after = time.monotonic() + 3.0
     # GUI and producer startup are inside the cleanup scope so a partial start
     # cannot leave either a PortAudio stream or a worker behind.
     frame_producer = None
@@ -2320,7 +2323,22 @@ def run_scope(clock_source=None):
             ml = main_libs[mf % main_folder_count]
             fl = float_libs[ff % float_folder_count]
 
-            if realtime:
+            unwatched = (getattr(scope, "null", False) is True
+                         and hasattr(scope, "pause_output")
+                         and gui is None and source is None
+                         and time.monotonic() > max(Scope._tap_until,
+                                                    pause_after))
+            if unwatched and not scope.output_paused:
+                Scope._tap_wake.clear()
+                clear_frame_requests(wait=True)
+                _configure_field_groups(field_group, mix_field_group, fields)
+                scope.pause_output()
+            elif not unwatched and getattr(scope, "output_paused", False):
+                scope.resume_output()
+
+            if unwatched:
+                pass
+            elif realtime:
                 if key != prev_key:
                     # publish state; the audio thread picks it up at the next
                     # row boundary, so a new index lands within ~1 ms
@@ -2375,6 +2393,7 @@ def run_scope(clock_source=None):
                         scope.frames_adopted > last_monitor_adopted)
                     last_monitor_adopted = scope.frames_adopted
                     # trim/density/gamma are live-tunable, so re-publish them
+                    _md["scope_paused"] = bool(unwatched)
                     _md["scope_trim"] = round(trim, 3)
                     _md["scope_density"] = round(density, 3)
                     _md["scope_raster_gamma"] = round(gamma, 2)
@@ -2550,7 +2569,10 @@ def run_scope(clock_source=None):
                     print(f"[SCOPE] {source.underruns} audio underruns -- the "
                           "generator is not keeping up; raise "
                           "SCOPE_BUFFER_BLOCKS or use frame mode")
-            time.sleep(tick)
+            if unwatched:
+                Scope._tap_wake.wait(0.25)     # set by the next viewer
+            else:
+                time.sleep(tick)
     finally:
         if frame_producer is not None:
             frame_producer.clear(wait=True)

@@ -18,6 +18,18 @@ MODE_SCOPE = "scope"
 MODE_ASCIICONSOLE = "asciiconsole"
 
 
+# One scope process per page, each with its own port. "raster" is the page that
+# /scope/ has always been. scripts/setup_nginx.sh maps /scope/<page>/ to these.
+SCOPE_PAGE_PORTS = {
+    "raster": 8890,
+    "vector": 8891,
+    "stochastic": 8892,
+    "stipple": 8893,
+    "fusion": 8894,
+    "mix": 8895,
+}
+
+
 @dataclass
 class PortConfig:
     """Port configuration for a server mode."""
@@ -72,7 +84,7 @@ class ServerConfig:
         
         Args:
             mode: One of MODE_WEB, MODE_LOCAL, MODE_ASCII, MODE_ASCIIWEB, MODE_SCOPE
-            primary_port: Optional port override (used for ASCII modes)
+            primary_port: Optional port override (used for ASCII and scope modes)
         """
         self._current_mode = mode
         
@@ -126,9 +138,9 @@ class ServerConfig:
             monitor = primary_port or self.DEFAULT_ASCIICONSOLE_MONITOR_PORT
             self._current_config = PortConfig(monitor=monitor)
         elif mode == MODE_SCOPE:
-            # Scope mode serves no streams; the monitor port is reserved for
-            # consistency and future lightweight_monitor use.
-            monitor = getattr(settings, 'WEB_PORT', self.DEFAULT_SCOPE_MONITOR_PORT)
+            # The page, its preview and its data share the monitor port.
+            monitor = (primary_port or
+                       getattr(settings, 'WEB_PORT', self.DEFAULT_SCOPE_MONITOR_PORT))
             self._current_config = PortConfig(monitor=monitor)
 
         else:

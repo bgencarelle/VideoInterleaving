@@ -6324,3 +6324,70 @@ or scope hookup is claimed.
 **Handoff:** pull and run `--mode scopelocal` (or enable `vi-scopelocal`) on
 the target with its real output device. Closed stages remain closed.
 
+
+---
+
+## Appendix A085 — One web page per scope mode — 2026-12-30
+
+**Request:** every scope mode on its own `/scope/...` page, after checking
+what that costs and removing the waste found on the way. The owner accepted a
+slight brightness change in the web preview.
+
+`--mode scope --scope-page PAGE` (raster, vector, stochastic, stipple, fusion,
+mix) picks the renderer, a null output unless `--device` is given, and the
+page's port from `server_config.SCOPE_PAGE_PORTS` (8890-8895). `--port` now
+works in scope mode; it used to be ignored. `scripts/setup_nginx.sh` maps
+`/scope/PAGE/` to those ports, `scripts/setup_app.sh` writes a `vi-scope@`
+template service, and the page links to the other pages that answer.
+`/scope/` and `/scope2/` stay on 8890.
+
+Changes that apply to every null-output or web use:
+
+- The web preview is drawn once per size and exposure for all its viewers,
+  written in the encoder's channel order, with exposure from a histogram and
+  tone from a table (within two levels of 255 of the exact picture). The
+  native GUI keeps the exact path. The page now asks for 512 px, not 700.
+- A null output with no window and no viewer pauses its clock and producer
+  three seconds after the last request; the next request wakes it. Real
+  outputs, the GUI and realtime mode never pause.
+- With a null output the producer is woken when a frame is taken instead of
+  polling every millisecond. Real devices are still polled, because the audio
+  callback must not wait for the producer's lock.
+- Stipple point ordering searches a bucket grid. The order is identical to the
+  full scan: 0.55 to 0.15 ms for 768 points.
+
+**Measured** on this four-core host, `images_xy`, null output, 700 px preview,
+`nice 19`, unrelated work running. "Before" is one mode at a time; "after" is
+all six at once behind nginx, so the comparison is not matched. Percent of one
+core:
+
+| Page | unwatched before / after | one viewer before / after | four viewers after |
+|---|---|---|---|
+| raster | 9.6 / 0.3 | 35.7 / 21 | 22 |
+| vector | 7.7 / 0.1 | 27.9 / 15 | 16 |
+| stochastic | 8.2 / 0.1 | 30.0 / 17 | 18 |
+| stipple | 10.8 / 0.1 | 24.1 / 16 | 18 |
+| fusion | 14.7 / 0.0 | 32.7 / 26 | 32 |
+| mix | 15.2 / 0.1 | 27.7 / 24 | 28 |
+
+Private dirty memory is 132-135 MB per process. The preview runs at its 15 fps
+setting (12-13, and 6-9 for stipple, fusion and mix, before), except fusion
+and mix at 11 with a single viewer. A paused page showed its first picture
+after 0.5-0.8 s. The table predates the histogram exposure and the 512 px
+default. With both, a 512 px picture takes 2.9 ms (raster), 2.0 (vector), 2.2
+(stipple) and 4.1 (fusion) of CPU; watched pages measured 19% (fusion) and 11%
+(stochastic), and the other four were not measured again.
+
+**Checks:** `tests/test_scope_pages.py` (12 tests); the scope, web and GUI
+suites match their results before the change, including three failures that
+were already there (`test_scope_numeric` NumPy audit of
+`scope_image_source.py`, and two in `test_scope_stochastic`). All pages,
+redirects, data, previews, stills, links and the browser-sound feed ran
+through a private nginx using the generated configuration, and the previews
+were inspected. The service template passed `systemd-analyze verify`; nothing
+was installed. NullStream only: no PortAudio route or physical output is
+claimed.
+
+**Handoff:** on the server, run the two setup scripts and enable the
+`vi-scope@PAGE` services wanted. The browser's own sound is still raster on
+every page. Closed stages remain closed.

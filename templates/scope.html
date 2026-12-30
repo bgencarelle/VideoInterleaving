@@ -125,6 +125,13 @@
             cursor: pointer;
         }
 
+        #scope-pages { text-align: center; padding: .5em 0; }
+        #scope-pages[hidden] { display: none; }
+        #scope-pages a { display: inline-block; padding: .3em .6em;
+            text-decoration: none; }
+        #scope-pages a:hover { text-decoration: underline; }
+        #scope-pages a[aria-current] { background: #0f0; color: #000; }
+
         /* Mobile browsers count the hidden address bar in 100vh. */
         @supports (height: 100svh) {
             #scope-img { height: 100svh; }
@@ -135,6 +142,7 @@
         @media (pointer: coarse), (max-width: 760px) {
             body { padding: .5em; }
             .scope-meta, .warn { font-size: 1em; }
+            #scope-pages a { padding: .8em .7em; }
             .scope-meta label { display: inline-flex; align-items: center;
                 gap: .35em; min-height: 44px; }
             .scope-meta input[type=checkbox] { width: 1.4em; height: 1.4em; margin: 0; }
@@ -153,8 +161,8 @@
             <select id="preview-size">
                 <option value="256">256</option>
                 <option value="384">384</option>
-                <option value="512">512</option>
-                <option value="700" selected>700 &mdash; default, sharpest</option>
+                <option value="512" selected>512 &mdash; default</option>
+                <option value="700">700 &mdash; sharpest</option>
             </select>
         </label>
         <label>exposure
@@ -167,6 +175,7 @@
         </label>
         <span id="preview-note"></span>
     </div>
+    <nav id="scope-pages" aria-label="Scope modes" hidden></nav>
 </div>
 
 <div class="control-panel" id="local-audio">
@@ -299,6 +308,35 @@
     }
     poll();
     setInterval(poll, 1000);
+</script>
+<script>
+    // Links to the other mode pages: /scope/vector/ and so on, each its own
+    // process. Only those that answer are listed, and opened directly on a
+    // port there are none.
+    (async () => {
+        const pages = ["raster", "vector", "stochastic", "stipple", "fusion", "mix"];
+        const at = location.pathname.match(/^(.*)\/scope2?\/(?:([a-z]+)\/)?$/);
+        if (!at) return;
+        const here = at[2] || "raster";
+        const root = at[1] + "/scope/";
+        const running = await Promise.all(pages.map(async page => {
+            if (page === here) return true;
+            try {
+                const reply = await fetch(root + page + "/data", {cache: "no-store"});
+                return reply.ok && "scope_mode" in await reply.json();
+            } catch (e) { return false; }
+        }));
+        const nav = document.getElementById("scope-pages");
+        pages.filter((page, i) => running[i]).forEach(page => {
+            const link = document.createElement("a");
+            link.href = root + page + "/";
+            link.textContent = page;
+            if (page === here) link.setAttribute("aria-current", "page");
+            nav.appendChild(link);
+        });
+        nav.hidden = nav.children.length < 2;
+        if (at[2]) document.title = "Scope: " + here;
+    })();
 </script>
 <script src="/static/scope_audio.js?v=native-scope-3"></script>
 </body>

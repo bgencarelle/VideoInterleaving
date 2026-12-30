@@ -10,7 +10,7 @@ import shutil
 
 # 1. Import Settings FIRST so we can patch them
 import settings
-from server_config import ServerConfig, get_config, MODE_WEB, MODE_LOCAL, MODE_ASCII, MODE_ASCIIWEB, MODE_SCOPE, MODE_ASCIICONSOLE
+from server_config import ServerConfig, get_config, MODE_WEB, MODE_LOCAL, MODE_ASCII, MODE_ASCIIWEB, MODE_SCOPE, MODE_ASCIICONSOLE, SCOPE_PAGE_PORTS
 
 # --- CONSTANTS ---
 # [CHANGE] Updated reserved ports to the new 24xx range
@@ -216,6 +216,10 @@ def configure_runtime():
                         default=None,
                         help="Scope source: baked XY libraries or images decoded "
                              "at runtime (default: bake)")
+    parser.add_argument("--scope-page", choices=tuple(SCOPE_PAGE_PORTS),
+                        help="Run as one of the /scope/<page>/ web pages: picks the "
+                             "renderer and the page's port, with no sound card "
+                             "unless --device names one. Run one process per page")
     parser.add_argument("--scope-channels", default=None, metavar="X,Y",
                         help="1-based PortAudio output channels for XY, e.g. "
                              "18,19 (default: 1,2)")
@@ -511,6 +515,26 @@ def configure_runtime():
     settings.ASCII_CONSOLE = args.mode == "asciiconsole"
     if settings.ASCII_CONSOLE:
         args.mode = "ascii"
+    if args.scope_page:
+        if args.mode == "scopelocal":
+            parser.error("--scope-page is a web page; use it with --mode scope")
+        if args.mode == "scope":
+            if (args.scope_mode or args.scope_raster or args.scope_stochastic
+                    or args.scope_stipple):
+                parser.error("--scope-page already picks the renderer")
+            if args.scope_page == "mix":
+                args.scope_mode = "vector"
+                if args.scope_mix is None:
+                    args.scope_mix = 120.0
+            else:
+                args.scope_mode = args.scope_page
+            if args.scope_page == "raster" and args.scope_fields is None:
+                args.scope_fields = 2          # as run_app.sh --scope
+            if args.scope_device is None and not args.scope_ask:
+                args.scope_device = "null"
+            if args.port is None:
+                args.port = SCOPE_PAGE_PORTS[args.scope_page]
+
     # scopelocal is scope mode (XY on the sound card) with its native trace
     # preview fullscreen and image-only, so the screen shows what the scope
     # draws. Pictures are decoded at runtime unless --scope-source bake or
@@ -760,7 +784,7 @@ def configure_runtime():
     elif args.mode == "local":
         primary_port = None  # Not used in local mode
     elif args.mode == "scope":
-        primary_port = None  # Not used in scope mode
+        primary_port = args.port  # None: WEB_PORT, or the scope default
     elif args.mode == "ascii" and settings.ASCII_CONSOLE:
         primary_port = "console"  # no telnet port; names its cache and log
     elif args.mode == "ascii":
@@ -937,15 +961,13 @@ def configure_runtime():
                              "alternative combiners; choose one")
         if args.scope_mix is not None and args.no_scope_mix:
             parser.error("--scope-mix and --no-scope-mix cannot be combined")
-        if args.port:
-            print("⚠️  WARNING: --port ignored in SCOPE mode.")
         if args.scope_x_only is not None:
             settings.SCOPE_X_ONLY = args.scope_x_only
         _scope_signal = "X-only mono" if settings.SCOPE_X_ONLY else "XY stereo"
         print(f">> MODE: SCOPE ({_scope_signal}) [{source_name}]")
         settings.ASCII_MODE = False
         settings.SERVER_MODE = False
-        config.set_mode(MODE_SCOPE)
+        config.set_mode(MODE_SCOPE, primary_port=args.port)
         ports = config.get_ports()
         # Deliberately NOT require_ports() here.  Scope binds nothing -- the
         # launch block below is `pass  # No servers` -- but require_ports()

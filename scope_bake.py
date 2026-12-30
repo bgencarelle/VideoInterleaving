@@ -852,6 +852,62 @@ def _preview_tonemap_kernel(acc, gain, out):
     return out
 
 
+_TONE_STEPS = 4096
+_TONE_RANGE = 12.0          # 1 - exp(-12): past the last output step
+
+
+@njit(cache=True, nogil=True, fastmath=False)
+def _preview_tone_table():
+    """The curve and tint of _preview_tonemap_kernel, in the JPEG's BGR order."""
+    table = np.empty((_TONE_STEPS, 3), dtype=np.uint8)
+    for i in range(_TONE_STEPS):
+        v = 1.0 - np.exp(-(i + 0.5) * _TONE_RANGE / _TONE_STEPS)
+        table[i, 0] = np.uint8(min(1.0, v * 0.25 + 0.03) * 255.0)
+        table[i, 1] = np.uint8(min(1.0, v + 0.03) * 255.0)
+        table[i, 2] = np.uint8(min(1.0, v * 0.35 + 0.03) * 255.0)
+    return table
+
+
+@njit(cache=True, nogil=True, fastmath=False)
+def _preview_expose_kernel(acc, bits, exposure, table, counts, out):
+    """Exposure and tone for the web preview: BGR, within two levels of the
+    exact percentile and _preview_tonemap_kernel.
+
+    ``bits`` is ``acc`` viewed as int32. The top bits of a positive float32
+    are its logarithm in steps of 0.4%, so counting them (every other row)
+    finds the 75th percentile without selection, whatever the brightest dot.
+    """
+    h, w = acc.shape
+    counts.fill(0)
+    lit = 0
+    for y in range(0, h, 2):
+        for x in range(w):
+            if bits[y, x] > 0:
+                counts[bits[y, x] >> 15] += 1
+                lit += 1
+    gain = 1.0
+    if lit:
+        wanted = (lit - 1) * 0.75
+        seen = 0
+        step = 0
+        for step in range(len(counts)):
+            seen += counts[step]
+            if seen > wanted:
+                break
+        # The middle of that step: 8 mantissa bits above an exponent.
+        level = (1.0 + ((step & 255) + 0.5) / 256.0) * 2.0 ** ((step >> 8) - 127)
+        gain = exposure * 2.5 / max(level, 1e-6)
+    scale = np.float32(gain * _TONE_STEPS / _TONE_RANGE)
+    top = np.float32(_TONE_STEPS - 1)
+    for y in range(h):
+        for x in range(w):
+            i = int(min(top, max(np.float32(0.0), acc[y, x] * scale)))
+            out[y, x, 0] = table[i, 0]
+            out[y, x, 1] = table[i, 1]
+            out[y, x, 2] = table[i, 2]
+    return out
+
+
 class PreviewWorkspace:
     """Reusable bounded scratch/output storage for repeated preview renders."""
 
@@ -868,6 +924,8 @@ class PreviewWorkspace:
         low_shape = (self.filter_size, self.filter_size)
         self.filter_input = np.empty(low_shape, dtype=np.float32)
         self.filter_blurred = np.empty(low_shape, dtype=np.float32)
+        self.tone_table = _preview_tone_table()
+        self.level_counts = np.empty(1 << 16, dtype=np.int32)
 
 
 def _warm_preview_kernels():
@@ -878,11 +936,17 @@ def _warm_preview_kernels():
         np.zeros((2, 2), dtype=np.float32), 8, 4, workspace.splats)
     _preview_tonemap_kernel(
         workspace.blur_input, 1.0, workspace.rgb)
+    _preview_expose_kernel(
+        workspace.blur_input, workspace.blur_input.view(np.int32), 1.0,
+        workspace.tone_table, workspace.level_counts, workspace.rgb)
 
 
 def preview_frame(samples, size=384, spot=None, exposure=1.0, max_split=192,
-                  workspace=None):
+                  workspace=None, bgr=False):
     """Simulated scope screen: splat beam positions, blur, tonemap, tint green.
+
+    ``bgr=True`` returns the picture in the order cv2 encodes, exposed and
+    toned by _preview_expose_kernel. It is what the web preview uses.
 
     THE SPLAT IS THE POINT.  Dwell is brightness -- render_luma spends more
     SAMPLES on brighter cells, it does not vary any intensity value.  So the
@@ -965,6 +1029,10 @@ def preview_frame(samples, size=384, spot=None, exposure=1.0, max_split=192,
         cv2.GaussianBlur(workspace.blur_input, (0, 0), spot,
                          dst=workspace.blurred)
     acc = workspace.blurred
+    if bgr:
+        return _preview_expose_kernel(
+            acc, acc.view(np.int32), float(exposure), workspace.tone_table,
+            workspace.level_counts, workspace.rgb)
     percentile, count = positive_percentile(acc, 75.0)
     gain = exposure * 2.5 / max(percentile, 1e-6) if count else 1.0
     return _preview_tonemap_kernel(acc, gain, workspace.rgb)
@@ -1613,25 +1681,84 @@ def _stipple_image_samples(importance, points):
 
 @njit(cache=True, nogil=True, fastmath=False)
 def _greedy_nearest_order_kernel(points, start):
-    """Greedy squared-Euclidean tour; strict comparison preserves first ties."""
+    """Greedy squared-Euclidean tour; the lowest index wins ties.
+
+    Points are filed in a bucket grid and each step searches outward in square
+    rings, stopping once no unread ring can hold a nearer (or equally near)
+    point. The order is the one a scan of every remaining point gives.
+    """
     count = points.shape[0]
     order = np.empty(count, dtype=np.int64)
-    used = np.zeros(count, dtype=np.uint8)
+    if count == 0:
+        return order
+    side = max(1, min(64, int(np.sqrt(count / 3.0))))
+    left = right = points[0, 0]
+    top = bottom = points[0, 1]
+    for i in range(1, count):
+        left = min(left, points[i, 0])
+        right = max(right, points[i, 0])
+        top = min(top, points[i, 1])
+        bottom = max(bottom, points[i, 1])
+    extent = max(right - left, bottom - top)
+    if not extent > 0.0:
+        extent = 1.0
+    cell = extent / side
+    # Rounding in the bucket edges must never end a search early.
+    slack = 1e-9 * (extent + abs(left) + abs(top))
+
+    cells = np.empty(count, dtype=np.int64)
+    ends = np.zeros(side * side + 1, dtype=np.int64)
+    for i in range(count):
+        column = min(side - 1, int((points[i, 0] - left) / cell))
+        row = min(side - 1, int((points[i, 1] - top) / cell))
+        cells[i] = row * side + column
+        ends[cells[i] + 1] += 1
+    for i in range(side * side):
+        ends[i + 1] += ends[i]
+    first = ends[:-1].copy()
+    stop = first.copy()
+    items = np.empty(count, dtype=np.int64)
+    for i in range(count):
+        items[stop[cells[i]]] = i
+        stop[cells[i]] += 1
+
     px, py = start[0], start[1]
     for i in range(count):
+        column = int(min(side - 1.0, max(0.0, np.floor((px - left) / cell))))
+        row = int(min(side - 1.0, max(0.0, np.floor((py - top) / cell))))
         best_index = -1
+        best_slot = -1
         best_distance = np.inf
-        for j in range(count):
-            if used[j] == 0:
-                dx = points[j, 0] - px
-                dy = points[j, 1] - py
-                distance = dx * dx + dy * dy
-                # Strict comparison matches np.argmin: the first index wins ties.
-                if distance < best_distance:
-                    best_distance = distance
-                    best_index = j
+        for ring in range(side):
+            if best_index >= 0:
+                # Nothing in this ring or beyond is closer than its inner edge.
+                gap = min(px - (left + (column - ring + 1) * cell),
+                          left + (column + ring) * cell - px,
+                          py - (top + (row - ring + 1) * cell),
+                          top + (row + ring) * cell - py) - slack
+                if gap > 0.0 and gap * gap > best_distance:
+                    break
+            for y in range(max(0, row - ring), min(side - 1, row + ring) + 1):
+                on_edge = y == row - ring or y == row + ring
+                step = 1 if on_edge else 2 * ring
+                for x in range(column - ring, column + ring + 1, step):
+                    if x < 0 or x >= side:
+                        continue
+                    bucket = y * side + x
+                    for slot in range(first[bucket], stop[bucket]):
+                        j = items[slot]
+                        dx = points[j, 0] - px
+                        dy = points[j, 1] - py
+                        distance = dx * dx + dy * dy
+                        if (distance < best_distance
+                                or (distance == best_distance and j < best_index)):
+                            best_distance = distance
+                            best_index = j
+                            best_slot = slot
         order[i] = best_index
-        used[best_index] = 1
+        bucket = cells[best_index]
+        stop[bucket] -= 1
+        items[best_slot] = items[stop[bucket]]
         px, py = points[best_index, 0], points[best_index, 1]
     return order
 

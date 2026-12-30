@@ -55,9 +55,14 @@ class ScopeFrameScheduler:
     short renderer reconfiguration/reset operations. A repeating request is
     used by progressive frame modes; vector requests set ``repeat=False`` and
     render once for each new version.
+
+    A null-output Scope reports each consumed frame through ``on_consumed``,
+    so the worker sleeps until then. A real device is polled instead: its
+    callback runs on the audio thread and must not wait for this lock.
     """
 
     POLL_SECONDS = 0.001
+    SIGNALLED_SECONDS = 0.25    # only a safety net when wake() does the work
 
     def __init__(self, name="scope-frame-producer", clock=None):
         self._clock = clock or time.monotonic
@@ -66,6 +71,7 @@ class ScopeFrameScheduler:
         self._request = None
         self._stopping = False
         self._busy = False
+        self._woken = False
         self._epoch = 0
         self._thread = threading.Thread(
             target=self._run, name=name, daemon=True)
@@ -107,14 +113,22 @@ class ScopeFrameScheduler:
                 self._stats["replaced"] += 1
             self._stats["requested"] += 1
             self._request = request
+            self._woken = True
             self._condition.notify_all()
         return True
+
+    def wake(self):
+        """Look again now: the output has just taken the pending frame."""
+        with self._condition:
+            self._woken = True
+            self._condition.notify_all()
 
     def clear(self, *, wait=False):
         """Withdraw pending work; optionally wait for an in-flight render."""
         with self._condition:
             self._request = None
             self._epoch += 1
+            self._woken = True
             self._condition.notify_all()
             while wait and self._busy:
                 self._condition.wait()
@@ -149,8 +163,10 @@ class ScopeFrameScheduler:
 
     def _wait(self, timeout):
         with self._condition:
-            if not self._stopping:
+            # A wake between the caller's check and this wait is remembered.
+            if not self._stopping and not self._woken:
                 self._condition.wait(timeout=max(0.0001, float(timeout)))
+            self._woken = False
             return self._stopping
 
     def _run(self):
@@ -158,6 +174,7 @@ class ScopeFrameScheduler:
         active_epoch = -1
         last_version = object()
         next_deadline = None
+        poll = self.POLL_SECONDS
         while True:
             with self._condition:
                 while self._request is None and not self._stopping:
@@ -177,9 +194,14 @@ class ScopeFrameScheduler:
                 active_scope = request.scope
                 last_version = object()
                 next_deadline = None
+                poll = self.POLL_SECONDS
+                if (getattr(active_scope, "null", False) is True
+                        and hasattr(active_scope, "on_consumed")):
+                    active_scope.on_consumed = self.wake
+                    poll = self.SIGNALLED_SECONDS
 
             if not request.repeat and request.version == last_version:
-                if self._wait(self.POLL_SECONDS):
+                if self._wait(poll):
                     return
                 continue
 
@@ -187,13 +209,13 @@ class ScopeFrameScheduler:
                 ready = bool(request.scope.ready())
             except Exception as exc:
                 self._record_failure(exc)
-                if self._wait(self.POLL_SECONDS):
+                if self._wait(poll):
                     return
                 continue
 
             now = self._clock()
             if not ready:
-                wait = self.POLL_SECONDS
+                wait = poll
                 if next_deadline is not None:
                     wait = min(wait, max(0.0001, next_deadline - now))
                 if self._wait(wait):
@@ -201,7 +223,7 @@ class ScopeFrameScheduler:
                 continue
 
             if next_deadline is not None and now < next_deadline:
-                if self._wait(min(self.POLL_SECONDS, next_deadline - now)):
+                if self._wait(min(poll, next_deadline - now)):
                     return
                 continue
 

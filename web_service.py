@@ -258,20 +258,108 @@ def _scope_jpeg(size, pts=None, quality=82, exposure=1.0, workspace=None):
         from scope_out import Scope
         from scope_bake import _warm_preview_kernels, preview_frame
         if pts is None:
-            Scope.want_tap(3.0)
-            _, pts = Scope.read_tap()
+            # A still may be what wakes a paused scope: allow it a moment.
+            for _ in range(75):
+                Scope.want_tap(3.0)
+                _, pts = Scope.read_tap()
+                if pts is not None:
+                    break
+                time.sleep(0.02)
         if pts is None:
             return None
         _warm_preview_kernels()
-        kwargs = {"size": size, "exposure": exposure}
+        kwargs = {"size": size, "exposure": exposure, "bgr": True}
         if workspace is not None:
             kwargs["workspace"] = workspace
         img = preview_frame(pts, **kwargs)
-        ok, buf = cv2.imencode(".jpg", img[:, :, ::-1],
+        ok, buf = cv2.imencode(".jpg", img,
                                [cv2.IMWRITE_JPEG_QUALITY, quality])
         return buf.tobytes() if ok else None
     except Exception:
         return None
+
+
+class _ScopePreviewChannel:
+    """One drawing of the preview for everyone at the same size and exposure.
+
+    There is no thread of its own: whichever viewer asks first once a picture
+    is due draws it, on its request thread, and the others are handed the
+    same JPEG. A slow viewer simply misses pictures.
+    """
+
+    _open = {}
+    _open_lock = threading.Lock()
+
+    @classmethod
+    def join(cls, size, exposure):
+        with cls._open_lock:
+            channel = cls._open.setdefault((size, exposure), None)
+            if channel is None:
+                channel = cls._open[(size, exposure)] = cls(size, exposure)
+            channel.viewers += 1
+            return channel
+
+    def leave(self):
+        with self._open_lock:
+            self.viewers -= 1
+            if self.viewers <= 0:
+                self._open.pop((self.size, self.exposure), None)
+
+    def __init__(self, size, exposure):
+        self.size, self.exposure = size, exposure
+        self.viewers = 0
+        self.changed = threading.Condition()
+        self.number = 0             # pictures drawn so far
+        self.blob = None
+        self.trace = -1             # tap sequence the picture came from
+        self.due = 0.0
+        self.drawing = False
+        self.workspace = None
+        try:
+            from scope_bake import PreviewWorkspace, _warm_preview_kernels
+            _warm_preview_kernels()
+            self.workspace = PreviewWorkspace(size)
+        except Exception:
+            # Older render snapshots have no reusable workspace API. The
+            # compatibility renderer still supplies the same JPEG stream.
+            pass
+
+    def next(self, scope, after, idle_limit=30.0):
+        """(number, jpeg) newer than ``after``, or None if none is coming."""
+        give_up = time.monotonic() + idle_limit
+        period = 1.0 / max(getattr(settings, "SCOPE_PREVIEW_FPS", 12), 1)
+        while True:
+            scope.want_tap(3.0)          # holding the connection IS the ask
+            now = time.monotonic()
+            with self.changed:
+                if self.number > after:
+                    return self.number, self.blob
+                if now >= give_up:
+                    return None
+                if self.drawing or now < self.due:
+                    self.changed.wait(0.25 if self.drawing
+                                      else min(0.25, self.due - now))
+                    continue
+                self.drawing = True
+            blob = None
+            try:
+                trace, pts = scope.read_tap()
+                if pts is not None and trace != self.trace:
+                    self.trace = trace
+                    blob = _scope_jpeg(self.size, pts, exposure=self.exposure,
+                                       workspace=self.workspace)
+            finally:
+                with self.changed:
+                    self.drawing = False
+                    if blob is not None:
+                        self.number += 1
+                        self.blob = blob
+                        # Keep to the clock rather than adding the drawing
+                        # time to every period; start afresh after a gap.
+                        self.due = max(self.due + period, now)
+                    self.changed.notify_all()
+            if blob is None:
+                time.sleep(0.02)         # no new trace yet
 
 
 class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
@@ -441,9 +529,10 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
     def _scope_mjpeg(self):
         """multipart/x-mixed-replace, same shape as StreamHandler.
 
-        Rendering runs HERE, on the request thread, not in the audio path.  A
-        slow client or a heavy size setting therefore costs frames on the
-        preview and nothing at all on the trace deadline.
+        Rendering runs on a request thread, not in the audio path, and once for
+        all viewers with the same settings (_ScopePreviewChannel). A slow
+        client or a heavy size setting therefore costs frames on the preview
+        and nothing at all on the trace deadline.
         """
         _tight_stream_socket(self.connection)
         size, exposure = _scope_opts(self.path)
@@ -458,51 +547,27 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
         except (OSError, AttributeError):
             return
 
-        last_seq = -1
-        writer = _MjpegWriter(self.wfile)
-        idle = 0.0
         try:
             from scope_out import Scope
         except Exception:
             return
-        workspace = None
-        try:
-            from scope_bake import PreviewWorkspace, _warm_preview_kernels
-            _warm_preview_kernels()
-            workspace = PreviewWorkspace(size)
-        except Exception:
-            # Older render snapshots have no reusable workspace API. The
-            # compatibility renderer still supplies the same JPEG stream.
-            pass
+        writer = _MjpegWriter(self.wfile)
+        channel = _ScopePreviewChannel.join(size, exposure)
+        sent = 0
         try:
             while True:
-                Scope.want_tap(3.0)          # holding the connection IS the ask
-                seq, pts = Scope.read_tap()
-                if pts is None or seq == last_seq:
-                    time.sleep(0.02)
-                    idle += 0.02
-                    if idle > 30.0:          # nothing is producing; let go
-                        return
-                    continue
-                idle = 0.0
-                last_seq = seq
-                blob = _scope_jpeg(size, pts, exposure=exposure,
-                                   workspace=workspace)
-                if blob is None:
-                    continue
-                try:
-                    writer.write(blob)
-                except (BrokenPipeError, ConnectionResetError,
-                        ConnectionAbortedError, OSError):
+                picture = channel.next(Scope, sent)
+                if picture is None:              # nothing is producing; let go
                     return
-                # Cap the preview well under the trace rate. The picture only
-                # changes at IPS anyway, and this is the CPU knob.
-                time.sleep(1.0 / max(getattr(settings, "SCOPE_PREVIEW_FPS", 12), 1))
+                sent, blob = picture
+                writer.write(blob)
         except (BrokenPipeError, ConnectionResetError,
                 ConnectionAbortedError, socket.timeout, OSError):
             return
         except Exception as e:
             print(f"[Scope preview] {e}", file=sys.stderr)
+        finally:
+            channel.leave()
 
     def do_POST(self):
         """Control endpoints (the scope page's device picker)."""

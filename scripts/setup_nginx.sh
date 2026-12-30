@@ -117,8 +117,47 @@ APP_PORTS=(
     2424  # ASCII WebSocket (ASCIIWEB mode)
     8080  # Web stream
     8888  # Monitor (LOCAL mode)
-    8890  # Scope / Scope2 HTTP backend
+    8890  # Scope / Scope2 HTTP backend, also /scope/raster/
 )
+
+# One scope process per page: SCOPE_PAGE_PORTS in server_config.py.
+SCOPE_PAGES=(raster:8890 vector:8891 stochastic:8892 stipple:8893 fusion:8894 mix:8895)
+for scope_page in "${SCOPE_PAGES[@]}"; do
+    [ "${scope_page#*:}" = 8890 ] || APP_PORTS+=("${scope_page#*:}")
+done
+
+# The page itself is /scope on its backend; everything under it (data, preview,
+# device picker) loses the /scope/<page>/ prefix. A page that is not running
+# answers 502 and the others leave it out of their links.
+render_scope_pages() {
+    local entry page port
+    for entry in "${SCOPE_PAGES[@]}"; do
+        page=${entry%%:*}
+        port=${entry#*:}
+        cat <<EOF
+    location = /scope/$page { return 301 /scope/$page/; }
+    location = /scope/$page/ {
+        proxy_pass http://127.0.0.1:$port/scope;
+        proxy_http_version 1.1;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_buffering off;
+    }
+    location /scope/$page/ {
+        proxy_pass http://127.0.0.1:$port/;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-For \$proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto \$scheme;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 3600s;
+    }
+EOF
+    done
+}
 
 check_port_available() {
     local port=$1
@@ -710,6 +749,9 @@ ${CUSTOM_DIRECTIVES:-}
         proxy_cache off;
         proxy_read_timeout 3600s;
     }
+
+    # --- Scope pages, one per mode ---
+$(render_scope_pages)
 
     # --- 3. ASCII Monitor Dashboard ---
     location /monitor_ascii/ {

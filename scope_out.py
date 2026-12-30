@@ -972,6 +972,8 @@ class NullStream:
         self._cb = callback
         self.latency = 0.0
         self._stop = threading.Event()
+        self._go = threading.Event()        # cleared while paused
+        self._go.set()
         self._buf = np.zeros((self.blocksize, int(channels)), dtype=np.float32)
         self._t = None
 
@@ -986,6 +988,10 @@ class NullStream:
         period = self.blocksize / self.samplerate
         nxt = time.monotonic()
         while not self._stop.is_set():
+            if not self._go.is_set():
+                self._go.wait()
+                nxt = time.monotonic()
+                continue
             try:
                 self._cb(self._buf, self.blocksize, None, None)
             except Exception:
@@ -999,11 +1005,18 @@ class NullStream:
             else:
                 nxt = time.monotonic()          # fell behind; resynchronise
 
+    def pause(self):
+        self._go.clear()
+
+    def resume(self):
+        self._go.set()
+
     def stop(self):
         self._stop.set()
+        self._go.set()
 
     def close(self):
-        self._stop.set()
+        self.stop()
 
 
 class Scope:
@@ -1180,6 +1193,10 @@ class Scope:
         # third the wakeups.
         self.blocksize = int(blocksize or 0)
         self.output_muted = False
+        # Called after the callback takes a queued frame. Null output only: a
+        # PortAudio callback must not wait for the producer's lock.
+        self.on_consumed = None
+        self.output_paused = False
         self._output_gain = 1.0
         self._output_gain_ramp = np.empty(max(1,self.blocksize or 512),dtype=np.float32)
         if self.null:
@@ -1206,6 +1223,27 @@ class Scope:
                            int(self.channel_indices[1]) if not self.x_only else 0,
                            bool(self.x_only), gain, float(self._output_gain), ramp_count)
         self._output_gain = gain
+
+    def pause_output(self):
+        """Stop a null output's clock while nobody watches; else do nothing.
+
+        The parked preview and luminance are dropped, so the next viewer waits
+        for a fresh picture instead of being sent the last one from before.
+        """
+        if not self.null or self.output_paused:
+            return
+        self.output_paused = True
+        self.stream.pause()
+        with Scope._tap_lock:
+            Scope._tap["data"] = None
+            Scope._tap_accum = []
+        with Scope._luma_lock:
+            Scope._luma["data"] = None
+
+    def resume_output(self):
+        if self.output_paused:
+            self.output_paused = False
+            self.stream.resume()
 
     def set_output_audio(self, muted=None):
         """Mute the DAC output without stopping trace generation.
@@ -1371,6 +1409,8 @@ class Scope:
                             self.distinct_source_adoptions += 1
                             self.last_adopted_source_identity = source_identity
                     self.frames_adopted += 1
+                    if self.on_consumed is not None:
+                        self.on_consumed()
         if last_point is not None:
             self._last_out = last_point.copy()
 
@@ -1443,6 +1483,7 @@ class Scope:
     # per trace and nothing else.  An installation running unattended for weeks
     # must not pay for a preview no one is looking at.
     _tap_until = 0.0
+    _tap_wake = threading.Event()   # wakes a display loop that paused
     _tap = {"seq": 0, "data": None}
     _tap_lock = threading.Lock()
     # How many consecutive traces make ONE PICTURE.  Set to the interlace field
@@ -1501,6 +1542,7 @@ class Scope:
     def want_tap(cls, seconds=3.0):
         """Ask for preview frames for the next few seconds. Returns nothing."""
         cls._tap_until = time.monotonic() + seconds
+        cls._tap_wake.set()
 
     @classmethod
     def read_tap(cls):

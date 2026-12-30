@@ -124,6 +124,12 @@ parse_args() {
                     args="$args --mode scope --device null --xy-dir ${SCOPE_XY_DIR:-images_xy} --scope-raster --scope-fields 2"
                     mode_specified=true
                     ;;
+                --scope-page=*)
+                    # One /scope/<page>/ web page: its renderer, its port, no
+                    # sound card (server_config.py SCOPE_PAGE_PORTS).
+                    args="$args --mode scope $arg --xy-dir ${SCOPE_XY_DIR:-images_xy}"
+                    mode_specified=true
+                    ;;
                 --restart-delay=*)
                     RESTART_DELAY="${arg#*=}"
                     ;;

@@ -91,6 +91,18 @@ cd /Users/ben/PycharmProjects/VideoInterleaving   # CWD must be the repo root
 # web preview: http://127.0.0.1:8890/scope
 ```
 
+One web page per mode, with no sound card, one process each:
+
+```bash
+.venv/bin/python main.py --mode scope --xy-dir ./images_xy --scope-page vector
+# raster 8890, vector 8891, stochastic 8892, stipple 8893, fusion 8894, mix 8895
+```
+
+- `scripts/setup_nginx.sh` serves them as `/scope/vector/` and so on;
+  `scripts/setup_app.sh` writes the services:
+  `sudo systemctl enable --now vi-scope@vector`.
+- A page nobody is watching pauses and uses almost no CPU, about 130 MB each.
+
 - Scope binds nothing (skips `require_ports()` deliberately).
 - **Audio safety is the whole game here:** scope tests/tools can block on an
   audio-device prompt without a tty, and bare `Scope()` objects default to the
