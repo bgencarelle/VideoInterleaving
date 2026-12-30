@@ -7,7 +7,7 @@ sweep, fields, filters, AC compensation) do not apply here.
 """
 import threading
 import time
-from collections import deque, namedtuple
+from collections import namedtuple
 
 import numpy as np
 
@@ -177,27 +177,24 @@ class Sound:
 
 
 class ScopeView:
-    """The page's picture: the last sweeps of the 48 kHz sound, as a card
-    smooths it and a scope draws it.
-
-    Four sweeps are one whole raster, and of one film picture: more would show
-    two at once, which the eye does by itself. Modes made of dots, or of
-    several kinds of sweep, need eight to fill in.
-    """
+    """The page's picture: the four sweeps of the 48 kHz sound that fall in it,
+    as a card smooths them and a scope draws them. Nothing of the pictures
+    before is mixed in: blending those is the work of the eye."""
 
     def __init__(self, source, mode, tuning):
         self.mode, self.tuning, self.beam = mode, tuning, 1.6
         self.sound = Sound(source, mode, gamma=tuning.gamma, trim=tuning.trim)
-        self.sweeps = deque(
-            maxlen=4 if mode in ("raster", "vector", "yt") else 8)
 
     def draw(self, frame):
-        for _ in range(4 if self.sweeps else self.sweeps.maxlen):    # 15 pictures a second
+        sweeps = []
+        for _ in range(SWEEP_HZ // 15):                 # 15 pictures a second
             points = np.ascontiguousarray(self.sound.draw(frame)[1],
                                           dtype=np.float32)
-            self.sweeps.append(mono_screen(points, 0) if self.mode == "yt"
-                               else points)
-        return scale_float32(through_card(np.concatenate(self.sweeps)),
+            # Sweep by sweep for Y-T: the scope makes the time, not the card.
+            sweeps.append(mono_screen(through_card(points), 0)
+                          if self.mode == "yt" else points)
+        trace = np.concatenate(sweeps)
+        return scale_float32(trace if self.mode == "yt" else through_card(trace),
                              1.0 / LEVEL)
 
 

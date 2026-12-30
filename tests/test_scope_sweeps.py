@@ -4,7 +4,7 @@ import unittest
 import cv2
 import numpy as np
 
-from scope_sweeps import _round_turns, _worth_drawing, Sweeps, fusion_order
+from scope_sweeps import _round_turns, _worth_drawing, _yt_sweep, Sweeps, fusion_order
 from tests.test_scope_pages import portrait
 
 NAMES = {"r": "raster", "v": "vector", "s": "stochastic", "d": "stipple"}
@@ -57,14 +57,29 @@ class SweepTests(unittest.TestCase):
     def test_a_new_picture_shows_nothing_of_the_last(self):
         half, even = np.zeros((128, 96)), np.full((128, 96), .8)
         half[:, :48] = .8
-        def after(first):
+        def after(first, mode):
             maker = Sweeps(seed=1)
             draw = lambda picture, key: maker.emit(
-                "raster", picture, 800, 60, key=key, grid=(128, 96), levels=(0.0, 1.0))
-            for _ in range(6):
+                mode, picture, 800, 60, key=key, grid=None, levels=(0.0, 1.0))
+            for _ in range(4):
                 draw(first, 0)
+            maker.rng = np.random.default_rng(2)
             return [draw(even, 1) for _ in range(4)]
-        np.testing.assert_array_equal(after(half), after(even))
+        for mode in ("raster", "stochastic", "yt"):
+            with self.subTest(mode):
+                np.testing.assert_array_equal(after(half, mode), after(even, mode))
+
+    def test_mono_strokes_fill_each_others_gaps(self):
+        light = np.ones((96, 128))
+        starts = [_yt_sweep(light, np.zeros(96), 800, 32, 0.0, .5, turn, 5.0)[0, 0]
+                  < 64 for turn in range(2)]
+        self.assertNotEqual(*starts)                 # one starts up, one down
+        light[40:44] = .01                           # dim columns skip strokes,
+        one = _yt_sweep(light, np.zeros(96), 800, 32, 0.0, .5, 0, 5.0)[:, 0]
+        light[40:44] = 1.0
+        all_ = _yt_sweep(light, np.zeros(96), 800, 32, 0.0, .5, 0, 5.0)[:, 0]
+        np.testing.assert_array_equal(one[400:], all_[400:])   # others stay put
+        self.assertLess(one[325:375].min(), 0)
 
     def test_sweeps_share_the_picture(self):
         traces = play(["raster"], sweeps=8)

@@ -6555,8 +6555,35 @@ speed, with the page's own renderer, against the source pictures:
 * Dim lines got fewer samples than a line needs. Now fewer are drawn, with four
   samples each; those worth less than one are left out (`_worth_drawing`).
 * The page wrote light to the screen without monitor gamma, so shadows went
-  black. It also blended two film pictures; raster, vector and Y-T now show one.
+  black. It also blended two film pictures.
 * The page's sound starts at trim 0.02, as its picture and local mode do.
 
 Tried and dropped: correcting each sweep for the card by iteration (glitter),
 and a minimum brightness (grey blacks). No real scope was tested.
+
+### A091: mono with a face
+
+Mono showed a mask without features. Its 64 strokes a sweep had 12 samples each,
+the fault raster had (A089), and skipped strokes turned the zigzag round, so that
+sweeps left bars instead of filling each other's gaps. Now 32 strokes a sweep at
+48 kHz (25 samples each), with directions fixed by place, in a pattern of eight
+sweeps. Columns with half the light of a middling one or more skip nothing. There
+is no light memory any more, so nothing of an earlier film picture can show.
+
+Tried and dropped: resting for part of each stroke (streaks under the chin) and
+sharpening along the strokes (carved look, no gain). No real scope was tested.
+
+### A092: the eye remembers, the code does not
+
+The owner pointed out that persistence of vision needs no memory here: people see
+that way. The records of light already drawn are gone from every mode. Each sweep
+comes from its own picture and a count that picks other lines, strokes or points.
+The page's picture holds only its own four sweeps.
+
+Features matched at film speed, with and without memory: raster .87 and .87,
+fusion .76 and .79, mix .81 and .83. The random walk used its record to find what
+was still dark; its stretches of 16 steps now begin at places a golden-ratio
+sequence spreads over the light. It is a little grainier (.71 and .65).
+
+Recorded in local mono through a null sink: one trigger every sweep, without a
+gap, over 46% of the signal's height.

@@ -8,8 +8,8 @@ so what counts is several sweeps together. These follow known practice:
 * raster lines split over a few sweeps, as interlaced television did;
 * a golden-ratio shift of the points from sweep to sweep, which fills the gaps
   between them evenly however many sweeps are blended;
-* for raster and the random walk, error diffusion in time: a fading record of
-  the light already drawn, and more time for what is still too dark;
+* no record of light already drawn: blending is the eye's work, and every sweep
+  is made from its own picture alone;
 * fusion and mix as whole sweeps of one kind each, never point by point.
 
 Counts are per second or per picture. The card's rate only sets how finely the
@@ -26,8 +26,8 @@ from scope_numeric import importance_grid
 GOLDEN = 0.6180339887498949
 LEVEL = 0.9
 SWEEP_HZ = 60
+STRETCH = 16               # steps a random walk goes on before it moves away
 STEPS_HZ = 48_000          # walk steps and, at most, stipple dots a second
-MEMORY_SECONDS = 0.1       # how long light already drawn is remembered
 HARD_TURN = 12.0            # pixels the beam's step changes by in one sample
 LEAST = 4.0                 # samples a line needs to come out straight
 REST = 0.7                 # share of the time spent on a dot, not travelling
@@ -81,48 +81,6 @@ def _worth_drawing(light, samples, least):
             kept += run
             first, run = c + 1, 0.0
     return out if kept > 0.5 * light.sum() else light
-
-
-@njit(cache=True, nogil=True, fastmath=False)
-def _missing_light(light, seen, samples, fade):
-    """What each pixel still lacks, given the light of the last sweeps.
-
-    A twentieth of its plain share is the least any lit pixel gets, so a change
-    of picture cannot leave part of the new one undrawn.
-    """
-    total = have = 0.0
-    rows, cols = light.shape
-    for r in range(rows):
-        for c in range(cols):
-            seen[r, c] *= fade
-            have += seen[r, c]
-            total += light[r, c]
-    out = np.zeros((rows, cols), np.float64)
-    if total <= 0.0:
-        return out
-    for r in range(rows):
-        for c in range(cols):
-            share = light[r, c] / total
-            out[r, c] = max(0.05 * samples * share,
-                            (have + samples) * share - seen[r, c])
-    return out
-
-
-@njit(cache=True, nogil=True, fastmath=False)
-def _remember(points, seen, light):
-    """Add a sweep's light, which the beam sheds all along its way: ``light``
-    for each point. A little past the edge counts as on it."""
-    rows, cols = seen.shape
-    for i in range(1, len(points)):
-        dx = points[i, 0] - points[i - 1, 0]
-        dy = points[i, 1] - points[i - 1, 1]
-        pieces = int(2.0 * max(abs(dx), abs(dy))) + 1
-        for k in range(pieces):
-            t = (k + 0.5) / pieces
-            r = int(points[i - 1, 1] + t * dy + 0.5)
-            c = int(points[i - 1, 0] + t * dx + 0.5)
-            seen[min(rows - 1, max(0, r)),
-                 min(cols - 1, max(0, c))] += light / pieces
 
 
 @njit(cache=True, nogil=True, fastmath=False)
@@ -212,55 +170,42 @@ def _rest_on(points, samples, rest, shift):
 
 
 @njit(cache=True, nogil=True, fastmath=False)
-def _walk_step(weight, seen, x, y, reach, rng, cumulative, near, best):
-    """The candidate that has had the least light for its brightness."""
-    rows, cols = weight.shape
-    bx, by = x, y
-    for _ in range(8):
-        if near:
-            nx = int(np.floor(x + rng.normal() * reach + 0.5))
-            ny = int(np.floor(y + rng.normal() * reach + 0.5))
-            if nx < 0 or nx >= cols or ny < 0 or ny >= rows:
-                continue
-        else:
-            flat = min(len(cumulative) - 1, int(np.searchsorted(
-                cumulative, rng.random() * cumulative[-1])))
-            nx, ny = flat % cols, flat // cols
-        if weight[ny, nx] <= 0.0:
-            continue
-        # More chance here (an exponential draw) gives exact proportions but
-        # brings clumps back, which look worse than this slight extra contrast.
-        have = (seen[ny, nx] + 0.3 + 0.7 * rng.random()) / weight[ny, nx]
-        if have < best:
-            best, bx, by = have, nx, ny
-    return bx, by, best
+def _walk(weight, cumulative, steps, turn, rng):
+    """A random walk, brighter for more light, in short stretches.
 
-
-@njit(cache=True, nogil=True, fastmath=False)
-def _walk(weight, cumulative, seen, steps, x, y, fade, rng):
-    """A random walk that evens out its light as it goes, brighter for more."""
+    Each stretch begins where a golden-ratio sequence falls in the picture's
+    light. That spreads them evenly over a sweep and over the sweeps after it,
+    with nothing to remember but the count.
+    """
     rows, cols = weight.shape
-    given = 0.0
-    for r in range(rows):
-        for c in range(cols):
-            seen[r, c] *= fade
-            given += seen[r, c]
-    total = cumulative[-1]
+    seen = np.zeros(weight.shape)               # by this sweep alone
     out = np.empty((steps, 2), np.float64)
-    since = 0
+    each = steps // STRETCH + 1
+    x = y = 0
     for i in range(steps):
-        nx, ny, best = _walk_step(weight, seen, x, y, 2.0, rng, cumulative,
-                                  True, 1e300)
-        since += 1
-        if since > 16 and best > 1.5 * (given + i) / total:
-            # Everything near has had its share; carry on somewhere else.
-            nx, ny, best = _walk_step(weight, seen, nx, ny, 0.0, rng,
-                                      cumulative, False, best)
-            since = 0
-        x, y = nx, ny
+        if i % STRETCH == 0:
+            part = ((turn * each + i // STRETCH) * GOLDEN) % 1.0
+            flat = min(len(cumulative) - 1, int(np.searchsorted(
+                cumulative, part * cumulative[-1])))
+            x, y = flat % cols, flat // cols
+        else:
+            best, bx, by = 1e300, x, y
+            for _ in range(8):
+                nx = int(np.floor(x + rng.normal() * 2.0 + 0.5))
+                ny = int(np.floor(y + rng.normal() * 2.0 + 0.5))
+                if (nx < 0 or nx >= cols or ny < 0 or ny >= rows
+                        or weight[ny, nx] <= 0.0):
+                    continue
+                # The place with the least light for its brightness. More
+                # chance here brings clumps, which look worse than this slight
+                # extra contrast.
+                have = (seen[ny, nx] + 0.3 + 0.7 * rng.random()) / weight[ny, nx]
+                if have < best:
+                    best, bx, by = have, nx, ny
+            x, y = bx, by
         seen[y, x] += 1.0
         out[i, 0], out[i, 1] = x, y
-    return out, x, y
+    return out
 
 
 @njit(cache=True, nogil=True, fastmath=False)
@@ -304,87 +249,64 @@ def fusion_order(components):
 
 
 @njit(cache=True, nogil=True, fastmath=False)
-def _yt_sweep(light, seen, credit, samples, strokes, phase, shift, backwards,
-              fade, margin):
+def _yt_sweep(light, credit, samples, strokes, phase, shift, first, margin):
     """One sweep for a Y-T scope: up and down strokes from left to right.
 
     ``light`` has the picture's columns as rows, left to right in time, and
     height along each. Time moves on at one speed, so a dim column cannot be
-    given less of it; instead dim places skip turns, which ``credit`` keeps
-    count of, and the beam rests ``margin`` below the picture. ``seen``
-    remembers the light, as in the raster. Returns heights in cells, 0 to the
-    row length.
+    given less of it; instead dim places skip strokes, which ``credit`` keeps
+    count of, and the beam rests ``margin`` below the picture. A stroke's
+    direction goes by its place (``first`` turns them all round), whether or
+    not the one before was drawn: sweeps then fill each other's gaps. Returns
+    heights in cells, 0 to the row length.
     """
     rows, cols = light.shape
     total = np.empty(rows)
     for r in range(rows):
-        total[r] = 0.0
-        for c in range(cols):
-            seen[r, c] *= fade
-            total[r] += light[r, c]
+        total[r] = light[r].sum()
     lit = np.sort(total[total > 0.0])
-    out = np.full(samples, -margin)
+    out = np.full((samples, 2), -margin)
+    out[:, 1] = 0.0
     if len(lit) == 0:
         return out
-    full = lit[int(0.55 * (len(lit) - 1))]      # brighter columns take no turns off
-    steady = 1.0 / (1.0 - fade)
-    weight = np.empty(cols)
+    # Columns with half the light of a middling one, or more, skip nothing.
+    full = 0.5 * lit[int(0.55 * (len(lit) - 1))]
     slot = samples / strokes
-    down = backwards
     for s in range(-1, strokes + 1):
         begin = int(math.floor((s + phase) * slot + 0.5))
         end = int(math.floor((s + 1 + phase) * slot + 0.5))
-        first, last = max(0, begin), min(samples, end)
         length = end - begin
-        if first >= last:
+        if max(0, begin) >= min(samples, end):
             continue
-        want = due = 0.0
+        down = (s + first) % 2 == 0
+        here = min(rows - 1, max(0, int((begin + 0.5 * length) / samples * rows)))
+        if total[here] < full:
+            credit[here] += total[here] / full
+            if credit[here] < 1.0:
+                continue
+            credit[here] -= 1.0
+        weight, want = np.empty(cols), 0.0
         for c in range(cols):
             # The stroke slants, so each height is met at its own time.
             along = (c + 0.5) / cols
             if down:
                 along = 1.0 - along
             r = min(rows - 1, max(0, int((begin + along * length) / samples * rows)))
-            share = light[r, c] * length / full
-            due += share
-            weight[c] = 0.0
-            if share > 0.0:
-                near = count = 0.0
-                for q in range(max(0, r - 1), min(rows, r + 2)):
-                    near += seen[q, c]
-                    count += 1.0
-                weight[c] = max(0.05 * share,
-                                share * steady - near / count * rows / strokes)
+            weight[c] = light[r, c]
             want += weight[c]
-        here = min(rows - 1, max(0, int((begin + 0.5 * length) / samples * rows)))
-        credit[here] += min(1.0, due / length)
-        low, high = max(0, here - 1), min(rows, here + 2)
-        saved = 0.0
-        for q in range(low, high):
-            saved += credit[q]
-        if want > 0.0 and saved >= 0.5:
-            for q in range(low, high):
-                credit[q] -= 1.0 / (high - low)
-            cell, before = 0, 0.0
-            for k in range(length):
-                target = min(0.999999, (k + shift) / length) * want
-                while cell < cols - 1 and before + weight[cell] <= target:
-                    before += weight[cell]
-                    cell += 1
-                i = end - 1 - k if down else begin + k
-                if 0 <= i < samples:
-                    out[i] = cell + min(1.0, (target - before)
-                                        / max(1e-12, weight[cell]))
-            down = not down
-    for i in range(1, samples):                 # light along the way
-        r = min(rows - 1, int(i / samples * rows))
-        step = out[i] - out[i - 1]
-        pieces = int(2.0 * abs(step)) + 1
-        for k in range(pieces):
-            c = int(math.floor(out[i - 1] + step * (k + 0.5) / pieces))
-            if 0 <= c < cols:
-                seen[r, c] += 1.0 / pieces
-    return out
+        if want <= 0.0:
+            continue
+        cell, before = 0, 0.0
+        for k in range(length):
+            target = min(0.999999, (k + shift) / length) * want
+            while cell < cols - 1 and before + weight[cell] <= target:
+                before += weight[cell]
+                cell += 1
+            i = end - 1 - k if down else begin + k
+            if 0 <= i < samples:
+                out[i, 0] = cell + min(1.0, (target - before)
+                                       / max(1e-12, weight[cell]))
+    return _round_turns(out)
 
 
 @njit(cache=True, nogil=True, fastmath=False)
@@ -462,7 +384,7 @@ def warm():
 
 
 class Sweeps:
-    """One sweep of any mode; remembers what earlier sweeps drew."""
+    """One sweep of any mode, from its own picture and a count of sweeps."""
 
     def __init__(self, seed=0):
         self.rng = np.random.default_rng(seed)
@@ -472,11 +394,7 @@ class Sweeps:
         self._count = {}
         self._key = None
         self._made = {}
-        self._seen = None
-        self._drawn = None          # the raster's light, on its own grid,
-        self._drawn_key = None      # and the picture it is of
-        self._column = None         # Y-T: light, and turns saved up
-        self._at = (0, 0)
+        self._column = None         # Y-T: turns the dim columns have saved up
         self._dot = np.zeros(2)
 
     def emit(self, mode, luma, samples, sweep_hz, *, key, gamma=2.2, trim=0.02,
@@ -509,19 +427,10 @@ class Sweeps:
             field = FIELD_ORDER[fields][turn % fields]
             backwards = bool(turn // fields % 2)
             if mode == "yt":
-                return self._one_channel(made, samples, sweep_hz, turn, shift, mono)
+                return self._one_channel(made, samples, turn, shift, mono)
             made = self._once((mode, gamma, samples * fields),
                               lambda: _worth_drawing(made, samples * fields, LEAST))
-            # A new picture starts afresh: the light of the one before says
-            # nothing about this one and would show through it.
-            if self._drawn is None or self._drawn_key != self._key:
-                self._drawn, self._drawn_key = np.zeros(made.shape), self._key
-            points = _raster_sweep(
-                _missing_light(made, self._drawn, samples,
-                               math.exp(-1.0 / (sweep_hz * MEMORY_SECONDS))),
-                samples, fields, field, backwards, shift)
-            # Where the light really lands, after the card.
-            _remember(through_card(points.astype(np.float32)), self._drawn, 0.25)
+            points = _raster_sweep(made, samples, fields, field, backwards, shift)
             rows, cols = made.shape
         else:
             made = self._once(("light", gamma), lambda: self._light(
@@ -535,28 +444,27 @@ class Sweeps:
                 points = points[_greedy_nearest_order(points, self._dot)]
                 self._dot = points[-1].copy()
             else:
-                points = self._stochastic(weight, cumulative, sweep_hz)
+                points = _walk(weight, cumulative,
+                               max(2, round(STEPS_HZ / sweep_hz)), turn, self.rng)
             # The shift moves the rests as well as the choice of points.
             points = _rest_on(points, samples, REST, (turn * 3 * GOLDEN) % 1.0)
         if len(points) < 2:
             return None
         return _to_beam(points, rows, cols, LEVEL)
 
-    def _one_channel(self, light, samples, sweep_hz, turn, shift, mono):
+    def _one_channel(self, light, samples, turn, shift, mono):
         rows, cols = light.shape
-        if self._column is None or self._column[0].shape != light.shape:
-            saved = np.array([(r * GOLDEN) % 1.0 - 0.5 for r in range(rows)])
-            self._column = (np.zeros(light.shape), saved)
-        seen, saved = self._column
+        if self._column is None or len(self._column) != rows:
+            self._column = np.array([(r * GOLDEN) % 1.0 for r in range(rows)])
         low, high = MONO_SPAN if mono else (-LEVEL, LEVEL)
-        # 12 samples a stroke at 48 kHz. A faster card first makes the strokes
-        # finer, up to the 96 columns of a bake, and then more exact.
-        strokes = int(min(96, max(24, 64 + 16 * math.log2(samples / 800.0))))
+        # 25 samples a stroke, or the card's smoothing rubs out eyes and
+        # mouths. Two sweeps with opposite strokes, two more between those, and
+        # another four between them all.
+        strokes = int(min(96, max(8, round(samples / 25.0))))
         heights = _yt_sweep(
-            light, seen, saved, samples, strokes,
-            (0.5 * turn + 0.5 * GOLDEN * (turn // 2)) % 1.0, shift,
-            bool(turn // 2 % 2), math.exp(-1.0 / (sweep_hz * MEMORY_SECONDS)),
-            REST_BELOW * cols / (high - low))
+            light, self._column, samples, strokes,
+            0.5 * (turn // 2 % 2) + 0.25 * (turn // 4 % 2), shift, turn % 2,
+            REST_BELOW * cols / (high - low))[:, 0]
         return _against_time(heights, cols, low, high,
                              LEVEL * min(1.0, rows / cols))
 
@@ -574,16 +482,6 @@ class Sweeps:
             return None
         weight = np.ascontiguousarray(weight, dtype=np.float64)
         return weight, _running_sum(weight)
-
-    def _stochastic(self, weight, cumulative, sweep_hz):
-        if self._seen is None or self._seen.shape != weight.shape:
-            self._seen = np.zeros(weight.shape)
-            self._at = (weight.shape[1] // 2, weight.shape[0] // 2)
-        points, x, y = _walk(
-            weight, cumulative, self._seen, max(2, round(STEPS_HZ / sweep_hz)),
-            *self._at, math.exp(-1.0 / (sweep_hz * MEMORY_SECONDS)), self.rng)
-        self._at = (x, y)
-        return points
 
     def _vector(self, luma, samples, shift, trim):
         from scope_live_renderers import LiveVectorEmitter
