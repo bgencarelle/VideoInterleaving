@@ -304,10 +304,10 @@ def _read_exact(stream, nbytes):
 
 def modem_camera_source(spec, fps=None, width=160, startup_timeout=15.0):
     """Use the modem's camera backend, PPM framing and driver diagnostics."""
-    from tools.v7_capture import camera_source
+    from tools.modem_capture import camera_source
     source_default = fps is None
     if fps is None:
-        from tools.v7_send_gui import enumerate_capture_fps
+        from tools.modem_send_gui import enumerate_capture_fps
         print("[SCREEN] checking camera-supported rates (modem capture workflow)…", flush=True)
         choices = enumerate_capture_fps("camera", camera=spec)
         rates = [float(value) for _label, value in choices if value]

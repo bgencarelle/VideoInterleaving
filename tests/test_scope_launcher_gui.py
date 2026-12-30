@@ -434,7 +434,7 @@ class RunningSettingsTests(unittest.TestCase):
         self.assertEqual(gui.settings["capture_fps"], "")
         rates = (("Source default", ""), ("60 fps", "60"))
         with patch("tools.scope_launcher_gui.threading.Thread"), \
-                patch("tools.v7_send_gui.enumerate_capture_fps", return_value=rates) as probe:
+                patch("tools.modem_send_gui.enumerate_capture_fps", return_value=rates) as probe:
             gui._assign("ffmpeg_input", "avfoundation:0")
             self.assertTrue(gui._is_dropdown_field("capture_fps"))
             gui._discover_capture_fps("avfoundation:0")

@@ -32,8 +32,7 @@ def write_slab(files, dest_file, resolution, loader=None,
                resample=Image.Resampling.NEAREST):
     """Shared disk-backed RGBA bake, atomically installed after completion.
 
-    The original asset baker uses its existing resize behaviour. Modem baking
-    supplies the project's SBS/alpha loader and a smaller target resolution.
+    The original asset baker uses its existing resize behaviour.
     """
     if not files or min(resolution) <= 0:
         raise ValueError('A slab needs images and a positive resolution')

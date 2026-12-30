@@ -1,637 +1,183 @@
-# Modem mode
+# The modem: pictures sent as sound
 
-The `modem` branch adds an output mode that reuses VideoInterleaving's baked
-face and float layers, composites one complete RGBA image at a time, and sends
-it through the frame-independent stereo audio modem. The existing scope,
-local, web, and ASCII modes are left on their existing paths.
+The modem turns pictures into sound, 12.2 a second, on one audio channel; the other
+channel carries a soundtrack. The sound itself, called V8, is described in
+[V8.md](V8.md). There are three ways to send and one receiver:
 
-## Tape direction and defaults
+| | |
+| --- | --- |
+| `./vi.modem-send-gui` | the sender window: camera, screen, video file, stream |
+| `./vi.modem-send` | the same from the command line |
+| `main.py --mode modem` | the application's picture folders, on its own image clock |
+| `./vi.modem-receive-gui`, `./vi.modem-receive` | the receiver, with and without a window for its settings |
 
-The target medium is analog tape: noisy, warbly, band-limited. The long-term
-goal is one tape-compatible bandwidth carrying the baked 80x96 resolution with
-cheap, deterministic (classical-computing) decode. Timing sync is
-pulse-counted, LTC-style (`measure_pulses`, `pulse_only`), not FFT-correlated.
-Recovery priority on bad tape: the image must still DECODE with acceptable
-color; losing detail/softness is fine. The V4 goal is a wire whose whole band
-fits inside the tape bandwidth -- the picture rides fully within the medium
-instead of relying on graceful degradation when the band exceeds it.
-The `V3_PRESETS` table is interim — the most tape-compatible (preset, profile)
-pair becomes the default, then the sprawl gets refactored away. The chosen
-default is `wide-v3` + `color-dct`: the full 2880-slot picture at 375-20250 Hz,
-14.35 fps. It was picked over the 15% faster `hires-v3` because on the bench's
-`--noise-dbfs` sweep it verified 24/24 at -35 dBFS where hires-v3 lost 5, and
-over the `lean-*` presets because those shrink the picture. Preset/profile
-choices are validated by SYNTHETIC IDEAL round trips in `tools/bench_modem.py`
-(decode cost + fidelity on a clean wire, with cheap `--band-limit-hz` and
-`--noise-dbfs` recovery-margin probes); tape emulation is kept to a minimum
-because it cannot be made realistic — real tape measurements are done on
-hardware, outside the simulations. See AGENTS.md "Long-term direction".
+All three senders use the same encoder (`tools/v8_sender.py`), so all send the same.
 
-## Install modem dependencies
+Up to December 2026 there was another sound, V7, with a stereo form. It was removed; the
+last version that has it is tagged `v7-final`. Recordings of V7 cannot be read any more:
+the receiver says so when it hears one, and plays none of it.
 
-Normal `scripts/setup_app.sh` setup now includes modem dependencies through
-`requirements.txt` -> `requirements-modem.txt`, and verifies them in `.venv`.
-An existing environment is updated when either requirements file changes or a
-modem import is missing. PortAudio is a native system dependency; Python
-dependencies are listed in `requirements-modem.txt`.
+## Install
 
-For an existing checkout, rerun your usual `scripts/setup_app.sh` command. To verify
-without changing the environment or touching audio devices:
+`./scripts/setup_modem.sh` installs everything for the modem alone;
+`./scripts/setup_app.sh` for the whole application. The V8 library is built once on each
+computer by `./scripts/build_v8.sh`, or by itself at the first start. To check without
+opening an audio device:
 
 ```bash
 .venv/bin/python utilities/check_modem_setup.py
 ```
 
-For standalone baking/receiving tools, install the native PortAudio dependency
-first, then use a virtual environment:
+## Sending
 
 ```bash
-python -m pip install -r requirements-modem.txt
-python utilities/check_modem_setup.py
+./vi.modem-send --device "Your audio output" --source screen
+./vi.modem-send --device "Your audio output" --source video --video-source clip.mp4
+./vi.modem-send --device "Your audio output" --source camera
 ```
 
-Debian/Ubuntu: `libportaudio2`. Fedora, Arch, Homebrew, and MacPorts provide
-PortAudio as `portaudio`.
-Full `main.py --mode modem` transmission still uses the normal application
-requirements, which are installed by setup.
+**Sources.** Video file: browse, type a path, or drop a file on the window. Video stream:
+paste the address of the video itself (http(s), HLS, rtsp, rtmp, srt, udp), not of a web
+page that shows it; turn **Live broadcast** on for an http(s) address that never ends, or
+it repeats like a clip. A stream that does not open, or gives no picture for 20 seconds, is
+reported. **VideoInterleaving local output** starts its own `main.py --mode local` and
+sends that window's pictures directly, not the screen.
 
-FFmpeg with the `rubberband` filter is optional and only needed to generate the
-pitch-probe experiment files (`utilities/modem_pitch_probe.py make`). It is not
-required for baking, live transmission, or reception. Setup does not change
-working audio device/channel selections or clock synchronization.
+**Cameras** are listed when the picker opens; with none chosen the first is taken. On a Mac
+the sender asks the camera for its modes and opens one of them, and tries others by itself
+before it reports what FFmpeg said. The chosen camera is looked up again at every start. One
+that sends nothing for 20 seconds, as one macOS has not allowed does, is reported with where
+to allow it.
 
-## Prepare a modem bake
+**The sound** beside the picture is the video's own, an input device's, or none
+(`--source-audio source|device|off`). `--mono-video-side` says which channel holds the
+picture (right by default). A stream without sound is sent without.
 
-The modem bake is a compact, memory-mapped RGBA slab for each numeric face and
-float folder. It mirrors the source tree and records the source order in
-`modem.json`.
+**The picture's shape** (`--aspect-layout`) is each picture's own by default; a fixed shape
+boxes every picture into it. `--rotation 0|90|180|270` turns the source clockwise, `--mirror`
+mirrors it after that. **Brightness** and **gamma** can be changed while sending.
+
+**Preview**: off, in the window, or in a separate window. It shows the source, the
+"Encoder input" (the picture at the size it is coded) or the "Sent pixels" (what the packet
+holds). For a video file the Live page has pause, restart and a seek bar; while paused the
+picture held is sent on.
+
+The message at the bottom of either window can be copied whole: click it, or press Ctrl+C
+(Cmd+C on a Mac).
+
+### Limits, WAV files and recordings
+
+- `--source-passes N` stops after N passes of a video (0 repeats for ever); `--no-loop` is
+  one pass. A pass begun in the middle counts when it reaches the end.
+- `--frames N` is an exact number of packets, `--seconds S` a time. The first limit reached
+  ends the run.
+- `--write out.wav` makes a sound file from a video or the test picture without an audio
+  device, 48 kHz unless `--rate` says otherwise. A video without a limit gives one pass; the
+  test picture needs a limit.
+- `--record capture.wav` keeps the sound as it is sent, not as it comes out of the device. It
+  goes on in the same file after a reconnection at the same rate.
+- Both write 32-bit float and replace a file of that name.
+- `--channels 3,5` picks the outputs, counted from 1, in the order left, right.
+- `--rate` asks for an output rate; without it the device's own is used. `--speed` plays from
+  0.25 to 4 times as fast; an output at `rate` Hz keeps the whole band up to about
+  `rate / 40000`.
+
+## Receiving
 
 ```bash
-python utilities/convert_to_modem_dct.py \
-  --input-dir images \
-  --output-dir images_modem
+./vi.modem-receive --device "Your audio input"
+./vi.modem-receive --read recording.wav --headless --save-dir decoded
 ```
 
-The 2D-DCT baker always downsamples to an 80x96 RGBA canvas and writes
-`profile: color-dct` in `modem.json`; the decoder identifies the profile from
-the transmitted frame. Use `--jpeg-layout
-rgb` when JPEGs are ordinary RGB images. The default `sbs` follows the project
-convention used by `utilities/convert_to_xy.py`: the left half is colour and
-the right half is a matte. PNG/WebP alpha is read directly.
+The receiver finds packets, speed, playing direction and the picture's channel by itself. With
+`--read` it reads a recording, at any rate, without an audio device; `--channels 5,3` picks the
+inputs. A damaged picture is shown as it is; when none can be read the last good one stays.
 
-Each folder entry also records every source frame's dimensions. The slab stays
-80x96 for encoding, while the original dimensions supply the aspect metadata
-sent to the receiver (including quarter-turn rotation). Older bake manifests
-without these dimensions remain readable, but they can only report the baked
-80x96 aspect; rebake the source tree to recover its original aspect ratio.
+**View** is "TV (smooth, no halos)" or "Exact pixels (testing)": what was received, every
+pixel the same whole number of screen pixels. Keys: `P` shows only the picture, `F` full
+screen, `I` details, `Esc` goes back.
 
-The bake refuses to overwrite an existing output directory. Bake to a new
-directory after source changes. It writes temporary slabs beside the final
-tree and publishes the tree only after each file and the manifest complete.
-The existing `utilities/bake_assets.py` writer is shared by both bakers.
+**Picture and sound together.** The sound is held (about 0.12 s with the noise guard on) and
+buffered before it is heard, so each picture waits for its own sound, less 80 ms, which
+centres the two on each other. Without sound pictures appear at once; when reading a picture
+takes longer, the sound is held for it. Measured with a flash and a beep through sender and
+receiver: within about 55 ms, either way.
 
-## Run a fixed-pair WAV test
+**When an audio device is lost**, sender and receiver wait and name it. They go on only when
+the same device, by name and audio system, has been there at the same rate for five looks at
+30 a second, and never change to another one by themselves. The receiver keeps its last
+picture. A lost sound input at the sender or sound output at the receiver does not stop the
+pictures.
 
-Use a fixed zero-based face,float folder pair to test output without an audio
-device or live folder selection:
+**For diagnosis**, `MODEM_AUDIO_OUTPUT_MODE=callback` plays through a Python callback instead
+of PortAudio's own thread, and `MODEM_AUDIO_OUTPUT_LATENCY` / `MODEM_AUDIO_OUTPUT_BLOCKSIZE`
+replace the receiver's output buffering. `MODEM_BLAS_THREADS` sets the matrix library's
+threads (1 by default).
+
+### The noise guard
+
+`tools/modem_sound_guard.py` keeps picture signal out of the speakers, or out of whatever
+records them, when channels swap, drop out or start. It chooses the channel to play from the
+sound itself: every block of a packet begins with the samples it ends with, and `listen`
+(compiled) measures that on both channels as the sound comes in, before any packet is read.
+
+One rule: a channel is played only while it is open. Picture signal recognised in the sound,
+or a packet found by the decoder, closes it from where that evidence starts. It opens after
+0.5 s without any (0.15 s after a brief false alarm). A channel 10 dB or more below the other
+one's picture signal is taken as leakage from it, as on a worn cassette, and keeps playing.
+
+So that a cut can be made before it is heard, sound is held back at least 150 ms, more if
+packets the sound did not give away are reported later than that, at most 600 ms. The guard is
+on unless `--no-noise-guard` or "Modem noise guard" in the window turns it off; then sound is
+about 60 ms behind its picture, and 200 ms or more of picture signal is heard at a switch.
+
+It also knows V7's sound, so an old tape is not played as noise.
+
+`modem_tests/test_sound_guard.py` holds the table of situations it must handle; add a row
+there before changing the rule. Known gaps, listed there as `KNOWN_LEAKS`: when the channels
+swap on a tape with heavy flutter, V8 can be heard for up to 134 ms, at most 56 ms where the
+decoder still finds packets. Measured with V7's sound, December 2026, on the development
+machine: one false alarm in 318 minutes of recorded speech, 17 in 376 minutes of generated
+music, each a gap of about a quarter second; about 0.5% of one core.
+
+## From the picture folders: `main.py --mode modem`
 
 ```bash
-python main.py --mode modem \
-  --modem-dir images_modem \
-  --modem-pair 1,0 \
-  --modem-wav modem_test.wav \
-  --modem-frames 100
-python utilities/modem_v3_check.py read --wav modem_test.wav
+.venv/bin/python main.py --mode modem --dir images --device "Your audio output"
 ```
 
-The WAV export samples the application clock at `settings.IPS` while packets
-are written, so it can skip source indices when the wire packet rate is lower
-than IPS and follows the configured ping-pong direction. With
-`--modem-frames 0`, it writes one forward source pass at that IPS rate. Use
-`--modem-cycles N` instead for complete clock cycles; with ping-pong enabled a
-cycle includes the forward and return trips, while a one-way loop cycles once
-through the source sequence. The two length options are mutually exclusive.
-The WAV path does not invoke the project's stochastic folder selector.
+It puts the face and float pictures of the folders together at their full size, follows the
+application's image clock and folder selector, and sends the result. No bake is needed;
+`--bake-dir` and the old `*_modem` folders do not go with this mode.
 
-## Standalone V7 live sender and receiver (experimental)
+- `--modem-pair 0,0` sends one fixed pair of folders. The largest number of pictures both
+  have is used.
+- `--modem-wav out.wav` writes a file (one pass, or `--modem-frames N` packets, or
+  `--modem-cycles N` whole turns of the clock) instead of playing.
+- `--modem-channels 1,2` picks the outputs. `--modem-speed` is the playing speed.
+- `--modem-send-arg=OPTION`, repeatable, passes one of the sender's options, such as
+  `--modem-send-arg=--mono-video-side=left`.
+- `--modem-log-frames` prints a line per packet.
 
-For direct local-app, camera, screen, or video-file transmission, use the
-standalone `vi.modem-send` and `vi.modem-receive` wrappers. This path is
-separate from `main.py --mode modem`. The application path defaults to the
-baked image slabs, but `--modem-source images` loads ordinary source images and
-encodes them at runtime. Both paths use V7 pulse framing; the standalone live
-tools default to the pinned M=500 fold with coded pilot status, which is not the
-application mode's default. From the repository root, start the standalone
-receiver first. The sender selects the matching box profile and the receiver
-despreads the chips before tone-assisted timing.
+**On the clock.** The picture is the one the clock will show when the packet can be on the
+receiver's screen: the send time that is still free, plus the packet (82 ms), plus an allowance
+for the receiver (`--modem-receive-margin-ms`, 15). `--modem-prepare-ms` (25) is the time kept
+for encoding and grows when that takes longer. A packet that misses its time is thrown away and
+a fresh one made. Audio time is compared with the clock at every packet, so the two do not drift
+apart. `--modem-index-offset-ms` shifts only which picture the clock gives.
+
+MIDI clocks send at once, since what comes next is not known, and need a MIDI input. WAV files
+need the free clock. `CLIENT_MODE` is not supported.
+
+Pictures from a looping folder carry the loop's length and phase, from which a receiver can tell
+which picture the loop shows now ([V8.md](V8.md)).
+
+## Tests
 
 ```bash
-# Terminal 1
-./vi.modem-receive --device "BlackHole 2ch"
-
-# Terminal 2; interactively asks which capture source to use
-./vi.modem-send --device "BlackHole 2ch"
+.venv/bin/python -m unittest discover -s modem_tests -v
+.venv/bin/python -m unittest tests.test_modem_integration tests.test_lazy_imports -v
 ```
 
-For non-interactive runs, pass a source explicitly. No additional fold option is
-needed for the default M=500 coded profile:
-
-```bash
-./vi.modem-send --device "BlackHole 2ch" --source screen
-./vi.modem-send --device "BlackHole 2ch" --source video \
-  --video-source clip.mp4
-```
-
-The sender GUI also offers **VideoInterleaving local output**. Starting the
-sender launches its own `main.py --mode local` window and feeds its composed
-source image directly to the V7 encoder; monitor resolution and fullscreen
-letterboxing are not encoded into the picture. Stopping the sender closes the
-local window. The handoff is loopback-only and does not capture unrelated
-desktop windows.
-
-To configure the standalone sender with a small event-driven GUI instead, run
-`./vi.modem-send-gui`. It launches the same `vi.modem-send` path in a separate
-process and stops it with a graceful interrupt. It plays at the rate the OS has
-the output device set to (shown on the live page); change that rate in the OS
-audio settings. The CLI keeps `--rate` for scripted use. Its **Change source** action
-stops the current send and opens the source picker; select the next source and
-press **Start**. Source-specific settings are retained while switching. The GUI
-restores the last configuration on launch but does not auto-start the sender.
-**Capture source** has two entries for video. **Video file**: use **Browse**, type
-a path, or drop a file onto the window. **Video stream (URL)**: press **Paste** in
-the Stream URL field (http(s), HLS, rtsp, rtmp, srt, udp); turn **Live broadcast** on
-for an http(s) address that never ends, or it repeats like a clip. The address must
-be the video itself, not a web page that shows it. An address typed into the file
-field moves to the stream field. A stream without sound is sent without sound; one
-that does not open, or gives no picture for 20 seconds, is reported.
-
-The message at the bottom of either window can be copied: click it, or press
-Ctrl+C (Cmd+C on a Mac). The copy holds all of it, also what did not fit.
-
-**Preview** is one setting: off, the picture in the window, or
-**Pop-out window**, the same picture in a separate window that can be moved
-and resized. Both show the sender's own frames (the captured source or the
-encoder input; for V8 also "Sent pixels", what the packet holds), so both follow pause and seek; they are never open together.
-For a video file the Live page has play/pause, restart and a seek bar that
-can be clicked or dragged; pause keeps transmitting the held picture. If the
-pop-out window cannot be opened (no display), the GUI says so and sends
-without a preview. Camera and screen/display options are discovered when
-their pickers open. With no camera chosen, the first one is taken. On a Mac the
-sender asks the camera for its modes and opens one of them (landscape, near 720
-lines, at least 24 pictures a second unless a capture rate is set): FFmpeg refuses
-any rate a camera does not list. If the camera refuses that mode, the sender tries
-others by itself before it reports what FFmpeg said. The camera chosen is looked up
-again at every start; if it is no longer there, the message lists those that are. A
-camera that sends nothing for 20 seconds, as one
-macOS has not allowed does, is reported with where to allow it.
-
-The GUI offers four wire profiles: **Aspect Fold 500** (stereo, the default),
-**Fold 500** (stereo), and the mono-video **aspect colour Fold 500** and
-**colour Fold 500**. The receiver follows the profile carried by each packet.
-**Direct DCT encode** is on by default (it encodes from the full-size frame;
-frames smaller than the coder grid fall back to the Box resize). For speed it
-is not the full-resolution transform itself: the frame is first averaged in
-pixel blocks to about four times the coder grid (a remainder becomes one
-narrower last block, so nothing is cropped), a six-tap filter halves that
-(74 dB rejection of what would alias into the sent band), and the transform
-of the result is corrected for the known droop of both steps. Against the
-full-resolution transform the sent band is 54–56 dB below the picture (the
-earlier two-times block means: 39–43 dB, and they cropped up to a block of
-pixels on sizes that did not divide); what remains is aliasing of detail finer
-than the block means. Sender cost per frame, encode / with luma adjustment:
-1080p 3.9 / 4.9 ms, 720p 2.5 / 3.8 ms, 640×480 2.2 / 3.3 ms (the exact
-transform takes about 185 ms at 1080p). **Luma adjustment in linear light**
-(`--luma-adjust-linear`, off by default) aims luma adjustment at the light of
-every source pixel instead of the light of the averaged picture: fine
-patterns keep their true brightness and thin dark outlines get lighter, for
-about 2 ms more at 1080p. Saved
-settings from earlier GUI versions keep everything except the profile, Direct
-DCT encode and the encoder filter, which start at the new defaults once. Under **Advanced**:
-
-- **Luma adjustment** (`--luma-adjust`; on by default in the GUI with Direct
-  DCT encode, opt-in on the CLI) is the constant-luminance repair from HDR
-  video (Ström et al., DCC 2016). Y'CbCr leaves part of a saturated pixel's
-  brightness in Cb/Cr, and the wire sends colour at a fraction of luma's
-  resolution, so coloured edges lose brightness: dark or bright fringes and
-  much of the dotted ringing near them. The sender knows which colour
-  coefficients the receiver will show, so it re-fits each luma grid value
-  until the pixel's linear luminance matches the source (six safeguarded
-  Newton steps per pixel in numba, with an sRGB lookup table; about 3 ms per
-  1080p frame including the luminance target; no receiver change). It
-  assumes the receiver holds the colour the profile sends in one packet.
-  Grey content is unchanged.
-- **Clip-aware encode** (`--clip-aware-encode`, opt-in) re-fits the sent luma
-  coefficients so ringing around bright and dark edges falls into the
-  receiver's black/white clip, where it is invisible (about 2 ms per frame at
-  the sender; no receiver change).
-- **Pre-encode downscaler** applies to the resize path only (Direct DCT encode
-  off).
-
-The CLI keeps its previous defaults; the other profiles remain CLI options.
-
-During a live send or receive, a lost primary audio device pauses transmission
-or decoding and reports the selected device; the receiver retains its last good
-picture. Recovery targets the same device identity, without switching silently
-to the system default. A device/rate pair must remain stable for five 30-fps
-intervals (about 167 ms) before reconnecting. The reopened stream's negotiated
-sample rate is used to rebuild rate-dependent state. Loss of an optional sender
-source-audio input leaves video sending active with silence on that audio leg;
-loss of receiver passthrough output does not stop video decoding.
-
-For file/stream video and FFmpeg-based screen capture, **Capture width** is an
-intermediate FFmpeg downscale that limits raw-frame pipe bandwidth and CPU. The
-sender then prepares the fixed 80×96 V7 image, so those paths currently rescale
-twice. It is not the wire resolution. The camera's normal path can prepare
-80×96 directly; the opt-in perceptual resizer runs on the intermediate image
-(160 pixels wide by default), not the source's full resolution. The GUI help
-describes which sources use this setting.
-
-**Recommended settings** (the GUI defaults, marked "recommended"): sender
-**Aspect Fold 500**, **Direct DCT encode**, **Luma adjustment**, DCT chroma
-gain 1.0, the enhancements off; receiver **Edge reconstruction** on (the window always
-enlarges 4× and draws with Bicubic). Through the real modem
-(Aspect Fold 500, SSIMULACRA2 against Direct DCT alone with nearest display),
-luma adjustment plus edge reconstruction gives clean +6.0 / +10.8 / +4.0
-(cartoon / robot and test card / photos), hiss −40 +2.3 / +7.9 / +1.8,
-fast flutter +3.4 / +5.5 / +2.2 and MP3 320 +1.5 / +3.7 / +1.5. 4× plus the
-shader's bicubic matches the exact viewport evaluation to 77 dB PSNR at 1,080
-lines (nearest: 43 dB) for a fraction of the CPU time. Sender DCT chroma gain 1.05 or 1.1 measured
-no better than 1.0.
-
-Aspect Fold 500's fold carries its 500 guest coefficients companded (μ-law,
-μ = 4, up to 12 model standard deviations; step 1.0). Real pictures' guests
-are heavy-tailed and 1.5 to 5 times the model's standard deviation, and the
-earlier ±2.5 clip lost most of their energy: on the counting video's text on
-black, guest accuracy on a clean channel was 1.8 dB, the decoded picture
-kept a dotted mesh in the black areas, and edge reconstruction could not
-remove it because it keeps every received coefficient. When the packet's
-measured symbol noise passes 0.1 the guests are dropped (the hosts are still
-read as steps) and the display's edge reconstruction fills them in. Real
-modem, black-panel ripple of the counting frame with edge reconstruction at
-75 % (s.d. in 8-bit codes): clean 6.7 → 3.9, hiss −40 8.2 → 6.0, fast
-flutter 8.2 → 5.9, MP3 320 6.8 → 6.9; SSIMULACRA2 (cartoon / robot and test
-card / photos): clean +0.5 / +1.5 / +0.6, hiss +1.6 / +3.3 / +1.4, fast
-flutter +0.3 / 0.0 / +0.6, MP3 320 0.0 / +0.2 / +1.8. This changes the wire:
-sender and receiver must both run this version (a mismatched pair decodes
-the picture with wrong fine luma detail).
-
-Fold 500 (stereo), mono-colour-500 and aspect-mono-500 now carry companded
-guests as well: step 1.0, limit 12, μ = 4, guests dropped past symbol noise
-0.15 (`TABLE_COMPAND` in `test_modem_v7/live_fold.py`, `MONO_COLOUR_COMPAND`
-in `test_modem_v7/mono_video.py`; the mono profiles' step was 0.6). **This
-is a wire change for these three profiles**: `fold_table_500.json` (and the
-application sender's copy, `animation_modem/v7_fold_table_500.json`) and the
-mono colour table identity are re-pinned, the fold signature changes with
-them, and sender and receiver must both run this version. The 1,000-slot
-table and mono-fold-500 are unchanged. They had the same fault: on real
-frames the guests are 1.2 to 4.9 times the model's standard deviation, 2 %
-to 45 % of them passed the ±2.5 clip, and guest accuracy on a clean channel
-was 3.0 / 2.0 / 1.5 dB (Fold 500 / mono-colour / aspect-mono, four test
-pictures, all packets); it is now 7.7 / 4.5 / 3.1 dB. Real modem,
-SSIMULACRA2 with edge reconstruction, mean of four pictures (Fold 500 /
-mono-colour / aspect-mono): clean +1.3 / +0.8 / +0.8, hiss −40 +0.6 / +1.2 /
-+1.5, wow and flutter +0.1 / +0.7 / +0.2, fast flutter +0.7 / +0.2 / −0.1,
-type I 0.1 / 0.0 / −0.2, type II +1.1 / +0.2 / +0.3, MP3 320 −0.2 / +1.1 /
-+1.2; the same number of packets is shown in every case except MP3 320
-(mono-colour 28 → 27 of 32, aspect-mono 25 → 28). Black-panel ripple of the
-counting frame with edge reconstruction at 75 % (s.d. in 8-bit codes, Fold
-500 / mono-colour / aspect-mono): clean 6.3 → 5.4 / 7.0 → 6.3 / 6.6 → 6.8,
-hiss −40 7.6 → 5.9 / 8.2 → 6.4 / 8.6 → 7.1, fast flutter 7.9 → 6.3 / 6.6 →
-6.7 / 6.7 → 6.7, MP3 320 6.5 → 6.9 / 6.4 → 6.5 / 8.9 → 8.0. On the noisy
-channels hardly any guest survives in either version (guest accuracy 0 to
-1 dB); the gain there comes from dropping the guests so that edge
-reconstruction fills them in, instead of showing noisy ones. The mono
-profiles' larger step makes their hosts coarser, which costs about 0.2 on
-type I, where no guest survives.
-
-**Pixel mode** is for pictures that should arrive as hard pixels, not as a
-smooth picture. Sender: **Pixel encode** (`--pixel-encode`, under Advanced
-with Direct DCT encode) area-averages the frame to the wire's own pixel grid
-(half of it per axis for colour) and sends exactly that small picture's
-coefficients; a source that is a whole multiple of the grid (pixel art)
-passes without any resampling. It turns off the enhancements and luma
-adjustment. The pixel grids of
-**Aspect Fold 500** (`--pixel-grid robust|large`: their sizes, what they carry,
-how they are signalled and how the receiver tells them apart) are part of the
-V7 live wire and are specified in `docs/transport_v7_spec.md`, section 14.4.
-On **Fold 500** the grid is 40×48 for every picture
-shape. **Pixel
-downscale** (`--pixel-detail`) chooses how the frame comes down to that grid:
-**Average** is the area average of the pixels (exact for block art); **Soft**,
-**Cut** and **Crisp** downscale inside the transform instead, sending the
-source's own leading coefficients weighted from an area average's roll-off
-(Soft) through unweighted (Cut) to its inverse (Crisp, which undoes pixel
-repetition and so also returns block art exactly). They hold more detail per
-pixel, and because nothing aliases, hard edges ring: flat areas beside edges
-show a faint mesh that grows from Soft to Crisp. Receiver:
-**View: Exact pixels (testing)** (the other choice, **TV**, is the usual picture) shows
-the sent grid as hard pixels; while it is chosen, Display grain, Edge
-reconstruction, Edge strength and Colour detail are
-locked and have no effect, and they return to their previous values with
-TV. It shows the grid the packet names (Aspect Fold 500 pixel
-grids), else 40×48. Colour has half the resolution (one colour sample per
-2×2 pixels), and with the Fixed tail about 200 of its lowest frequencies per
-plane, so single-pixel colour detail bleeds. Real modem, pixel art with
-one-pixel diagonals, luma pixels within 16 of 255 codes of what was sent
-(worst error in codes): Robust clean 100 % (2), hiss −40 100 % (13), tape
-type I 100 % (19), MP3 320 100 % (18); Large clean 100 % (14 to 23),
-low-pass 12 kHz 99–100 %, hiss −40, type I and MP3 320 75–79 % (guests
-dropped); Fold 500 40×48 clean 100 % (9), type I and MP3 320 98–99 %.
-Earlier figures, Fold 500, 40×48 pixel art, pixels
-whose shown brightness is within 16 of 255 codes of the source: clean
-98–99 %, hiss −40 98–99 %, fast flutter 95–98 %, MP3 320 95–97 %; pixels
-whose full RGB is within 16 codes: 62–79 % clean (the colour limit), 30–60 %
-on MP3 320.
-
-The standalone V7 receiver GUI can be launched with
-`.venv/bin/python -m tools.v7_receiver_gui`. Its **Display grain** choice
-(off by default) adds fine noise, about 2.5/255, only where the decoded picture
-is flat. That breaks up the regular ringing ripple of the band-limited picture
-without touching edges or texture. The flat-area mask is computed on the
-decoded 96×80 luma grid and the grain in the shader, so it adds no meaningful
-decode time; the pattern changes with each new picture. **Edge reconstruction**
-(on by default) rebuilds luma as the sharpest, flattest picture whose DCT still equals every coefficient received: rounds of
-a short total-variation (Chambolle) denoise, the black/white clip and putting
-the received coefficients back (consistent reconstruction, Gerchberg–Papoulis
-style). It removes the ringing ripple and sharpens edges without any wire or
-sender change; natural texture can look slightly smoothed. Numba, one thread:
-**On** works on the coder grid with four rounds (about 1.4 ms per new
-picture), **High** at twice the grid (about 4 ms). Real modem with luma adjustment,
-clean channel, SSIMULACRA2 over no reconstruction (cartoon / robot and test
-card / photos): On +2.7 / +1.2 / +1.6, High +3.1 / +1.4 / +2.7. **Edge
-strength** (75% by default) mixes the rebuild with the plain picture; lower
-it if pictures look painted, raise it to 100% for flat-shaded animation
-(photos score best at 50–75%, cartoons at 100%). Through the real modem with sender luma
-adjustment, SSIMULACRA2 against no processing: clean cartoon +6.0, robot/test
-card +10.8, photos +4.0; edge reconstruction alone adds 0.4–2.3. It selects an explicit input and
-can optionally pass the non-video channel to an explicitly selected output
-device. Passthrough starts at 1.0 volume (VLC's default 100%, unity gain);
-adjust its live, persisted 0–1 volume control or mute it as needed. The CLI
-exposes the same setting as `--audio-volume`. The GUI also has a live
-sync-warning control. The Info view reports the detected profile, video/audio
-channel assignment, output state, and sync state; the decoded-image destination
-is chosen with **Browse**. Device preferences are matched by device name and
-host API when PortAudio indices change. **Picture and sound together:** the sound is
-held (about 0.12 s with the noise guard on: as long as the guard needs to hear
-modem noise coming) and buffered before it is heard, so each picture waits in the
-receiver for its own sound, less 80 ms, which centres the two on each other. In the
-simulated sound path a picture is up some 0.19 s after its packet's end. When no
-sound is played pictures appear at once; when reading a picture takes longer, the
-sound is held for it instead. On the sending side a file waits when the sound
-output stalls, so that its pictures and sound stay together. Measured with a
-flash and a beep through sender and receiver: within about 55 ms, either way.
-Passthrough plays through a PortAudio
-blocking stream: PortAudio's own thread plays from a short output buffer (about
-46 ms) and a Python writer refills it, so a decoder or GUI stall spends
-buffered audio instead of dropping output blocks. A clock servo matches the
-capture and output clocks within 0.5%. For diagnosis,
-`V7_AUDIO_OUTPUT_MODE=callback` restores the Python output callback, and
-`V7_AUDIO_OUTPUT_LATENCY` / `V7_AUDIO_OUTPUT_BLOCKSIZE` override PortAudio's
-buffering; `audio_runtime` reports show measured rates, stalls, trims and
-PortAudio underflows. There is no receiver WAV recorder yet;
-the proposed recording extension and its overhead gate are documented in
-`transport_v7_spec.md`.
-
-The device argument is required on both sides. Route the sender's output to the
-receiver's input; on a same-machine loopback, select the loopback device for
-both. The sender runs until Ctrl-C (or `--seconds N`); stop the receiver with
-Ctrl-C. The sender uses box/brightness 1.0 by default. The `--baseline`
-option and the Fold 1000 table were removed. Folded profiles require the
-default fixture and the canonical box model. See `test_modem_v7/HOWTO.md` for
-fold tables, coded-pilot behavior, loopback instructions, and regression tests.
-
-### Aspect Fold 500 (experimental)
-
-`--profile aspect-fold-500` keeps the V7 wire unchanged (2,320 slots, the same
-2,880 coefficients, 500 folded guests, metadata and CRC) but chooses which DCT
-coefficients to send from the picture's shape instead of the fixed 5:6
-48×40 corner. For a 16:9 frame, luma reaches 66 horizontal and 37 vertical
-frequencies instead of 40 and 48. It is signalled with profile code 0
-(the former fold-off word, which live senders no longer emit), so a receiver
-that follows packet profiles picks it up automatically. It needs pilots and
-EOF markers.
-
-- `--aspect-layout` (default `auto`): `auto` follows the source aspect carried
-  in each packet's metadata; `1:1`, `4:3`, `3:2`, `16:9`, `3:4`, `2:3` and
-  `9:16` fix a layout (a projected-frame shape). A sender with a fixed layout
-  pillar- or letterboxes each picture into it and signals the layout in the
-  metadata (aspect code plus the screen bit), so the receiver's `auto`
-  follows it; forcing a layout on the receiver is only for tests. With
-  `auto`, the receiver holds the last good picture until it has valid
-  metadata.
-
-The 96 tail slots are part of the profile, not a setting: every packet
-carries the 96 strongest tail colour values, so nothing shown is older than
-the current packet. The rotating tails (`chroma`, `split`, `luma`) were
-removed (fixes list item 19): rotating colour was up to 7 packets old and
-showed as ghost bands on moving pictures, and the luma tail aliased.
-
-The sender GUI shows the layout under **Advanced** when the profile is
-selected; the receiver GUI shows it under advanced options. Tables are frozen
-in `test_modem_v7/aspect_tables.npz` (hash-pinned; the file also holds the
-retired rotating tails' tables, left in place because its hash is part of
-every fold signature; `python test_modem_v7/aspect_fold.py build` writes the
-base tables only and needs a new `TABLES_SHA256`).
-
-`--profile aspect-mono-500` is the mono-video counterpart: mono colour Fold 500
-(the same 1,264 M-only slots in every packet on one output leg, chroma ranked
-×4, a luma-only 500-slot fold, the other leg free for source audio) over the
-same aspect layouts. It is signalled with profile code 3, which the default
-receiver reads as aspect-mono-500 (the rotating mono wire that first used
-that code is retired). `--aspect-layout`
-applies and must match; there is no tail setting because mono packets carry
-no tail.
-
-List available device names with `.venv/bin/python -m sounddevice`. On separate
-machines, use the actual output-device name for sending and input-device name
-for receiving; they do not need to match.
-
-### Stereo slices (experimental)
-
-`--profile stereo-slices` (sender GUI: **Stereo slices**) is a profile of the
-standalone V7 live wire, not of the baked application modem mode this file
-covers. What each channel carries, how the profile is signalled and how the
-receiver joins the channels are specified in `docs/transport_v7_spec.md`,
-section 14.8; its known limits are in section 15 there.
-
-## Live output from the application
-
-The remaining instructions here are for the application path through
-`main.py --mode modem`, not the standalone `vi.modem-*` V7 capture tools above.
-
-This path encodes exactly as the standalone V7 sender does with no switches,
-which is what an untouched sender GUI sends: profile, Direct DCT, luma
-adjustment, kernel and the linear-light pre-shrink all come from
-`tools/v7_send_defaults.py` (both build their encode with
-`tools/v7_live.build_send_encoder`). A new best default set there reaches the
-GUI, the sender and `main.py` together. `--modem-profile NAME` and
-`--modem-pixel-encode` pick another profile or Pixel encode;
-`--modem-send-arg=OPTION` (repeatable) passes any other sender encode option,
-e.g. `--modem-send-arg=--no-linear-preshrink`. The startup line names the
-profile, encode and kernel in use.
-
-`--modem-source images` encodes each composited picture at its full size, as
-the sender encodes a capture. A bake (`--modem-source bake`, from
-`utilities/convert_to_modem_dct.py`) stores pictures already reduced to 80×96,
-so its pictures cannot be sharper than the bake.
-
-List PortAudio devices with:
-
-```bash
-.venv/bin/python -m sounddevice
-```
-
-Start the matching Fold 500 receiver on the input side, then the application
-sender on the output side. For a same-machine loopback, select the verified
-loopback device on both:
-
-```bash
-# Terminal 1
-./vi.modem-receive --device "BlackHole 2ch"
-
-# Terminal 2
-.venv/bin/python main.py --mode modem --modem-dir images_modem \
-  --device "BlackHole 2ch" --modem-channels 1,2
-```
-
-`--modem-channels` is a one-based pair of physical output channels. The
-receiver's `--channels` has the same one-based convention. Use device IDs when
-name matching is ambiguous. Only one transmitter should use a channel pair.
-
-The modem mode polls the existing VideoInterleaving clock and calls the
-existing stateful face/float folder selector when the image index changes. It
-does not run a second selector or scan the source images at runtime. The
-largest frame count common to the face and float baked layers is used, matching
-the scope manifest rule. `--modem-pair MAIN,FLOAT` bypasses selection for
-repeatable inspection. `--modem-frames N` limits a live run; zero means run
-until Ctrl-C.
-
-### Shared-time presentation
-
-Like ASCII and scope, the modem samples the existing clock at its output cadence;
-it does not change `IPS`, the shared epoch, ping-pong behavior, or Chrony. For the
-free clock, it evaluates that same index function at a future presentation time:
-
-1. Reserve the next available audio send time, allowing encoding to finish first.
-2. Map PortAudio stream time to shared wall time and add the 63 ms packet duration
-   plus a receiver allowance (15 ms by default).
-3. Evaluate the image index at that exact target timestamp and encode it into the
-   packet alongside the frame/index/count metadata.
-4. Start playback at the reserved DAC time. If preparation or the DAC misses the
-   deadline, discard the unsent packet and target fresh work; never send a stale
-   timestamp deliberately. A completed packet's guard still makes the cadence 15 fps.
-5. The receiver holds early frames until their shared timestamp and displays late
-   frames as soon as possible, skipping older due frames if needed.
-
-The audio-to-wall-clock mapping is refreshed for every packet, so device drift
-and Chrony slew do not accumulate into a separate animation clock. This uses
-[sounddevice's documented stream and DAC timestamps](https://python-sounddevice.readthedocs.io/en/latest/api/streams.html).
-Scheduling remains at most one pending packet. The separate modem selector
-thread and multi-frame FIFO remain removed. The existing folder selector still
-runs on current shared time once per source-index change; only image-index lookup
-is projected forward. Random folder choices and future MIDI events are not
-predicted or synchronized by this transport.
-
-**Update both transmitter and receiver. No image rebake is needed.**
-Remove the old `--modem-time-offset-ms 120`: scheduled waiting and transmission
-are now accounted for automatically.
-
-```bash
-# Receiver machine (GUI; headless reports decode timing only):
-python utilities/modem_v3_check.py live-receive --device "BlackHole 2ch" --channels 1,2
-
-# Transmitter machine:
-python main.py --mode modem --modem-dir images_modem \
-  --device "BlackHole 2ch" --modem-channels 1,2
-```
-
-`--modem-latency` defaults to `high`, as the standalone sender's output does:
-with `low` a short slowdown (macOS throttling the app when its desktop is
-out of view) emptied the 2.7 ms buffer and dropped whole packets. The image
-clock already allows for the output delay. Callbacks contain 256 samples. The existing
-`--modem-time-offset-ms` hook now adds EXTRA receiver allowance to the scheduled
-target; it is no longer a manually guessed total transmission offset. Prefer
-`--modem-receive-margin-ms` to set the allowance directly, e.g. 30 on a slower
-receiver. Total allowance must be 0..2000 ms. Increasing it gives the receiver
-more time to finish before the chosen shared timestamp; it does not change the
-index formula. `--modem-prepare-ms` defaults to 25 and grows when measured image
-composition/encoding needs more time. Neither setting guarantees a hardware deadline.
-
-MIDI clocks retain immediate, untimed packets since future input is unknown.
-For a live MIDI-clock run, the sender opens the first available MIDI input port;
-there must be at least one input. `CLIENT_MODE` is not supported by the V7
-sender. Deterministic WAV export requires the free clock because it cannot be
-driven by future live MIDI input. The new receiver still accepts old SI01/SI02
-headers and displays those frames immediately.
-
-### Timing reports
-
-`--modem-log-frames` adds the shared `target_time_ns` to transmitter records.
-Shutdown reports `send_deadline_misses` separately from audio underflows.
-The receiver prints:
-
-- `decode_error_ms`: decode completion minus target time. Negative means the
-  image arrived early enough to wait; positive means it is already late.
-- `display_submit_error_ms`: GUI submission minus target time. The accompanying
-  rolling median/p95 makes variation visible. This excludes compositor/monitor
-  scanout and is not a measurement of photons appearing on the screen.
-- `presentation_frames_skipped`: frames dropped because a newer frame was already
-  due or the bounded presentation queue overflowed.
-
-If decode error is regularly positive, increase receiver allowance by the observed
-lateness plus a little headroom. This is an explicit adjustment, not a new clock
-synchronizer or automatic feedback channel. GUI work, terminal logging, optional
-PNG saving and physical display refresh can still add delay. Receiver `--quiet`
-disables per-frame JSON when timing diagnostics are no longer needed.
-
-The ST timestamp header is still 24 bytes with CRC32 and repetition on both audio
-channels. Width/height/FPS are implied by the version/profile, freeing four bytes
-for shared-time milliseconds modulo 2**32. The receiver resolves the nearest epoch
-(wrap period about 49.7 days; live time difference must be under 24.85 days).
-All three image profiles and the 63 ms packet length are unchanged. Header salvage
-never invents a trusted timestamp. Replayed WAV timestamps are not compared to
-current shared time and are not used to delay replay.
-
-## Receiver
-
-The decoder lives in `utilities/modem_v3_check.py` under the `read` (WAV file)
-and `live-receive` (audio device) subcommands. The audio-path emulation presets
-are applied after channel selection and before demodulation:
-
-```bash
-python utilities/modem_v3_check.py read --wav wifi_vst_out.wav --emulate mild
-python utilities/modem_v3_check.py read --wav wifi_vst_out.wav --emulate rough
-python utilities/modem_v3_check.py read --wav wifi_vst_out.wav --lowpass-hz 12000 --noise-dbfs -45
-python utilities/modem_v3_check.py live-receive --device BlackHole --emulate mild
-```
-
-The `read` subcommand is what Audacity/VST round-trips use: record a VST-processed
-transmission, then decode it with the emulation flags as a cross-check of what the
-medium is doing on its own.
-
-`animation_modem/` contains the transport package. It remains independent of
-the project's image renderer and can be used by another application.
-
-## Dependencies and tests
-
-Install the modem subset with:
-
-```bash
-python -m pip install -r requirements-modem.txt
-```
-
-Run the existing project tests and the modem tests:
-
-```bash
-python -m unittest discover -s modem_tests -v
-python -m unittest test_modem_integration test_lazy_imports -v
-```
-
-The integration tests use temporary synthetic face/float trees. They verify
-folder ordering, alpha compositing, SBS JPEG loading, largest-common frame
-selection, atomic bake failure handling, selector call discipline, and a
-headless `main.py --mode modem --modem-wav` round trip with GL/audio imports
-blocked.
-
-The modem is a separate stereo output path. It does not preserve program audio,
-does not survive mono summing, and does not alter the XY scope representation.
+`tools/audio_damage.py` compares versions through damaged sound; its docstring says how.
+`animation_modem/` is the transport alone and imports nothing of the application.

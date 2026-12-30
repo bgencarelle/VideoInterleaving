@@ -4,7 +4,7 @@ Example:
     xvfb-run -a env LIBGL_ALWAYS_SOFTWARE=1 \
         .venv/bin/python tools/local_gl_smoke.py --dir images_sbs
 
-By default it runs local mode as the V7 sender's picture source and records
+By default it runs local mode as the modem sender's picture source and records
 every frame the bridge delivers (``--frames`` saves them with their picture
 numbers and arrival times). With ``--window`` it runs the ordinary window and
 checks what GL drew in it.
@@ -39,9 +39,9 @@ def main():
     ap.add_argument("--logs-dir", default="tmp/local_gl_smoke/logs")
     ap.add_argument("--result", help="optional JSON result path")
     ap.add_argument("--window", action="store_true",
-                    help="run the ordinary window, not the V7 picture source")
+                    help="run the ordinary window, not the sender's picture source")
     ap.add_argument("--fps", type=float, default=30.0,
-                    help="rate asked of the V7 picture source")
+                    help="rate asked of the sender's picture source")
     ap.add_argument("--frames", help="optional .npz of the delivered frames")
     args = ap.parse_args()
 

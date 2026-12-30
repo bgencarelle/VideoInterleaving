@@ -1,7 +1,7 @@
 //! What a V8 packet is made of. Sender and receiver both read it from here.
 //!
-//! 3,920 samples at 48 kHz, one channel: 288 of header (the V7 pulse word, ID 6), 13 blocks of 256
-//! samples with a 16 sample gap before each, 96 of tail with the V7 end marker. Every block holds the
+//! 3,920 samples at 48 kHz, one channel: 288 of header (the pulse word, ID 6), 13 blocks of 256
+//! samples with a 16 sample gap before each, 96 of tail with the end marker. Every block holds the
 //! tones 375 Hz to 18 kHz (2..=96 of 256). Some cells are known in advance (pilots), a few hold the details
 //! (layout.rs), and all others the picture's bits (grids.rs).
 use std::f64::consts::PI;
@@ -50,7 +50,7 @@ impl Format {
     }
 }
 
-/// width over height for the eight V7 aspect codes
+/// width over height for the eight aspect codes
 const ASPECT: [(usize, usize); 8] = [(1, 1), (4, 3), (3, 2), (16, 9), (1, 1), (3, 4), (2, 3), (9, 16)];
 /// Kinds of picture: the base (AV1), the finest (AV1, starting from the two others), and the map's (detail.rs).
 pub const KINDS: usize = 2;

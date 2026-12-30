@@ -11,7 +11,7 @@ from dataclasses import dataclass
 import threading
 import numpy as np
 from .audio_common import sounddevice, route
-from .v7_core import adapt_packet_for_output, emit_length, speed_length
+from .resampling import speed_length, speed_resample
 
 
 def latency(value):
@@ -35,10 +35,8 @@ class Slot:
 class PacketOutput:
     def __init__(self, device=None, channels=(0, 1), requested_latency='low',
                  frame=None, packet=None, speed=1.0, block=None):
-        # V7 supplies its canonical packet geometry explicitly. Keeping it out
-        # of this audio adapter prevents legacy wire layouts from returning.
         if frame is None or packet is None:
-            raise ValueError('V7 frame and packet lengths are required')
+            raise ValueError('frame and packet lengths are required')
         self.frame = int(frame)
         self.packet = int(packet)
         if not 0 < self.packet <= self.frame:
@@ -71,10 +69,8 @@ class PacketOutput:
         self.ready_event.set()
         self.callback_progress = threading.Event()
         self.sd = sounddevice()
-        # No samplerate= here on purpose. The packet is a sample array, not a
-        # duration, so it plays correctly out of a device running at whatever
-        # rate its owner has already set; the receiver reads the resulting
-        # cadence off the preamble. Demanding 48 kHz either failed outright on
+        # No samplerate= here on purpose: the packet is adapted to whatever rate
+        # the device's owner has already set. Demanding 48 kHz either failed outright on
         # a device that does not offer it, or made PortAudio resample behind
         # our back -- a conversion nobody asked for and nobody could see.
         self.stream = self.sd.OutputStream(
@@ -86,15 +82,9 @@ class PacketOutput:
         self.rate = float(self.stream.samplerate)
         # Callers hand over reference-geometry packets and this adapts them to
         # the device, because this is the only object that knows what the
-        # device turned out to be. Above the reference rate that means
-        # resampling so the carriers stay at 375-20250 Hz instead of riding the
-        # clock up out of the DAC's passband; at or below it, nothing happens.
-        self.emit_frame = (emit_length(self.frame, self.rate)
-                           if self.speed == 1 else
-                           speed_length(self.frame, self.rate, self.speed))
-        self.emit_packet = (emit_length(self.packet, self.rate)
-                            if self.speed == 1 else
-                            speed_length(self.packet, self.rate, self.speed))
+        # device turned out to be: the same way the live sender does.
+        self.emit_frame = speed_length(self.frame, self.rate, self.speed)
+        self.emit_packet = speed_length(self.packet, self.rate, self.speed)
         self.fps = self.rate/self.emit_frame
 
     def __enter__(self):
@@ -174,7 +164,7 @@ class PacketOutput:
         if np.shape(audio) != (self.frame, 2) or not np.isfinite(audio).all():
             raise ValueError('Expected one finite stereo modem frame')
         prepared = route(
-            adapt_packet_for_output(audio, self.rate, self.speed),
+            speed_resample(audio, self.rate, self.speed),
             self.channels)
         self.check()
         if slot is not None and self.stream.time + self.stream.latency >= slot.start_time:

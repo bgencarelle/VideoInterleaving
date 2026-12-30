@@ -58,8 +58,8 @@ fi
 
 # --- 1. System packages ---
 # The modem: Python 3.11+, PortAudio, libsndfile, GLFW/Mesa, FFmpeg, and on
-# Linux Tk for the file picker (macOS has its own). V8: Rust, libaom,
-# pkg-config; V7 works without those.
+# Linux Tk for the file picker (macOS has its own); Rust, libaom and
+# pkg-config to build the V8 library.
 if [ "$SKIP_SYSTEM" = false ]; then
     step "Installing system packages"
     if [ "$IS_MAC" = true ]; then
@@ -140,7 +140,7 @@ step "Installing Python packages (the first time can take some minutes)"
 step "Building the V8 library"
 V8="ready"
 if ! "$PROJECT_DIR/scripts/build_v8.sh" --no-pull; then
-    V8="not ready (V7 is not affected)"
+    V8="not ready"
     problem "V8 is not ready: see the messages under 'Building the V8 library', and docs/V8.md"
 fi
 

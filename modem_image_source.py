@@ -1,11 +1,10 @@
-"""Runtime image source for the V7 modem.
+"""The picture folders as the source of modem mode.
 
 This is deliberately only a source adapter.  It reuses the application's
 folder lists, image loader, and sliding FIFO, while the modem keeps its own
-V7 timing and audio output path.
+timing and audio output path.
 """
 from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
 from pathlib import Path
 import threading
 
@@ -39,57 +38,13 @@ def _composite_rgb(main, front, main_sbs, front_sbs, background):
     return out
 
 
-@njit(cache=True, fastmath=False)
-def _sample_pair_uint8(main, front, rows, cols, main_sbs, front_sbs):
-    """Gather both SBS/RGBA layers in one compiled pass over output pixels."""
-    height, width = rows.shape
-    main_pixels = np.empty((height, width, 4), np.uint8)
-    front_pixels = np.empty((height, width, 4), np.uint8)
-    main_half = main.shape[1] // 2 if main_sbs else 0
-    front_half = front.shape[1] // 2 if front_sbs else 0
-    front_width = front_half if front_sbs else front.shape[1]
-
-    for y in range(height):
-        for x in range(width):
-            sy = rows[y, x]
-            sx = cols[y, x]
-            for channel in range(3):
-                main_pixels[y, x, channel] = main[sy, sx, channel]
-            if main_sbs:
-                main_pixels[y, x, 3] = main[sy, sx+main_half, 0]
-            elif main.shape[2] == 4:
-                main_pixels[y, x, 3] = main[sy, sx, 3]
-            else:
-                main_pixels[y, x, 3] = 255
-
-            if sy < front.shape[0] and sx < front_width:
-                for channel in range(3):
-                    front_pixels[y, x, channel] = front[sy, sx, channel]
-                if front_sbs:
-                    front_pixels[y, x, 3] = front[sy, sx+front_half, 0]
-                elif front.shape[2] == 4:
-                    front_pixels[y, x, 3] = front[sy, sx, 3]
-                else:
-                    front_pixels[y, x, 3] = 255
-            else:
-                for channel in range(4):
-                    front_pixels[y, x, channel] = 0
-    return main_pixels, front_pixels
-
-
 def warmup_compositor():
-    """Compile the uint8 gather before live audio scheduling begins."""
+    """Compile the layering before live audio scheduling begins."""
     image = np.zeros((2, 4, 3), np.uint8)
-    row = np.zeros((1, 1), np.int64)
-    col = np.zeros((1, 1), np.int64)
-    row.setflags(write=False)
-    col.setflags(write=False)
-    _sample_pair_uint8(image, image, row, col, True, True)
     _composite_rgb(image, image, True, True, (4, 4, 4))
     frozen = image.view()
     frozen.setflags(write=False)
     for main, front in ((frozen, frozen), (image, frozen), (frozen, image)):
-        _sample_pair_uint8(main, front, row, col, True, True)
         _composite_rgb(main, front, True, True, (4, 4, 4))
 
 
@@ -288,59 +243,6 @@ class RuntimeImageLibrary:
             image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
         return image
 
-    def composite_nearest(self, index, main_folder, float_folder, size,
-                          background=(4, 4, 4), rotation=0, mirror=False):
-        """``composite(...).resize(size, NEAREST)``, compositing only the
-        pixels that nearest-neighbour sampling reads.
-
-        Compositing is per pixel and nearest sampling picks whole source
-        pixels, so the result is bit-identical to the full-size path, but a
-        1080x1920 source composites 7,680 pixels instead of about two million
-        (28 ms -> well under 1 ms). ``info['source_dimensions']`` carries the
-        full composite size, which the full path reports as ``image.size``.
-        """
-        layers = self._layers_for(int(index) % self.frames,
-                                  (int(main_folder), int(float_folder)))
-        main, front, main_sbs, front_sbs = layers
-        main, front = self._layer_array(main), self._layer_array(front)
-        height, width = main.shape[0], self._layer_width(main, main_sbs)
-        rows, cols, filled, full_size = _nearest_coordinates(
-            width, height, int(rotation) % 360, bool(mirror), tuple(size))
-        if (main.dtype == np.uint8 and front.dtype == np.uint8 and
-                main.flags.c_contiguous and front.flags.c_contiguous and
-                rows.flags.c_contiguous and cols.flags.c_contiguous):
-            main_pixels, front_pixels = _sample_pair_uint8(
-                main, front, rows, cols, main_sbs, front_sbs)
-        else:
-            # Keep unusual source dtypes on the well-tested NumPy conversion
-            # path; the common JPEG/TurboJPEG path is fused above.
-            main_pixels = self._sampled_rgba(main, main_sbs, rows, cols)
-            front_height, front_width = (front.shape[0],
-                                         self._layer_width(front, front_sbs))
-            inside = (rows < front_height) & (cols < front_width)
-            front_pixels = self._sampled_rgba(
-                front, front_sbs, np.where(inside, rows, 0),
-                np.where(inside, cols, 0))
-            front_pixels[~inside] = 0              # outside the cropped float
-        image = Image.new('RGBA', tuple(size), tuple(background) + (255,))
-        image.alpha_composite(Image.fromarray(main_pixels, 'RGBA'))
-        image.alpha_composite(Image.fromarray(front_pixels, 'RGBA'))
-        rgb = np.array(image.convert('RGB'))
-        if filled is not None:
-            rgb[filled] = 0                        # rotate()'s black fill
-        image = Image.fromarray(rgb, 'RGB')
-        image.info['source_dimensions'] = full_size
-        return image
-
-    @staticmethod
-    def _layer_array(image):
-        if isinstance(image, dict):
-            raise ValueError('ASCII pre-baked data cannot be a modem source')
-        array = np.asarray(image)
-        if array.ndim != 3 or array.shape[2] not in (3, 4):
-            raise ValueError(f'Unsupported modem source image shape: {array.shape}')
-        return array
-
     @staticmethod
     def _layer_width(array, sbs):
         if not sbs:
@@ -349,56 +251,5 @@ class RuntimeImageLibrary:
             raise ValueError('SBS image width must be even')
         return array.shape[1] // 2
 
-    @staticmethod
-    def _sampled_rgba(array, sbs, rows, cols):
-        """The pixels ``_rgba`` would hold at (rows, cols), as uint8 RGBA."""
-        out = np.empty(rows.shape + (4,), np.uint8)
-        if sbs:
-            half = array.shape[1] // 2
-            rgb = array[rows, cols, :3]
-            alpha = array[rows, cols + half, 0]
-            out[..., :3] = rgb if rgb.dtype == np.uint8 else rgb.astype(np.uint8)
-            out[..., 3] = (alpha if alpha.dtype == np.uint8
-                           else alpha.astype(np.uint8))
-        elif array.shape[2] == 4:
-            rgba = array[rows, cols]
-            out[...] = rgba if rgba.dtype == np.uint8 else rgba.astype(np.uint8)
-        else:
-            rgb = array[rows, cols, :3]
-            out[..., :3] = rgb if rgb.dtype == np.uint8 else rgb.astype(np.uint8)
-            out[..., 3] = 255
-        return out
-
     def close(self):
         self._pool.shutdown(wait=True, cancel_futures=True)
-
-
-@lru_cache(maxsize=16)
-def _nearest_coordinates(width, height, rotation, mirror, size):
-    """Cached source coordinates behind every output pixel, plus rotate fill.
-
-    Build the coordinate arrays from an index image sent through the same
-    transform and nearest resize as the full composite path. They are reused
-    across frames of a fixed source geometry, avoiding per-frame divmod/masks.
-    """
-    index = np.arange(1, width*height + 1, dtype=np.int32).reshape(height, width)
-    image = Image.fromarray(index)                         # mode 'I'
-    if rotation:
-        image = image.rotate(rotation, expand=True)
-    if mirror:
-        image = image.transpose(Image.Transpose.FLIP_LEFT_RIGHT)
-    full_size = image.size
-    picked = np.asarray(image.resize(size, Image.Resampling.NEAREST),
-                        np.int64) - 1
-    if rotation:
-        filled = picked < 0
-        picked = np.where(filled, 0, picked)
-        filled.setflags(write=False)
-    else:
-        # Mirror alone has no uncovered pixels, so the hot path needs no fill
-        # mask or output rewrite.
-        filled = None
-    rows, cols = np.divmod(picked, width)
-    rows.setflags(write=False)
-    cols.setflags(write=False)
-    return rows, cols, filled, full_size

@@ -5,19 +5,22 @@ from types import SimpleNamespace
 import numpy as np
 
 from animation_modem.playback import PacketOutput
-from animation_modem.v7_core import adapt_packet_for_output, band_limited
-from animation_modem import v7
+from animation_modem.resampling import speed_length, speed_resample
+from animation_modem import wire
 
 
 class PacketOutputReadinessTests(unittest.TestCase):
-    def test_normal_speed_output_uses_the_production_band_limited_rate_path(self):
+    def test_packets_are_resampled_as_the_live_sender_does(self):
         packet = np.random.default_rng(12).standard_normal(
-            (v7.PULSE_FRAME, 2)).astype(np.float32)
-        output = adapt_packet_for_output(packet, 96_000, speed=1.0)
-
-        self.assertEqual(output.shape, (v7.PULSE_FRAME*2, 2))
-        self.assertEqual(output.dtype, np.float32)
-        np.testing.assert_array_equal(output, band_limited(packet, 96_000))
+            (wire.PULSE_FRAME, 2)).astype(np.float32)
+        for rate, speed in ((48_000, 1.), (96_000, 1.), (44_100, 1.), (48_000, 1.5)):
+            with self.subTest(rate=rate, speed=speed):
+                adapted = speed_resample(packet, rate, speed)
+                self.assertEqual(
+                    len(adapted), speed_length(wire.PULSE_FRAME, rate, speed))
+                self.assertEqual(adapted.dtype, np.float32)
+                if (rate, speed) == (48_000, 1.):
+                    np.testing.assert_array_equal(adapted, packet)
 
     def test_callback_wakes_waiter_when_it_takes_the_pending_packet(self):
         class ObservedEvent(threading.Event):

@@ -15,7 +15,7 @@ if str(ROOT) not in sys.path:
 
 import numpy as np
 
-MODES = ('local', 'web', 'ascii', 'asciiweb', 'scope', 'modem')
+MODES = ('local', 'web', 'ascii', 'asciiweb', 'scope')
 
 
 def discover(source):
@@ -151,8 +151,6 @@ def estimate(source, modes, jpeg_layout='sbs', web_size=None, thumb_width=128):
             estimates[mode] = web_bytes
         elif mode=='scope':
             estimates[mode] = scope_bytes
-        elif mode=='modem':
-            estimates[mode] = frames*len(tasks)*80*96*4
     print(f'[PLAN] {frames} frames x {len(tasks)} separate folders; source {source_bytes:,} bytes')
     for mode,size in estimates.items():
         print(f'[PLAN] {mode}: {size:,} payload bytes before deduplication/metadata'
@@ -211,10 +209,6 @@ def bake(source, output, modes=MODES, *, jpeg_layout='sbs', workers=2,
                     if result:
                         raise ValueError(result)
             outputs['scope'] = 'scope'
-        if 'modem' in modes:
-            from utilities.convert_to_modem_dct import bake_tree_dct
-            bake_tree_dct(source, stage/'modem', jpeg_layout)
-            outputs['modem'] = 'modem'
         sizes = {name: sum(p.stat().st_size for p in (stage/path).rglob('*') if p.is_file())
                  for name,path in outputs.items()}
         manifest = dict(format='video-interleaving-bakes', version=1,

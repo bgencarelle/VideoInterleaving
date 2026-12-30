@@ -249,7 +249,8 @@ Options:
 
 ### `bake.py` — unified application baker
 
-Build independently selectable face/float layers for all six `main.py` modes:
+Build independently selectable face/float layers for the `main.py` modes that play baked
+pictures (modem mode reads the picture folders themselves):
 
 ```bash
 .venv/bin/python utilities/bake.py -i images_sbs --modes all --estimate
@@ -257,8 +258,8 @@ Build independently selectable face/float layers for all six `main.py` modes:
 .venv/bin/python main.py --mode ascii --bake-dir images_bakes
 ```
 
-No layers are pre-mixed. Display modes share lossless indexed pixels; scope and
-modem use their existing specialised per-layer formats. Decoded display storage
+No layers are pre-mixed. Display modes share lossless indexed pixels; scope
+uses its existing specialised per-layer format. Decoded display storage
 can be much larger than JPEGs. See `docs/UNIFIED_BAKES.md` for the tradeoffs.
 
 ### `bake_assets.py`
@@ -266,8 +267,7 @@ can be much larger than JPEGs. See `docs/UNIFIED_BAKES.md` for the tradeoffs.
 Packs image folders into single `.npy` memory-mapped files for instant seeking. Resizes images to the target resolution (from `settings.py`) and stores as RGBA arrays.
 
 This is the legacy generic slab writer, not the supported display bake format.
-For `main.py` playback use `bake.py` and `--bake-dir` instead. The modem baker
-continues to reuse its streaming `write_slab` helper.
+For `main.py` playback use `bake.py` and `--bake-dir` instead.
 
 **Dependencies:**
 - `numpy`

@@ -9,6 +9,7 @@ CHECKS = (
     ('numpy', 'numpy from requirements-modem.txt'),
     ('scipy.fft', 'scipy from requirements-modem.txt / python3-scipy'),
     ('scipy.signal', 'scipy from requirements-modem.txt / python3-scipy'),
+    ('numba', 'numba from requirements-modem.txt'),
     ('threadpoolctl', 'threadpoolctl from requirements-modem.txt'),
     ('PIL.Image', 'Pillow from requirements-modem.txt'),
     ('sounddevice', 'sounddevice from requirements-modem.txt and PortAudio '
@@ -28,7 +29,7 @@ def check(quiet=False):
     if failures:
         return 1
     if not quiet:
-        print('Modem dependencies available (NumPy, SciPy, threadpoolctl, Pillow and sounddevice/PortAudio).')
+        print('Modem dependencies available (NumPy, SciPy, Numba, threadpoolctl, Pillow and sounddevice/PortAudio).')
     return 0
 
 

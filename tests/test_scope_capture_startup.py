@@ -10,7 +10,7 @@ from tools.scope_screen import ffmpeg_source, modem_camera_source, main
 class CaptureStartupTests(unittest.TestCase):
     def test_camera_interrupt_closes_shared_backend(self):
         source = Mock(side_effect=KeyboardInterrupt)
-        with patch("tools.v7_capture.camera_source", return_value=source):
+        with patch("tools.modem_capture.camera_source", return_value=source):
             grab = modem_camera_source("avfoundation:0", fps=60)
             with self.assertRaises(KeyboardInterrupt):
                 grab()
@@ -27,8 +27,8 @@ class CaptureStartupTests(unittest.TestCase):
         self.assertTrue(source.close.called)
     def test_camera_reuses_modem_backend_with_default_rate_and_rgb_geometry(self):
         source = Mock(return_value=np.full((12, 20, 3), 255, np.uint8))
-        with patch("tools.v7_capture.camera_source", return_value=source) as capture, \
-                patch("tools.v7_send_gui.enumerate_capture_fps", return_value=(("Source default", ""),)):
+        with patch("tools.modem_capture.camera_source", return_value=source) as capture, \
+                patch("tools.modem_send_gui.enumerate_capture_fps", return_value=(("Source default", ""),)):
             grab = modem_camera_source("avfoundation:0", width=160)
             lum = grab()
         capture.assert_called_once_with(fps=None, width=160, spec="avfoundation:0", scale_flags="area")
@@ -39,7 +39,7 @@ class CaptureStartupTests(unittest.TestCase):
 
     def test_modem_camera_permission_diagnostic_is_retained(self):
         source = Mock(side_effect=RuntimeError("camera permission denied by AVFoundation"))
-        with patch("tools.v7_capture.camera_source", return_value=source):
+        with patch("tools.modem_capture.camera_source", return_value=source):
             grab = modem_camera_source("avfoundation:0", fps=60)
             with self.assertRaisesRegex(RuntimeError, "permission denied"):
                 grab()
@@ -47,8 +47,8 @@ class CaptureStartupTests(unittest.TestCase):
 
     def test_source_default_uses_reported_rate_instead_of_unsupported_30(self):
         source = Mock(return_value=np.zeros((8, 8, 3), np.uint8))
-        with patch("tools.v7_capture.camera_source", return_value=source) as capture, \
-                patch("tools.v7_send_gui.enumerate_capture_fps", return_value=(("Source default", ""), ("60 fps", "60"))):
+        with patch("tools.modem_capture.camera_source", return_value=source) as capture, \
+                patch("tools.modem_send_gui.enumerate_capture_fps", return_value=(("Source default", ""), ("60 fps", "60"))):
             grab = modem_camera_source("avfoundation:0")
             grab()
             grab.close()
@@ -57,8 +57,8 @@ class CaptureStartupTests(unittest.TestCase):
     def test_source_default_retries_avfoundation_driver_reported_rate(self):
         rejected = Mock(side_effect=RuntimeError("Selected framerate not supported\n1280x720@[59.940060 59.940060]fps"))
         working = Mock(return_value=np.zeros((8, 12, 3), np.uint8))
-        with patch("tools.v7_capture.camera_source", side_effect=(rejected, working)) as capture, \
-                patch("tools.v7_send_gui.enumerate_capture_fps", return_value=(("Source default", ""),)):
+        with patch("tools.modem_capture.camera_source", side_effect=(rejected, working)) as capture, \
+                patch("tools.modem_send_gui.enumerate_capture_fps", return_value=(("Source default", ""),)):
             grab = modem_camera_source("avfoundation:0")
             self.assertEqual(grab().shape, (8, 12))
             self.assertIs(grab.proc, working.proc)

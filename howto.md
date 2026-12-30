@@ -29,7 +29,7 @@ cd /Users/ben/PycharmProjects/VideoInterleaving   # CWD must be the repo root
 | `asciiweb` | ASCII over telnet + web | ports `2423`/`2424` (reserved) | lazy-imports only |
 | `local` | windowed GL playback | a window opens | lazy-imports only |
 | `scope` | XY audio oscilloscope art | scope / `http://127.0.0.1:8890/scope` | scope suite (audio rules!) |
-| `modem` | stereo audio image modem | WAV file or live window + JSON | `modem_tests/` + integration |
+| `modem` | pictures as sound, on one channel | WAV file or live window + JSON | `modem_tests/` + integration |
 
 ## web
 
@@ -104,25 +104,22 @@ cd /Users/ben/PycharmProjects/VideoInterleaving   # CWD must be the repo root
 
 ## modem (active work)
 
-One wire, one format (`WIRE`: 375–20250 Hz, 15.00 fps, full 2880-slot
-`color-dct` picture). No presets; the receiver reads the profile from the header.
+One sound, V8, on one channel ([docs/V8.md](docs/V8.md)); the other channel is for the
+soundtrack. Using it: [docs/MODEM_MODE.md](docs/MODEM_MODE.md).
 
 ```bash
-# fastest confidence check — no audio device needed:
-.venv/bin/python tools/bench_modem.py
-# fixed-pair WAV round trip:
-.venv/bin/python main.py --mode modem --modem-dir images_modem \
+# fixed-pair WAV round trip, no audio device needed:
+.venv/bin/python main.py --mode modem --dir images \
   --modem-pair 1,0 --modem-wav modem_test.wav --modem-frames 100
-.venv/bin/python utilities/modem_v3_check.py read --wav modem_test.wav
+./vi.modem-receive --read modem_test.wav --headless --save-dir decoded
 # live loop over BlackHole:
-.venv/bin/python utilities/modem_v3_check.py live-receive --device BlackHole --channels 1,2 --emulate clean
-.venv/bin/python main.py --mode modem --modem-dir images_modem \
-  --device BlackHole --modem-channels 1,2
-# sender without a bake:
-.venv/bin/python modem_screen.py --source test --frames 5 --write out.wav
+./vi.modem-receive --device "BlackHole 2ch"
+.venv/bin/python main.py --mode modem --dir images \
+  --device "BlackHole 2ch" --modem-channels 1,2
 ```
 
-- Needs `images_modem/` containing `modem.json` (see Bakes), else modem mode errors.
+- Reads the picture folders themselves; needs no bake.
+- The V8 library is built once per computer: `./scripts/build_v8.sh`.
 - Picture policy: never black — damaged frames show as-is, undecodable frames
   hold the last good one.
 - Test suites (run from root):
@@ -130,13 +127,8 @@ One wire, one format (`WIRE`: 375–20250 Hz, 15.00 fps, full 2880-slot
 ```bash
 .venv/bin/python -m unittest discover -s modem_tests -v
 .venv/bin/python -m unittest tests.test_modem_integration tests.test_lazy_imports -v
-.venv/bin/python -m unittest tests.test_eq_dispersion -v
 ```
 
-- Known failures, do not chase: `test_modem_screen` ffmpeg case (needs
-  ffmpeg/live capture; moot under the never-black policy), two
-  `test_pilot_continuity` drift steps (open wow/flutter work), one
-  `test_fit_allocation` expected-failure (`--allocation` vs spread wire).
 - `utilities/check_modem_setup.py` verifies modem imports/bindings without
   opening audio devices.
 
@@ -145,7 +137,6 @@ One wire, one format (`WIRE`: 375–20250 Hz, 15.00 fps, full 2880-slot
 | bake | make it with | consumed by |
 |---|---|---|
 | `*_xy/` scope geometry | `utilities/convert_to_xy.py -i ./images -o ./images_xy` | `--mode scope` (runtime never opens a photo) |
-| `*_modem/` DCT slabs + `modem.json` | `utilities/convert_to_modem_dct.py` | `--mode modem`, `modem_screen.py`, bench |
 | `images_sbs/` SBS JPEGs | (your SBS pipeline) | `web`, `local` |
 
 ## Troubleshooting
@@ -155,5 +146,5 @@ One wire, one format (`WIRE`: 375–20250 Hz, 15.00 fps, full 2880-slot
 | `require_ports()` exits / busy port | another mode (or run) holds it; scope is the only mode that binds nothing |
 | audio prompt hangs a test | scope test without tty/device — give `--device`, use BlackHole, or skip it |
 | sound from laptop speakers | something opened the default device — stop, switch to BlackHole 2ch |
-| modem mode errors on start | `images_modem/modem.json` missing — bake first |
+| modem mode errors on start | the V8 library is not built — `./scripts/build_v8.sh` |
 | `No module named animation_modem` | wrong CWD or wrong interpreter — root + `.venv/bin/python` |

@@ -1,5 +1,9 @@
 # Modem versions V1–V7 — a deep research trace
 
+> History, written in October 2026. V7 was removed in December 2026 (its last version is
+> tagged `v7-final`; the files named here are there). The modem now is
+> [V8](docs/V8.md).
+
 **Scope.** Every modem transport generation in this repository, from the first
 `transport.py` on 2026-09-09 to the current V7 tree on 2026-10-02, including
 versions and receiver families that exist only in history or on archived
@@ -49,7 +53,7 @@ Every version is one of two kinds of change:
 | **V4** | 2026-09-18 | `animation_modem/wavelet.py`, `engines.py` | Engine registry. One-level Haar DWT as an alternative source coder on the V3 wire. |
 | **V5** | 2026-09-18/19 | `animation_modem/wavelet.py` (CDF 9/7), `fec.py` | Two-level CDF 9/7 DWT + stereo-repetition protection. Plus a parked LDPC/mono path. |
 | **V6** | 2026-09-20 | `animation_modem/v6.py` | Returned to analog coefficients on a tape-band wire; 720-value *foundation* duplicated onto opposite channel, carrier and symbol. |
-| **V7** | 2026-09-20 → | `animation_modem/v7.py`, `v7_core.py`, `transport3.py` (pulse only) | New wire from spec: OFDM body + CRC-protected metadata symbol + timing tones + EOF marker; SoftCast gains, M/S precoding, Hadamard groups, tail-slice rotation; folds, mono wires, stereo slices. |
+| **V7** | 2026-09-20 → | `animation_modem/v7.py`, `resampling.py`, `transport3.py` (pulse only) | New wire from spec: OFDM body + CRC-protected metadata symbol + timing tones + EOF marker; SoftCast gains, M/S precoding, Hadamard groups, tail-slice rotation; folds, mono wires, stereo slices. |
 
 **What is true in the tree today.** V1–V6 are *gone*. `53cc384b` (2026-09-21,
 "Remove legacy modem transports and keep V7 core") deleted `transport.py`,
@@ -59,7 +63,7 @@ Every version is one of two kinds of change:
 What survives from earlier generations is deliberately tiny: the 16-bit
 biphase-mark pulse word in `animation_modem/transport3.py` (V3's acquisition
 geometry, reused verbatim by V7), the allocation/reconstruction algebra in
-`v7_core.py` (V2's `default_allocation` + channel-aware Wiener inverse), and the
+`resampling.py` (V2's `default_allocation` + channel-aware Wiener inverse), and the
 `imaging.py` profile registry.
 
 ---
@@ -147,7 +151,7 @@ These survived every generation and are still asserted by `AGENTS.md`:
    192-byte frame budget drove severe compression and frame-loss thresholds.
    VP8/JPEG 2000 solved a different problem from the intended analog wavelet
    transport."* (`MODEM_TODO.md` @ `4a672b07`)
-2. **Exactly one transform, applied at the source coder.** `v7_core.SourceCoder`
+2. **Exactly one transform, applied at the source coder.** `resampling.SourceCoder`
    documents the failure mode in its own docstring: a double transform smears
    energy from 0.1% of slots back across 100% of them, collapsing 39 dB clean
    PSNR to 8 dB at −45 dBFS noise versus 33 dB when transformed once.
@@ -165,7 +169,7 @@ These survived every generation and are still asserted by `AGENTS.md`:
    receiver unchanged in spirit.
 7. **The transport package never imports application code.** `animation_modem/`
    must stay independent of settings, renderers and audio devices; app code
-   (`modem_v7_display.py`, `tools/v7_live.py`) adapts it.
+   (`modem_app.py`, `tools/modem_live.py`) adapts it.
 
 ---
 
@@ -861,7 +865,7 @@ coefficients are never recovered by a mono sum** (pinned by
 
 Source canvas 80×96. V7 samples Y on a 96×80 grid, Cb/Cr on 48×40. The
 **transmitted** DCT corners are 48×40 Y + 24×20 each chroma = **2,880
-coefficients**, `dctn`/`idctn` with `norm='ortho'`, from `v7_core.SourceCoder`.
+coefficients**, `dctn`/`idctn` with `norm='ortho'`, from `resampling.SourceCoder`.
 
 Coefficients are ranked by a **frozen variance table**
 (`animation_modem/v7_model_tables.npz`, SHA-256 pinned to
@@ -1093,7 +1097,7 @@ compilation cannot stall capture. Defaults:
 
 | Endpoint | Default |
 |---|---|
-| Standalone sender `tools/v7_live.py` | coded M=500 fold, box, brightness 1.0, gamma 1.0, 1×, EOF, coded pilots |
+| Standalone sender `tools/modem_live.py` | coded M=500 fold, box, brightness 1.0, gamma 1.0, 1×, EOF, coded pilots |
 | Standalone receiver | matching coded M=500, EOF boundaries, tone-seeded pilot timing, baseline pulse timing, tone equalisation off, decode batch 1, history 1, tail memory on |
 | Application `main.py --mode modem` | stereo **Fold 500**: pinned Box model, coded pilots, EOF, 1× (`--modem-baseline` restores fold-off + nearest + steady pilots) |
 | GUI profiles | Aspect Fold 500 (default), Fold 500, and mono aspect-colour-500 / colour-500 |
@@ -1176,15 +1180,15 @@ before reopening; the reopened stream's negotiated rate is authoritative.
 | Surviving artefact | Origin | Why it survived |
 |---|---|---|
 | `animation_modem/transport3.py` | **V3** | V7's pulse acquisition. Docstring: "retains only that acquisition path and its pulse geometry; legacy V1-V6 packet encoders, OFDM decoders, and receiver state machines are intentionally gone." |
-| `v7_core.SourceCoder` | **V2** algebra, V7 geometry | `default_allocation` `1/(1+12·hypot)`, gains `sqrt(σ/mean σ)`, channel-aware Wiener, plus V7's grids/shapes truncation and the double-transform warning. |
-| `v7_core` `REFERENCE_RATE/SYNC_LEN/GUARD` | V3/V6 constants | 48000 / 288 / 32. |
+| `resampling.SourceCoder` | **V2** algebra, V7 geometry | `default_allocation` `1/(1+12·hypot)`, gains `sqrt(σ/mean σ)`, channel-aware Wiener, plus V7's grids/shapes truncation and the double-transform warning. |
+| `resampling` `REFERENCE_RATE/SYNC_LEN/GUARD` | V3/V6 constants | 48000 / 288 / 32. |
 | `animation_modem/imaging.py` `PROFILES` | **V2** | `color-dct`, `lean-dct` (plus the wavelet names' descendants). |
 | `animation_modem/timing.py` | **V2/V3** | `expand_timestamp`, `TimingStats`, `PresentationBuffer`, `ProgressSummary` — plus a vestigial `tiers` counter, the only surviving trace of the named tier ladder. |
 | `animation_modem/impairments.py` | V2→V6 | `clean` / `mild` / `rough` / `hostile` presets, still used by V7 torture tests. |
 | `animation_modem/audio_common.py`, `playback.py` | V2→V6 | PCM/device plumbing and scheduled playback, carried forward for V7. |
 | `animation_modem/perceptual_resize.py`, `imaging.py` | V7 / V2 | Source preparation; `imaging.PROFILES` still carries `color-dct` / `lean-dct`. |
 | `v7_fold.py`, `v7_coded_pilot.py`, `v7_fold_table_500.json` | **V7** | Fold tables and coded pilot status. |
-| `modem_v7_display.py`, `tools/v7_live.py` | **V7** | Application adapter and standalone sender/receiver. |
+| `modem_app.py`, `tools/modem_live.py` | **V7** | Application adapter and standalone sender/receiver. |
 | `docs/transport_v7_spec.md` | **V7** | Current-state spec (its §11/§12 hold *planned* work, not shipped behaviour). |
 
 **Gone from `animation_modem/`:** `transport.py`, `transport2.py`, `core.py`,
@@ -1235,7 +1239,7 @@ Caveats on the numbers quoted here:
 - `modem_tests` passed **217 tests and `test_modem_v7` 13 tests on 2026-09-27**
   per `docs/transport_v7_spec.md` §9 — a dated snapshot. The suite has grown
   since (`modem_tests/` now holds 51 files including `test_v7_slices.py` and
-  `test_v7_send_gui.py`), so that count is stale by construction.
+  `test_send_gui.py`), so that count is stale by construction.
 - **No real tape or deck has been validated at any version.** This is stated in
   `AGENTS.md`, `MODEM_TODO.md`, `docs/transport_v7_spec.md` §1, and the
   standalone spec's closing paragraph. Every "tape" number in this document is a
@@ -1468,7 +1472,7 @@ and the tape-ordered path for the low-carrier/interleaved candidate.
 
 ### 15.6 V7 — the pipeline rebuilt around `[C][D][E]`
 
-**Encode.** `[A]` is `v7_core.SourceCoder` (DCT + allocation, unchanged in
+**Encode.** `[A]` is `resampling.SourceCoder` (DCT + allocation, unchanged in
 spirit from V2). `[B]` adds rank gating and a mean removal. `[C]` is the rank
 table with tail rotation. `[D]` adds Hadamard spreading and M/S.
 
@@ -1611,7 +1615,7 @@ notch in 1.5–3.4 kHz would erase the head on every packet permanently.
 **(4) V2/V3 input conditioning highpass.** V2's automatic receiver fell back to
 a zero-phase high-pass when search failed; `core._conditioning_filter` was a
 Butterworth-4 highpass. V7 has only the bounded autoleveler
-(`v7_live_input._update_level`, gain 0.5–32×). Tape rumble and DC below the
+(`live_input._update_level`, gain 0.5–32×). Tape rumble and DC below the
 1.5 kHz lowest carrier can trip the Schmitt edge detector, and nothing removes
 them before header search.
 
@@ -1656,7 +1660,7 @@ perceptual or wavelet source coder, the registry pattern is the missing piece.
   .15 and non-head luma .45 / chroma .60: byte-for-byte V6's `recovery_floor`.
 - **V2's allocation algebra** — `default_allocation`, unit-mean-square gains,
   channel-aware Wiener de-bias and the DC-rescue rule all live in
-  `v7_core.SourceCoder`.
+  `resampling.SourceCoder`.
 - **V3's acquisition geometry** — biphase word, Schmitt edges, preamble on both
   channels, up-and-down normalisation.
 - **Identity discipline** — CRC-protected self-description, loud cross-version

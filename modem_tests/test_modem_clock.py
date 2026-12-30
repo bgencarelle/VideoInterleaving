@@ -1,4 +1,4 @@
-"""Regression checks for the V7 sender's legacy clock selection edges."""
+"""Regression checks for the sender's clock selection edges."""
 import contextlib
 import io
 import sys
@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 import index_calculator
-from modem_v7_display import _open_midi_input
+from modem_app import _open_midi_input
 
 
 class ModemClockTests(unittest.TestCase):

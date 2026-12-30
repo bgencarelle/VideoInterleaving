@@ -27,7 +27,7 @@ def numbers():
     head = np.zeros(HEADER)
     head[16:272] = T3.profile_preamble(T3.V8_MODE)
     head = fftconvolve(head, firwin(63, 14000, fs=48000, window=('kaiser', 8.6)), 'same')
-    head *= T3.HEADER_ARRIVAL_PEAK/np.abs(head).max()      # as loud as V7's
+    head *= T3.HEADER_ARRIVAL_PEAK/np.abs(head).max()      # as loud as the pulse word
     return b''.join(np.asarray(part, '<f4').tobytes()
                     for part in (turn.real, turn.imag, head))
 

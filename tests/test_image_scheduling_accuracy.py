@@ -3,7 +3,7 @@ import threading
 import unittest
 
 from image_loader import FIFOImageBuffer
-from modem_v7_display import PicturesAhead
+from modem_app import PicturesAhead
 
 
 class ImageSelectionTests(unittest.TestCase):

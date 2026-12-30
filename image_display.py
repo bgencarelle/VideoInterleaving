@@ -127,7 +127,7 @@ def next_picture(index, prev, count):
 
 
 class NumberedPicture:
-    """The V7 sender's picture source: a picture and its number, as one record.
+    """The live sender's picture source: a picture and its number, as one record.
 
     Each loop the picture for the next loop's time is loaded, by the same
     clock the receiver works from. Number, time and layers are kept together
@@ -458,7 +458,7 @@ def run_display(clock_source=CLOCK_MODE):
             if not is_headless and glfw:
                 register_callbacks(window, state)
 
-    # The V7 sender takes the CPU composite at source size, so nothing would
+    # The live sender takes the CPU composite at source size, so nothing would
     # ever read a GL frame drawn for it: no uploads, no draw.
     draws_gl = has_gl and not is_local_frame_source
     if is_local_frame_source or not has_gl:
@@ -755,7 +755,7 @@ def run_display(clock_source=CLOCK_MODE):
         return index_calculator.calculate_free_clock_index(
             png_paths_len, PINGPONG, at_time_ns=at_ns, publish=False)[0]
 
-    # The V7 sender's pictures do not go through the FIFO: its nearest-match
+    # The live sender's pictures do not go through the FIFO: its nearest-match
     # stand-in is right for a screen, but would send a picture under another
     # picture's number.
     numbered = NumberedPicture(
@@ -965,7 +965,7 @@ def run_display(clock_source=CLOCK_MODE):
                     main_texture, float_texture, BACKGROUND_COLOR,
                     main_is_sbs=cur_m_sbs, float_is_sbs=cur_f_sbs
                 )
-            # The V7 sender's frame, once per loop.
+            # The live sender's frame, once per loop.
             if (numbered is not None and has_gl
                     and not isinstance(numbered.layers[0], (str, dict, type(None)))):
                 main_layer, float_layer, main_sbs, float_sbs = numbered.layers

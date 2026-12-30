@@ -14,8 +14,8 @@ toolbox's recordings (GPL; fetched into tmp/, never committed), where RAW-Bench
 uses other collections; the equaliser is close to theirs, not the same.
 
     .venv/bin/python tools/audio_damage.py fetch          # the recordings, once
-    .venv/bin/python tools/audio_damage.py run --profile v8-mono --out tmp/damage/new
-    .venv/bin/python tools/audio_damage.py run --profile v8-mono --tree ../old --out tmp/damage/old
+    .venv/bin/python tools/audio_damage.py run --out tmp/damage/new
+    .venv/bin/python tools/audio_damage.py run --tree ../old --out tmp/damage/old
     .venv/bin/python tools/audio_damage.py compare Old=tmp/damage/old New=tmp/damage/new
 
 ``run`` sends 24 pictures as one stream through the real sender, damages the
@@ -26,6 +26,7 @@ and writes labelled picture sheets: look at those first, the numbers second.
 import argparse
 import contextlib
 import hashlib
+import importlib
 import io
 import itertools
 import os
@@ -380,17 +381,21 @@ def _film(source, path):
         input=b''.join(source[i].tobytes() for i in order))
 
 
+def _live_name(tree):
+    """The live sender and receiver were tools/v7_live.py up to V8 version 13."""
+    return 'modem_live' if (Path(tree)/'tools/modem_live.py').exists() else 'v7_live'
+
+
 def _live(args):
     tree = str(Path(args.tree).resolve() if args.tree else ROOT)
     sys.path.insert(0, tree)
     os.chdir(tree)
-    from tools import v7_live
-    return v7_live
+    return importlib.import_module(f'tools.{_live_name(tree)}')
 
 
 def _send(args, out):
     tree = str(Path(args.tree).resolve() if args.tree else ROOT)
-    subprocess.run([sys.executable, f'{tree}/tools/v7_live.py', 'send', '--profile',
+    subprocess.run([sys.executable, f'{tree}/tools/{_live_name(tree)}.py', 'send', '--profile',
                     args.profile, '--source', 'video', '--video', str(out/'film.mkv'),
                     '--frames', str(COUNT+2*SIDE), '--write', str(out/'sent.wav')],
                    cwd=tree, check=True, stdout=subprocess.DEVNULL)
@@ -584,7 +589,8 @@ def main(argv=None):
     commands.add_parser('fetch').set_defaults(function=fetch)
     p = commands.add_parser('run')
     p.set_defaults(function=run)
-    p.add_argument('--profile', required=True, help='as for tools/v7_live.py send')
+    p.add_argument('--profile', default='v8-mono',
+                   help='as for the sender of an older --tree')
     p.add_argument('--out', required=True)
     p.add_argument('--tree', help='another checkout to test')
     p.add_argument('--only', default='', help='only damage with this in its name')

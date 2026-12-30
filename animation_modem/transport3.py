@@ -1,45 +1,40 @@
-"""V7 pulse acquisition compatibility module.
+"""The pulse header at the start of every packet: finding it by counting edges.
 
-The V7 wire uses the established edge-counted preamble.  This module retains
-only that acquisition path and its pulse geometry; legacy V1-V6 packet
-encoders, OFDM decoders, and receiver state machines are intentionally gone.
+The word of pulses says where a packet starts, how fast it plays, which way
+round, and what kind of packet it is.
 """
 import math
 
 import numpy as np
 from numba import njit
 
-from .v7_core import _sample_at
+from .resampling import _sample_at
 
 SYNC_LEN = 288
 HALF = 8
 PREAMBLE_BITS = (0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0, 0)
-ADAPTIVE_MONO_MODE = 2
-ADAPTIVE_STEREO_MODE = 4  # reuses the retired MONO_500 wire identity
-ADAPTIVE_NESTED_MODE = ADAPTIVE_MONO_MODE  # compatibility alias
-V8_MODE = 6  # V8 mono picture packets (docs/V8.md)
+V8_MODE = 6  # the packets sent and read here (docs/V8.md)
 PREAMBLE_AMPLITUDE = 0.55
 SHORT, LONG = HALF, 2 * HALF
 EDGE_HYSTERESIS = 0.2
 # The header's peak as it reaches the detector: the sender sends it near
-# full scale and the live leveler restores it to this (v7_live_input).
+# full scale and the live leveler restores it to this (live_input).
 # The Schmitt band is EDGE_HYSTERESIS of it.
 HEADER_ARRIVAL_PEAK = 10**(-1/20)
 
-# Seven coded-profile IDs use constant-weight biphase words. ID 4's former
-# MONO_500 meaning is retired and reused for adaptive nested stereo. Every
-# word keeps the same first/last edge and the same edge count, so pulse timing
-# geometry is unchanged; the interval pattern carries the profile ID.  ID 1 is
-# the historical V7 word (Fold-500), preserving its existing pulse signature.
+# Every word has the same first and last edge and the same number of edges, so
+# all give the same timing; which intervals are long says what the packet is.
+# 0 to 5 are the packets of version 7, which this version cannot read. Their
+# words stay: a tape of them is recognised, and none of it is played as sound.
 # Words have minimum Hamming distance six after short/long interval parsing.
 PROFILE_PREAMBLE_BITS = {
-    0: (0, 1, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0),  # Fold-off / aspect-fold-500
-    1: PREAMBLE_BITS,                                        # Fold-500
-    ADAPTIVE_MONO_MODE: (0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0),  # adaptive nested mono
-    3: (0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0),  # Mono-off / aspect-mono-500
-    ADAPTIVE_STEREO_MODE: (0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0),  # adaptive nested stereo; retired MONO_500 ID
-    5: (0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0),  # Mono-1000
-    V8_MODE: (0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0),  # V8 mono
+    0: (0, 1, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0),
+    1: PREAMBLE_BITS,
+    2: (0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 1, 0),
+    3: (0, 1, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 0),
+    4: (0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0),
+    5: (0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0),
+    V8_MODE: (0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0),
 }
 
 
@@ -59,12 +54,6 @@ def _biphase(bits=PREAMBLE_BITS, half=HALF, amplitude=PREAMBLE_AMPLITUDE):
 PREAMBLE = _biphase()
 NOMINAL_EDGES = np.flatnonzero(np.diff(np.signbit(PREAMBLE)))
 NOMINAL_SPAN = float(NOMINAL_EDGES[-1] - NOMINAL_EDGES[0])
-NOMINAL_GAPS = np.diff(NOMINAL_EDGES).astype(float)
-REVERSED_PREAMBLE = PREAMBLE[::-1].copy()
-REVERSED_EDGES = np.flatnonzero(np.diff(np.signbit(REVERSED_PREAMBLE)))
-REVERSED_SPAN = float(REVERSED_EDGES[-1] - REVERSED_EDGES[0])
-REVERSED_GAPS = np.diff(REVERSED_EDGES).astype(float)
-MIN_RUN = len(NOMINAL_GAPS) - 4
 
 
 def profile_preamble(profile_code):
@@ -112,31 +101,6 @@ def edge_intervals(samples, hysteresis=EDGE_HYSTERESIS * HEADER_ARRIVAL_PEAK):
         return np.empty(0, int)
     changes = np.flatnonzero(np.diff(state[live]))
     return live[changes + 1]
-
-
-def _runs(gaps, tolerance=0.28):
-    out = []
-    start = 0
-    n = len(gaps)
-    while start < n:
-        unit = float(np.min(gaps[start:start + MIN_RUN])) if start < n else 0.0
-        if unit <= 0:
-            start += 1
-            continue
-        end = start
-        while end < n:
-            gap = gaps[end]
-            near_short = abs(gap - unit) <= tolerance * unit
-            near_long = abs(gap - 2 * unit) <= tolerance * 2 * unit
-            if not (near_short or near_long):
-                break
-            end += 1
-        if end - start >= MIN_RUN:
-            out.append((start, end, unit))
-            start = end
-        else:
-            start += 1
-    return out
 
 
 @njit(cache=True, fastmath=False)
@@ -299,7 +263,7 @@ def _measure_pulse_profiles(samples, min_scale, max_scale, match_both,
 def measure_pulses(samples, min_scale=0.5, max_scale=4.0):
     """Acquire one pulse word as ``(position, scale, confidence)``.
 
-    This is the designated V7 timing path: edge/pulse counted, not FFT
+    This is the designated timing path: edge/pulse counted, not FFT
     correlated.  The returned scale is relative to the reference preamble.
     Edge finding and word matching run compiled; measure_pulses_numpy is the
     reference implementation.
@@ -376,7 +340,8 @@ def measure_pulses_profile_both(samples, min_scale=0.5, max_scale=4.0,
 
 
 def measure_pulses_numpy(samples, min_scale=0.5, max_scale=4.0):
-    """Reference edge/word search for measure_pulses."""
+    """Reference edge/word search for measure_pulses, V8's word only."""
+    word_index = int(np.flatnonzero(_PROFILE_CODES == V8_MODE)[0])
     samples = np.asarray(samples)
     edges = edge_intervals(samples)
     count = len(NOMINAL_EDGES)
@@ -389,11 +354,11 @@ def measure_pulses_numpy(samples, min_scale=0.5, max_scale=4.0):
     words = np.lib.stride_tricks.sliding_window_view(positions, count)
     scales = (words[:, -1] - words[:, 0]) / NOMINAL_SPAN
     valid = (scales >= 0.98 * min_scale) & (scales <= 1.02 * max_scale)
-    expected = NOMINAL_GAPS[None, :] * scales[:, None]
+    expected = _PROFILE_GAPS[word_index][None, :] * scales[:, None]
     valid &= np.all(
         np.abs(np.diff(words, axis=1) - expected)
         <= np.maximum(1.2, 0.45 * expected), axis=1)
-    return _fit_pulse_words(samples, words[valid], _FIT_NOMINAL)
+    return _fit_pulse_words(samples, words[valid], _PROFILE_NOMINAL[word_index])
 
 
 def warmup_pulse_kernels():
@@ -405,7 +370,11 @@ def warmup_pulse_kernels():
 
 def measure_pulses_both_numpy(samples, min_scale=0.5, max_scale=4.0,
                               direction='auto'):
-    """Reference implementation for bidirectional pulse acquisition."""
+    """Reference implementation for bidirectional pulse acquisition, V8's
+    word only."""
+    word_index = int(np.flatnonzero(_PROFILE_CODES == V8_MODE)[0])
+    gaps, reversed_gaps = (_PROFILE_GAPS[word_index],
+                           _PROFILE_REVERSED_GAPS[word_index])
     if direction not in ('auto', 'forward', 'reverse'):
         raise ValueError(f'unknown pulse direction {direction!r}')
     samples = np.asarray(samples)
@@ -424,15 +393,15 @@ def measure_pulses_both_numpy(samples, min_scale=0.5, max_scale=4.0,
     allowed = (scales >= .98*min_scale) & (scales <= 1.02*max_scale)
     observed = np.diff(words, axis=1)
     forward = allowed & np.all(
-        np.abs(observed-NOMINAL_GAPS[None, :]*scales[:, None]) <=
-        np.maximum(1.2, .45*NOMINAL_GAPS[None, :]*scales[:, None]), axis=1)
+        np.abs(observed-gaps[None, :]*scales[:, None]) <=
+        np.maximum(1.2, .45*gaps[None, :]*scales[:, None]), axis=1)
     reverse = allowed & np.all(
-        np.abs(observed-REVERSED_GAPS[None, :]*scales[:, None]) <=
-        np.maximum(1.2, .45*REVERSED_GAPS[None, :]*scales[:, None]), axis=1)
+        np.abs(observed-reversed_gaps[None, :]*scales[:, None]) <=
+        np.maximum(1.2, .45*reversed_gaps[None, :]*scales[:, None]), axis=1)
     candidates = []
     for way, mask, nominal in (
-            (1, forward & ~reverse, _FIT_NOMINAL),
-            (-1, reverse & ~forward, _FIT_REVERSED_NOMINAL)):
+            (1, forward & ~reverse, _PROFILE_NOMINAL[word_index]),
+            (-1, reverse & ~forward, _PROFILE_REVERSED_NOMINAL[word_index])):
         if direction == 'forward' and way != 1:
             continue
         if direction == 'reverse' and way != -1:
@@ -470,10 +439,6 @@ def _fit_pulse_word(word, nominal):
         sq += error*error
     residual = math.sqrt(sq/count)
     return position, scale, max(0.0, 1-residual/(SHORT*scale))
-
-
-_FIT_NOMINAL = NOMINAL_EDGES.astype(float) + 0.5
-_FIT_REVERSED_NOMINAL = REVERSED_EDGES.astype(float) + 0.5
 
 
 def _fit_pulse_words(samples, words, nominal):

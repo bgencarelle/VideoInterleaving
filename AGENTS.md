@@ -7,13 +7,14 @@
 - `main.py --mode` runs one standalone mode (`web`, `ascii`, `asciiweb`, `local`,
   `scope`, or `modem`). Keep mode-specific changes in that mode unless the task
   explicitly crosses boundaries.
-- The baked application modem (`main.py --mode modem`) and standalone V7 live
-  sender/receiver (`tools/v7_live.py`, `vi.modem-*`) are different pipelines.
-  Read `docs/MODEM_MODE.md` for the baked mode and
-  `docs/transport_v7_spec.md` for V7 wire/live behavior.
-- V8 (`--profile v8-mono`) is a separate wire beside V7: Rust and C in
-  `native/v8/`, bound by `animation_modem/v8.py`. Read `docs/V8.md`. Rebuild
-  with `./scripts/build_v8.sh --no-pull`; every packet is a complete picture.
+- The modem sends pictures as sound, on one channel, in one format: V8, Rust and
+  C in `native/v8/`, bound by `animation_modem/v8.py`. Read `docs/V8.md` (the
+  sound) and `docs/MODEM_MODE.md` (using it). Rebuild with
+  `./scripts/build_v8.sh --no-pull`; every packet is a complete picture.
+  `main.py --mode modem` and the live sender (`tools/modem_live.py`,
+  `vi.modem-*`) share one encoder, `tools/v8_sender.py`.
+- V7, the format before it, was removed; the last version with it is tagged
+  `v7-final`. Do not bring its code back. The sound guard still recognises it.
 - `animation_modem/` is a transport package: do not add imports from app UI,
   settings, or status modules.
 - `main.py` parses CLI arguments at module import and may exit. Tests importing
@@ -43,10 +44,9 @@
 - No `pyproject.toml`, formatter, linter, or type checker is configured.
 - Put generated measurements, screenshots, and temporary scripts in repo-local
   `tmp/`; it is gitignored. Never commit generated bakes (`*_xy/`, `*_modem/`).
-- Baked-source `main.py --mode scope` requires an XY bake; `--scope-source images`
-  uses runtime thumbnails instead. The baked modem mode requires a modem bake
-  with `modem.json`. Use `utilities/convert_to_xy.py` and
-  `utilities/convert_to_modem_dct.py` for the respective bakes.
+- Baked-source `main.py --mode scope` requires an XY bake
+  (`utilities/convert_to_xy.py`); `--scope-source images` uses runtime
+  thumbnails instead. Modem mode reads the picture folders and has no bake.
 
 ## Existing audio validation tooling
 
@@ -98,16 +98,15 @@
 
 ## Modem invariants
 
-- V7 timing acquisition is edge/pulse-counted through
+- Timing acquisition is edge/pulse-counted through
   `animation_modem/transport3.py::measure_pulses`; preserve it rather than
-  replacing it with FFT correlation. V7 packets use EOF framing by default.
-- Fold-500 carries stereo M/S data. A single raw M/S leg is not ordinary mono;
-  preserve the stereo interpretation during dropout or recovery handling.
+  replacing it with correlation. The header is also the level guide. Never give
+  its samples to data. Packets end at their end mark.
+- 4:3 is the shape to tune for; keep the code that sends other shapes.
 - On damage, display a partially decoded frame as-is; if a frame cannot be
   decoded, hold the last good frame. Do not add a black-frame fallback.
-- Analog tape is the target medium, but synthetic channels are not tape
-  validation. Keep wire/decode design deterministic and validate real tape on
-  hardware; see `docs/transport_v7_spec.md`.
+- Robustness against every kind of damage is the goal, not one medium. Keep
+  wire/decode design deterministic; simulated damage is not tape validation.
 
 ## Tests and audio safety
 
@@ -121,26 +120,18 @@ Run from the repository root:
 ```
 
 The last line is local mode end to end (under Xvfb): the window, and which
-pictures the V7 sender gets from it and how often. Run it after any change to
+pictures the modem sender gets from it and how often. Run it after any change to
 `image_display.py`, `renderer.py`, `cpu_composite.py` or the frame bridge.
 
-How pictures come through damaged sound is compared with one tool for V7 and V8,
+How pictures come through damaged sound is compared with one tool,
 `tools/audio_damage.py` (published test suites; its docstring says how). Look at
 its picture sheets before the numbers. Do not write other damage mixes for that;
-`tools/v7_torture_matrix.py` only feeds functional tests such as the sound guard's.
-
-`research_tests/` covers experiments and benches under `tools/` that neither
-the application nor the live sender/receiver runs. It takes about as long as
-the rest of the modem suite, so run it only when changing those tools:
-
-```bash
-.venv/bin/python -m unittest discover -s research_tests -t . -v
-```
+`tools/modem_torture_matrix.py` only feeds functional tests such as the sound guard's.
 
 Run a focused modem test, for example:
 
 ```bash
-.venv/bin/python -m unittest modem_tests.test_v7_live_input -v
+.venv/bin/python -m unittest modem_tests.test_live_input -v
 ```
 
 Do not blanket-discover `tests/`: it also contains interactive scope inspection
@@ -152,35 +143,14 @@ explicitly verified virtual/loopback route, never physical speakers.
 
 ## Compiled arithmetic (standing rule)
 
-Per-packet and per-frame arithmetic in the V7 fold and nested-fold code is
-written as numba kernels (`@njit(cache=True)`), not as numpy or scipy
-expressions, and new work in this area uses nothing else. Favour compiled
-code for everything that runs per packet.
+Whatever runs per packet or per frame in the modem is compiled: Rust or C in
+`native/v8/`, or a numba kernel (`@njit(cache=True)`), not a numpy or scipy
+expression. The receiver has to run on a Raspberry Pi 4.
 
-- Kernels live in `tools/v7_sk_fold.py`. `test_modem_v7/nested_fold.py`
-  holds tables, state and decisions and calls kernels; it does no array
-  arithmetic of its own.
-- numpy arrays remain the containers kernels take and return. Convert once,
-  at table load or codec set-up (`_f8`, `np.ascontiguousarray`), never per
-  packet.
-- numpy is acceptable only for one-time set-up: loading tables, slicing a
-  stock model, building constant matrices.
-- A rewrite into kernels must be shown to change nothing: compare live
-  decodes before and after, on more than one picture and with smoothing
-  both on and off.
-- Downscale kernels (`dct_kernels/`): a kernel's per-frame `post` step calls
-  compiled routines in `animation_modem/v7_kernel_solve.py` (or the
-  `KernelContext` helpers `project`, `reduce`, `source_range`, `tame`, which
-  do). Only what is built once per setting (a gain window, a model matrix)
-  may use numpy or scipy.
+- numpy arrays remain the containers kernels take and return. numpy and scipy
+  are for one-time set-up: tables, filters, constant matrices.
+- A rewrite must be shown to change nothing: compare live decodes before and
+  after, on more than one picture.
 - Compiled means faster, not just "not numpy". Measure before and after.
-  Two per-frame steps stay on library code because the compiled version was
-  measured slower: `clip_aware_luma` (scipy's FFT-based DCT, ten rounds a
-  frame, about three times faster than a compiled matrix transform) and the
-  gamma power on float frames (numpy's vectorised power). Replace them only
-  with something measured faster.
-- Kernels that multiply matrices: `v7_source_dct._separable` avoids BLAS on
-  purpose (its docstring: BLAS worker threads were seen to spin and cost 3-4x
-  the useful CPU on a two-core host). The nested smoothing and the kernel
-  solves use `np.dot` inside numba, which is BLAS; on the development sandbox
-  that burned no extra CPU, but it has not been measured on the target Mac.
+- BLAS inside a kernel (`np.dot`) brings worker threads that were seen to spin
+  on a two-core host; `tools/modem_runtime.py` limits them to one.

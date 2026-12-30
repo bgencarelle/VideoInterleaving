@@ -1,5 +1,5 @@
 """Local mode end to end, under Xvfb and Mesa software rendering: the window's
-GL picture, and the pictures it hands the V7 sender (which, and how often).
+GL picture, and the pictures it hands the modem sender (which, and how often).
 
 Run with: .venv/bin/python -m unittest tests.test_local_gl_smoke -v
 """
@@ -102,7 +102,7 @@ class LocalGLSmokeTests(unittest.TestCase):
         self.assertGreater(report["window_contrast"], 1.0, report)
         self.assertEqual(report["cpu_composite"], 0, report)
 
-    def test_the_v7_sender_gets_the_right_pictures_at_the_rate_it_asked(self):
+    def test_the_sender_gets_the_right_pictures_at_the_rate_it_asked(self):
         report, got = self._run()
         self.assertTrue(report["offscreen_target"], report)
         self.assertEqual(report["bridge_frame_shape"], [120, 80, 3], report)
@@ -118,7 +118,7 @@ class LocalGLSmokeTests(unittest.TestCase):
         self._assert_numbered(got)
 
     def test_every_picture_carries_its_own_number_at_the_packet_rate(self):
-        """V7 takes 12.245 pictures/s from a 30/s loop: it steps two or three
+        """The modem takes 12.245 pictures/s from a 30/s loop: it steps two or three
         pictures at a time, where a stand-in under the wanted number shows."""
         report, got = self._run(fps=48000/3920)
         self.assertGreater(len(got["indices"]), 20, report)

@@ -1,6 +1,6 @@
 """Optional GLFW/ModernGL live tuner for scope mode.
 
-The layout and interaction model follow the V7 receiver GUI, but this module
+The layout and interaction model follow the modem receiver GUI, but this module
 owns only scope controls and the scope trace preview.  Graphics dependencies
 are imported when the GUI is constructed, so ordinary/headless scope startup
 does not depend on them.

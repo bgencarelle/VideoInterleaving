@@ -55,14 +55,12 @@ Options:
 .venv/bin/python main.py --mode ascii    --bake-dir images_bakes
 .venv/bin/python main.py --mode asciiweb --bake-dir images_bakes
 .venv/bin/python main.py --mode scope    --bake-dir images_bakes --device null
-.venv/bin/python main.py --mode modem    --bake-dir images_bakes \
-    --modem-clock 255 --modem-pair 0,0 --modem-frames 30 --modem-wav output.wav
 ```
 
-`--bake-dir` selects its own source: omit `--dir`, `--xy-dir`, `--modem-dir` and
-runtime-image source flags. Original direct-image and standalone XY/modem CLI
-paths remain available. Modem uses the existing application V7 controls; the
-separate standalone V7 sender/receiver is unaffected.
+`--bake-dir` selects its own source: omit `--dir`, `--xy-dir` and
+runtime-image source flags. Original direct-image and standalone XY CLI
+paths remain available. `--mode modem` reads the picture folders themselves and
+has no bake; the modem figures below are from when it had one.
 
 ## Runtime work
 
@@ -169,7 +167,7 @@ views stay valid after their library closes.
 
 The required broader `modem_tests` discovery was also run: **1,072 tests in
 196 seconds; 118 errors and two failures**. The errors are experimental
-`test_v7_analog_frame` cases whose `matched_viewer` kernel lacks profile defaults
+`test_v7_analog_frame` cases (V7, since removed) whose `matched_viewer` kernel lacks profile defaults
 for `aspect-fold-500` / `aspect-mono-500`. The two failures are existing slice
 tests (error-message precedence and a reconstruction threshold). Representative
 analog and both slice failures reproduced with every module changed by the

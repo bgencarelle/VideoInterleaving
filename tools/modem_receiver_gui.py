@@ -1,0 +1,2883 @@
+"""Interactive, unstarted configuration and live monitor for the receiver.
+
+The interface is a thin GLFW/ModernGL shell around the existing receiver CLI
+parser and `run_receive` path. It does not open an input stream until Start is
+pressed, and it reads decoded pictures from the receiver's latest-frame mailbox.
+"""
+import argparse
+from fractions import Fraction
+import ast
+import contextlib
+from dataclasses import dataclass
+from functools import lru_cache
+import io
+import json
+import os
+from pathlib import Path
+import queue
+import sys
+import threading
+import time
+import traceback
+from collections import deque
+
+import numpy as np
+from PIL import Image, ImageDraw, ImageFont
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.modem_gl_viewer import (FRAGMENT_SHADER, VERTEX_SHADER,
+                                   PictureRenderer, _diagnostic_image,
+                                   fit_viewport, whole_pixels)
+
+
+ROW_HEIGHT = 34
+HEADER_HEIGHT = 26
+GUTTER = 14
+# Settings sit on a grid of equal cells; a line holds as many as fit.
+CELL_MIN_WIDTH = 300
+CELL_GAP = 8
+TOOLBAR_HEIGHT = 54
+INFO_PANEL_FRACTION = 0.40
+COMPACT_INFO_PANEL_FRACTION = 0.46
+NARROW_INFO_PANEL_FRACTION = 0.55
+INFO_REFRESH_SECONDS = 0.2
+FOOTER_REFRESH_SECONDS = 0.5
+QUIET_WAIT_SECONDS = 0.5
+RESOURCE_REFRESH_SECONDS = 1.0
+DEVICE_REFRESH_SECONDS = 3.0
+FULLSCREEN_TOOLBAR_HIDE_SECONDS = 2.0
+FULLSCREEN_TOOLBAR_EDGE = 14
+# Image only fills the window when it is within this much of the picture's
+# shape (the operating system rounds a locked window to whole pixels).
+IMAGE_ONLY_SNAP = 0.02
+RECEIVER_PREFERENCES_PATH = (
+    Path.home()/'.config'/'modemTest'/'modem_receiver_gui.json')
+# The same file under its name before V7 was removed: read when there is no new one.
+OLD_PREFERENCES_NAME = 'v7_receiver_gui.json'
+# Version 2 goes with the sender window's move to V8: settings saved before it
+# are dropped once. What the sound is wired to and how loud it plays are kept.
+RECEIVER_PREFERENCES_VERSION = 2
+KEPT_BY_RESET = ('input_device', 'output_device', 'channels', 'audio_volume',
+                 'audio_muted')
+
+
+def _shader_for_context(source, use_gles):
+    """Adapt the viewer's GLSL 3.30 shaders to GLSL ES 3.00 when needed."""
+    if not use_gles:
+        return source
+    version = '#version 300 es\nprecision highp float;\nprecision highp int;'
+    return source.replace('#version 330', version, 1)
+
+
+def _create_graphics_context(glfw, moderngl, wayland=None):
+    """Try a Wayland-friendly GLES/EGL context, with desktop GL fallback."""
+    if wayland is None:
+        wayland = bool(os.environ.get('WAYLAND_DISPLAY') or
+                       os.environ.get('XDG_SESSION_TYPE', '').lower() ==
+                       'wayland')
+    apis = (('gles', 'opengl') if wayland else ('opengl', 'gles'))
+    failures = []
+    window_size = (960, 720)
+    get_monitor = getattr(glfw, 'get_primary_monitor', None)
+    get_video_mode = getattr(glfw, 'get_video_mode', None)
+    get_workarea = getattr(glfw, 'get_monitor_workarea', None)
+    if get_monitor is not None:
+        try:
+            monitor = get_monitor()
+            area = (get_workarea(monitor)
+                    if monitor is not None and get_workarea is not None else
+                    None)
+            if area is not None:
+                _x, _y, available_width, available_height = area
+                window_size = (
+                    max(320, min(window_size[0], int(available_width)-32)),
+                    max(240, min(window_size[1], int(available_height)-80)))
+            elif get_video_mode is not None and monitor is not None:
+                mode = get_video_mode(monitor)
+                if mode is not None:
+                    window_size = (
+                        max(320, min(window_size[0],
+                                     int(mode.size.width)-32)),
+                        max(240, min(window_size[1],
+                                     int(mode.size.height)-80)))
+        except Exception:
+            pass
+    for api in apis:
+        gles = api == 'gles'
+        glfw.default_window_hints()
+        if gles:
+            glfw.window_hint(glfw.CLIENT_API, glfw.OPENGL_ES_API)
+            glfw.window_hint(glfw.CONTEXT_CREATION_API, glfw.EGL_CONTEXT_API)
+            glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
+            glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 0)
+            require = 300
+        else:
+            glfw.window_hint(glfw.CLIENT_API, glfw.OPENGL_API)
+            glfw.window_hint(glfw.CONTEXT_VERSION_MAJOR, 3)
+            glfw.window_hint(glfw.CONTEXT_VERSION_MINOR, 3)
+            glfw.window_hint(glfw.OPENGL_PROFILE, glfw.OPENGL_CORE_PROFILE)
+            glfw.window_hint(glfw.OPENGL_FORWARD_COMPAT, glfw.TRUE)
+            require = 330
+        glfw.window_hint(glfw.RESIZABLE, glfw.TRUE)
+        try:
+            window = glfw.create_window(
+                *window_size, 'Receiver · Setup', None, None)
+        except Exception as exc:
+            failures.append(f'{api}: window creation raised {exc}')
+            continue
+        if not window:
+            try:
+                code, description = glfw.get_error()
+            except Exception:
+                code, description = None, None
+            detail = (f'GLFW {code}: {description!r}' if code else
+                      'GLFW returned no window')
+            failures.append(f'{api}: {detail}')
+            continue
+
+        context = None
+        try:
+            glfw.make_context_current(window)
+            # GLFW owns the window and its EGL/native context. ModernGL must
+            # wrap that current context rather than selecting its standalone
+            # EGL backend (which rejects the GLFW GLES context as unknown mode).
+            context = moderngl.create_context(require=require)
+            context_version = getattr(context, 'version_code', 0)
+            if context_version < 300:
+                raise RuntimeError(
+                    f'ModernGL context version {context_version} is below 300')
+            focus_window = getattr(glfw, 'focus_window', None)
+            if focus_window is not None:
+                try:
+                    focus_window(window)
+                except Exception:
+                    # Window focus is a best-effort platform request; the GUI
+                    # should still start if the window manager rejects it.
+                    pass
+            return window, context, gles
+        except Exception as exc:
+            failures.append(f'{api}: context setup failed: {exc}')
+            if context is not None:
+                try:
+                    context.release()
+                except Exception:
+                    pass
+            glfw.make_context_current(None)
+            glfw.destroy_window(window)
+
+    details = '; '.join(failures) or 'no context attempts were made'
+    raise RuntimeError(
+        f'Could not create a supported GL context for the receiver: {details}')
+
+
+BASIC_OPTION_DESTS = frozenset((
+    'device', 'audio_output_device', 'audio_muted', 'audio_volume',
+    'noise_guard', 'freewheel_seconds',
+    'show_sync_warning', 'fullscreen', 'show_diagnostics', 'image_only',
+    'save_dir'))
+LIVE_RUNTIME_DESTS = frozenset((
+    'audio_output_device', 'audio_muted', 'audio_volume', 'noise_guard',
+    'freewheel_seconds', 'show_sync_warning'))
+# The setup page: named sections, most used first. A setting is placed by its
+# dest (label for the display options, which have no parser action); one that
+# is named nowhere goes to the last section.
+CONFIG_SECTIONS = (
+    ('Receive', ('device', 'read', 'audio_output_device', 'View',
+                 'audio_volume', 'audio_muted')),
+    ('Sound details', ('channels', 'noise_guard', 'freewheel_seconds',
+                       'mono_video_side', 'show_sync_warning')),
+    ('Startup and saving', ('fullscreen', 'image_only', 'show_diagnostics',
+                            'save_dir')),
+)
+# Not on the page: switches of the program itself. They keep their defaults here;
+# on the command line they are still there.
+NOT_ON_THE_PAGE = ('headless', 'no_log', 'log', 'diagnostics')
+# What most uses need. Every other section starts folded.
+ALWAYS_OPEN_SECTIONS = ('Receive',)
+# Long values take the whole line, everything else one cell of the grid.
+FULL_WIDTH_SETTINGS = ('device', 'audio_output_device', 'save_dir', 'read')
+HIDDEN_DECODE_OPTIONS = frozenset((
+    'direction', 'profile_ui', 'decode_batch', 'decode_history'))
+
+
+# View is the only choice about how pictures look: like a TV, or the received
+# pixels exactly, for testing. How it is enlarged is not a setting: measured, no
+# other choice than these shows a difference, except for the worse.
+VIEW_LABEL = 'View'
+VIEW_LABELS = {'tv': 'TV (smooth, no halos)', 'pixels': 'Exact pixels (testing)'}
+VIEW_HELP = ('TV: how to watch. Exact pixels: every received pixel as a square, '
+             'nothing smoothed, for checking what arrived.')
+
+
+@dataclass
+class OptionField:
+    action: object
+    value: object
+    label: str
+    kind: str
+    options: tuple = ()
+    locked: bool = False
+
+    @property
+    def dest(self):
+        return self.action.dest if self.action is not None else self.label
+
+
+class QueueWriter:
+    """Thread-safe text sink for the receiver's ordinary diagnostic output."""
+    def __init__(self, output, notifier=None):
+        self.output = output
+        self.notifier = notifier
+        self.pending = ''
+        self.lock = threading.Lock()
+
+    def notify(self):
+        if self.notifier is not None:
+            try:
+                self.notifier()
+            except Exception:
+                pass
+
+    def write(self, text):
+        if not text:
+            return 0
+        wrote_lines = False
+        with self.lock:
+            self.pending += str(text)
+            lines = self.pending.split('\n')
+            self.pending = lines.pop()
+            for line in lines:
+                if line:
+                    self.output.put(line)
+                    wrote_lines = True
+        if wrote_lines:
+            self.notify()
+        return len(text)
+
+    def flush(self):
+        wrote_line = False
+        with self.lock:
+            if self.pending:
+                self.output.put(self.pending)
+                self.pending = ''
+                wrote_line = True
+        if wrote_line:
+            self.notify()
+
+
+def _receive_parser(modem_live):
+    root_parser = modem_live.parser()
+    subparsers = next(action for action in root_parser._actions
+                      if isinstance(action, argparse._SubParsersAction))
+    return root_parser, subparsers.choices['receive']
+
+
+def _input_devices():
+    try:
+        import sounddevice as sd
+        devices = sd.query_devices()
+    except Exception as exc:
+        return (), f'Audio device enumeration failed: {exc}'
+    choices = []
+    for index, device in enumerate(devices):
+        channels = int(device.get('max_input_channels') or 0)
+        if channels:
+            rate = float(device.get('default_samplerate') or 0)
+            label = (f'{index}: {device["name"]} · {channels} in · '
+                     f'{rate/1000:g} kHz')
+            choices.append((label, index))
+    if not choices:
+        return (), 'No audio input devices are available.'
+    return tuple(choices), ''
+
+
+def _output_devices():
+    try:
+        import sounddevice as sd
+        devices = sd.query_devices()
+    except Exception as exc:
+        return (), f'Audio output enumeration failed: {exc}'
+    choices = []
+    for index, device in enumerate(devices):
+        channels = int(device.get('max_output_channels') or 0)
+        if channels:
+            rate = float(device.get('default_samplerate') or 0)
+            label = (f'{index}: {device["name"]} · {channels} out · '
+                     f'{rate/1000:g} kHz')
+            choices.append((label, index))
+    if not choices:
+        return (), 'No audio output devices are available.'
+    return tuple(choices), ''
+
+
+def _device_identity(index, kind):
+    if index is None:
+        return None
+    import sounddevice as sd
+    device = sd.query_devices(index)
+    hostapis = sd.query_hostapis()
+    hostapi_index = device.get('hostapi')
+    hostapi = (hostapis[int(hostapi_index)].get('name')
+               if hostapi_index is not None and
+               0 <= int(hostapi_index) < len(hostapis) else '')
+    return {'name': str(device.get('name', '')),
+            'hostapi': str(hostapi)}
+
+
+def _find_device(identity, choices, kind):
+    if (not isinstance(identity, dict) or
+            not isinstance(identity.get('name'), str) or
+            not isinstance(identity.get('hostapi'), str)):
+        return None
+    for _label, index in choices:
+        try:
+            current = _device_identity(index, kind)
+        except Exception:
+            continue
+        if (current['name'] == identity.get('name') and
+                current['hostapi'] == identity.get('hostapi')):
+            return index
+    return None
+
+
+def _load_preferences(path=RECEIVER_PREFERENCES_PATH):
+    path = Path(path)
+    if not path.exists():
+        path = path.with_name(OLD_PREFERENCES_NAME)
+    try:
+        values = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError, TypeError):
+        return {}
+    if not isinstance(values, dict):
+        return {}
+    if values.get('version') != RECEIVER_PREFERENCES_VERSION:
+        values = {key: values[key] for key in KEPT_BY_RESET if key in values}
+    for key in ('input_device', 'output_device'):
+        identity = values.get(key)
+        if identity is not None:
+            if (not isinstance(identity, dict) or
+                    not isinstance(identity.get('name'), str) or
+                    not isinstance(identity.get('hostapi'), str)):
+                values[key] = None
+            else:
+                values[key] = {
+                    'name': identity['name'],
+                    'hostapi': identity['hostapi'],
+                }
+    return values
+
+
+def _save_preferences(values, path=RECEIVER_PREFERENCES_PATH):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(values, indent=2, sort_keys=True)+'\n',
+                    encoding='utf-8')
+
+
+def pick_save_directory(current=''):
+    """Open the platform's native directory picker for decoded images."""
+    from tools.modem_native_file_dialog import pick_directory
+    return pick_directory(current, 'Save decoded images to')
+
+
+def _process_memory_mib():
+    """Current resident memory when available, otherwise the process peak."""
+    try:
+        import psutil
+        return psutil.Process().memory_info().rss/(1024*1024), 'RSS'
+    except Exception:
+        try:
+            import resource
+            peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+            # Darwin reports bytes; Linux and the BSDs report KiB.
+            peak_mib = (peak/(1024*1024) if sys.platform == 'darwin'
+                        else peak/1024)
+            return peak_mib, 'peak RSS'
+        except Exception:
+            return None, 'RSS'
+
+
+def _field_label(action):
+    friendly = {
+        'device': 'Input audio device',
+        'audio_output_device': 'Passthrough output',
+        'audio_muted': 'Mute passthrough audio',
+        'audio_volume': 'Passthrough volume',
+        'noise_guard': 'Modem noise guard',
+        'freewheel_seconds': 'Freewheel (s)',
+        'show_sync_warning': 'Show sync-loss warning',
+        'direction': 'Playback direction',
+        'fullscreen': 'Start fullscreen',
+        'show_diagnostics': 'Show diagnostics',
+        'image_only': 'Start in image-only view',
+        'profile_ui': 'Profile viewer CPU',
+        'no_log': 'Quiet receiver logs',
+        'log': 'Log each decoded frame',
+        'save_dir': 'Save decoded images to',
+        'read': 'Decode WAV file · blank = live input',
+        'channels': 'Input channel pair · blank = automatic',
+        'diagnostics': 'Detailed decoder diagnostics',
+        'decode_batch': 'Decode batch',
+        'decode_history': 'Decode history',
+        'mono_video_side': 'Mono picture side',
+    }
+    return friendly.get(action.dest,
+                        action.dest.replace('_', ' ').capitalize())
+
+
+def _make_fields(receive_parser, device_choices, audio_output_choices=()):
+    fields = []
+    for action in receive_parser._actions:
+        if action.dest in ('help', 'mode') or action.dest in HIDDEN_DECODE_OPTIONS:
+            continue
+        if action.dest == 'headless':
+            # The integrated GUI owns display; this internal CLI switch keeps
+            # the receiver from opening a second, nested GL viewer.
+            fields.append(OptionField(action, True, 'GUI receiver backend',
+                                      'bool', locked=True))
+            continue
+        if action.dest == 'device':
+            first_device = device_choices[0][1] if device_choices else None
+            fields.append(OptionField(action, first_device, _field_label(action),
+                                      'choice', device_choices))
+            continue
+
+        if action.dest == 'audio_output_device':
+            fields.append(OptionField(action, None, _field_label(action),
+                                      'choice',
+                                      (('Off · passthrough disabled', None),) +
+                                      tuple(audio_output_choices)))
+            continue
+
+        if action.dest in ('save_dir', 'read'):
+            fields.append(OptionField(action, None, _field_label(action),
+                                      'folder'))
+            continue
+
+        value = action.default
+        if value is argparse.SUPPRESS:
+            value = None
+        if action.dest == 'diagnostics':
+            # Keep decoder timing for the optional live diagnostic panel.
+            value = True
+        if action.dest == 'log':
+            value = False
+        if action.dest == 'no_log':
+            value = True
+        if action.dest == 'show_diagnostics':
+            # Keep the live picture large; details are a one-click drawer.
+            value = False
+        if isinstance(action, (argparse._StoreTrueAction,
+                                argparse._StoreFalseAction)):
+            fields.append(OptionField(action, bool(value),
+                                      _field_label(action), 'bool'))
+        elif action.choices is not None:
+            options = tuple((str(option), option) for option in action.choices)
+            fields.append(OptionField(action, value, _field_label(action),
+                                      'choice', options))
+        else:
+            if isinstance(value, Path):
+                value = str(value)
+            fields.append(OptionField(action, value, _field_label(action),
+                                      'text'))
+    fields.append(OptionField(
+        None, 'tv', VIEW_LABEL, 'choice',
+        tuple((label, name) for name, label in VIEW_LABELS.items())))
+    return fields
+
+
+@lru_cache(maxsize=32)
+def _font(size, mono=False):
+    names = ('DejaVuSansMono.ttf', 'DejaVuSans.ttf') if mono else (
+        'DejaVuSans.ttf', 'DejaVuSansMono.ttf')
+    for name in names:
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            pass
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _text_lines(text, width, font):
+    words = str(text).split()
+    lines, current = [], ''
+    for word in words:
+        trial = f'{current} {word}'.strip()
+        if current and font.getlength(trial) > width:
+            lines.append(current)
+            current = word
+        else:
+            current = trial
+    if current:
+        lines.append(current)
+    return lines
+
+
+def _info_panel_height(size):
+    width, height = size
+    if width < 720 and height < 560:
+        fraction = NARROW_INFO_PANEL_FRACTION
+    elif height < 560:
+        fraction = COMPACT_INFO_PANEL_FRACTION
+    else:
+        fraction = INFO_PANEL_FRACTION
+    return round(height*fraction)
+
+
+def _fit_text(text, font, width):
+    text = str(text)
+    while text and text != '…' and font.getlength(text) > width:
+        text = text[:-2]+'…'
+    return text
+
+
+def _draw_scissored_ui_regions(context, framebuffer_size, scissors, texture,
+                               vertex_array, triangle_mode):
+    """Blit the full UI texture through several framebuffer-space clips."""
+    context.viewport = (0, 0, *framebuffer_size)
+    try:
+        texture.use(location=0)
+        for scissor in scissors:
+            if scissor[2] <= 0 or scissor[3] <= 0:
+                continue
+            context.scissor = scissor
+            vertex_array.render(mode=triangle_mode, vertices=3)
+    finally:
+        context.scissor = None
+
+
+def _scissors_outside_viewport(framebuffer_size, viewport):
+    """Return nonempty GL scissor rectangles covering everything but a view."""
+    framebuffer_width, framebuffer_height = framebuffer_size
+    x, y, width, height = viewport
+    left = max(0, min(framebuffer_width, x))
+    bottom = max(0, min(framebuffer_height, y))
+    right = max(left, min(framebuffer_width, x+width))
+    top = max(bottom, min(framebuffer_height, y+height))
+    regions = (
+        (0, 0, framebuffer_width, bottom),
+        (0, top, framebuffer_width, framebuffer_height-top),
+        (0, bottom, left, top-bottom),
+        (right, bottom, framebuffer_width-right, top-bottom),
+    )
+    return tuple(region for region in regions
+                 if region[2] > 0 and region[3] > 0)
+
+
+def _image_only_viewport(framebuffer_size, aspect):
+    """The picture's viewport in an image-only window: all of it when the
+    window already has the picture's shape, so no hairline bars remain."""
+    width, height = (max(0, int(value)) for value in framebuffer_size)
+    if (width and height and aspect > 0 and
+            abs((width/height)/aspect-1) <= IMAGE_ONLY_SNAP):
+        return 0, 0, width, height
+    return fit_viewport(framebuffer_size, aspect)
+
+
+class ReceiverGui:
+    # A new notice replaces the help line in the footer until the selection
+    # moves; moving the selection brings the help back.
+    @property
+    def notice(self):
+        return self._notice
+
+    @notice.setter
+    def notice(self, value):
+        self._notice = value
+        self._notice_fresh = True
+
+    @property
+    def selected(self):
+        return self._selected
+
+    @selected.setter
+    def selected(self, value):
+        if value != getattr(self, '_selected', None):
+            self._notice_fresh = False
+        self._selected = value
+
+    def __init__(self, modem_live, root_parser, receive_parser, device_choices,
+                 device_error='', audio_output_choices=(),
+                 audio_output_error='',
+                 preference_path=RECEIVER_PREFERENCES_PATH):
+        self.modem_live = modem_live
+        self.root_parser = root_parser
+        self.receive_parser = receive_parser
+        self.fields = _make_fields(receive_parser, device_choices,
+                                   audio_output_choices)
+        self.device_error = device_error
+        self.audio_output_error = audio_output_error
+        self.runtime_options = None
+        self.preference_path = Path(preference_path)
+        self.preferences = _load_preferences(self.preference_path)
+        opened = self.preferences.get('open_sections')
+        self.open_sections = {title for title in opened
+                              if isinstance(title, str)} if isinstance(
+                                  opened, list) else set()
+        self.input_device_identity = self.preferences.get('input_device')
+        self.audio_output_identity = self.preferences.get('output_device')
+        self.unavailable_input_identity = None
+        self.unavailable_output_identity = None
+        self.page = 'config'
+        self.fullscreen = False
+        self.toolbar_visible = True
+        self.last_ui_activity = time.monotonic()
+        self.windowed_bounds = {'position': (80, 80), 'size': (960, 720)}
+        self.selected = 0
+        self.scroll = 0
+        self.dropdown = None
+        self.dropdown_scroll = 0
+        self.editing = False
+        self.edit_buffer = ''
+        self.notice = 'Review the selected input and settings, then start receiving.'
+        self.info_scroll = 0
+        self.info_follow = True
+        self.dirty = True
+        self.picture_dirty = False
+        self.info_refresh_pending = False
+        self.last_info_refresh = 0.0
+        self.last_diagnostics_poll = 0.0
+        self.hits = {}
+        self.width, self.height = 960, 720
+        self.output = queue.Queue()
+        self.lines = deque(maxlen=500)
+        self.latest_report = None
+        self.live_diagnostics = None
+        self.live_packet = None
+        self.live_decode_info = None
+        self.live_meter = None
+        self.live_meter_json = None
+        self.live_sync_warning = False
+        self.started = False
+        self.ever_started = False
+        self.receiver_thread = None
+        self.receiver_stop = None
+        self.last_generation = None
+        self.current_frame = None
+        self.display_latency_ms = None
+        self.last_display_latency_label = None
+        self.pixel_display = False
+        self._copy_text, self._copied_at = '', -10.0
+        self.image_only = False
+        self.image_only_previous_page = 'info'
+        self._window_aspect = None
+        self._window_limits = None
+        self._glfw = None
+        self._window = None
+        self.last_title = None
+        self.last_ui_size = None
+        self.device_updates = queue.Queue()
+        self.device_watch_stop = threading.Event()
+        self.device_watch_thread = None
+        self.profile_wall = None
+        self.profile_process = None
+        self.profile_thread = None
+        self.gui_resource_wall = None
+        self.gui_resource_process = None
+        self.gui_resource_thread = None
+        self.gui_resource_next_sample = 0.0
+        self.gui_resource_lines = ('thread -- · proc --', 'RSS --')
+        first_notice = self.notice
+        self._default_values = [field.value for field in self.fields]
+        self._restore_preferences(device_choices, audio_output_choices)
+        # The footer starts on the selected setting's help; only a notice
+        # from restoring preferences (an unavailable device) replaces it.
+        self._notice_fresh = self.notice != first_notice
+
+    def _field_value_label(self, field):
+        if field.dest == 'device':
+            if self.unavailable_input_identity is not None:
+                name = self.unavailable_input_identity.get('name', 'saved input')
+                return f'Unavailable · {name} — reselect'
+            return next((label for label, value in field.options
+                         if value == field.value), 'Select an input device…')
+        if field.dest == 'audio_output_device':
+            if self.unavailable_output_identity is not None:
+                name = self.unavailable_output_identity.get(
+                    'name', 'saved output')
+                return f'Unavailable · {name} — reselect or choose Off'
+            if field.value is None:
+                return 'Select output · passthrough off'
+            return next((label for label, value in field.options
+                         if value == field.value), 'Reselect output device…')
+        if field.kind == 'folder':
+            return (str(field.value) if field.value else
+                    'Choose a WAV file…' if field.dest == 'read' else
+                    'Choose a folder…')
+        if field.kind == 'bool':
+            if field.locked:
+                return 'On · required for this integrated viewer'
+            return 'On' if field.value else 'Off'
+        if field.kind == 'choice':
+            return next((label for label, value in field.options
+                         if value == field.value), 'Select…')
+        return str(field.value) if field.value not in (None, '') else '(not set)'
+
+    def _restore_preferences(self, input_choices, output_choices):
+        by_dest = {field.dest: field for field in self.fields}
+        input_field = by_dest.get('device')
+        output_field = by_dest.get('audio_output_device')
+        if (input_field is not None and self.input_device_identity is None and
+                input_field.value is not None):
+            try:
+                self.input_device_identity = _device_identity(
+                    input_field.value, 'input')
+            except Exception:
+                pass
+        if input_field is not None and self.input_device_identity is not None:
+            selected = _find_device(self.input_device_identity,
+                                    input_choices, 'input')
+            if selected is None:
+                input_field.value = None
+                self.unavailable_input_identity = self.input_device_identity
+            else:
+                input_field.value = selected
+        if output_field is not None and self.audio_output_identity is not None:
+            selected = _find_device(self.audio_output_identity,
+                                    output_choices, 'output')
+            if selected is None:
+                output_field.value = None
+                self.unavailable_output_identity = self.audio_output_identity
+            else:
+                output_field.value = selected
+        for dest in ('audio_muted', 'noise_guard', 'show_sync_warning'):
+            field = by_dest.get(dest)
+            if field is not None and dest in self.preferences:
+                field.value = bool(self.preferences[dest])
+        freewheel = by_dest.get('freewheel_seconds')
+        if freewheel is not None and 'freewheel_seconds' in self.preferences:
+            try:
+                value = float(self.preferences['freewheel_seconds'])
+                if np.isfinite(value) and value >= 0:
+                    freewheel.value = value
+            except (TypeError, ValueError):
+                pass
+        volume = by_dest.get('audio_volume')
+        if volume is not None and 'audio_volume' in self.preferences:
+            try:
+                value = float(self.preferences['audio_volume'])
+                if np.isfinite(value) and 0.0 <= value <= 1.0:
+                    volume.value = value
+            except (TypeError, ValueError):
+                pass
+        save_dir = by_dest.get('save_dir')
+        if save_dir is not None:
+            save_dir.value = self.preferences.get('save_dir')
+        for dest in ('channels', 'read'):
+            if dest in by_dest and isinstance(self.preferences.get(dest), str):
+                by_dest[dest].value = self.preferences[dest]
+        if self.unavailable_input_identity is not None:
+            name = self.unavailable_input_identity.get('name', 'Saved input')
+            self.notice = f'{name} is unavailable; reselect the input device.'
+        elif self.unavailable_output_identity is not None:
+            name = self.unavailable_output_identity.get('name', 'Saved output')
+            self.notice = f'{name} is unavailable; reselect it or choose Off.'
+
+    def _persist_preferences(self):
+        by_dest = {field.dest: field for field in self.fields}
+        input_field = by_dest.get('device')
+        output_field = by_dest.get('audio_output_device')
+        if (input_field is not None and input_field.value is not None and
+                self.unavailable_input_identity is None):
+            try:
+                self.input_device_identity = _device_identity(
+                    input_field.value, 'input')
+            except Exception:
+                pass
+        if (output_field is not None and output_field.value is not None and
+                self.unavailable_output_identity is None):
+            try:
+                self.audio_output_identity = _device_identity(
+                    output_field.value, 'output')
+            except Exception:
+                pass
+        elif (output_field is not None and output_field.value is None and
+              self.unavailable_output_identity is None):
+            self.audio_output_identity = None
+        values = {
+            'version': RECEIVER_PREFERENCES_VERSION,
+            'input_device': self.input_device_identity,
+            'output_device': self.audio_output_identity,
+            'open_sections': sorted(self.open_sections),
+        }
+        for dest in ('audio_muted', 'audio_volume', 'noise_guard',
+                     'freewheel_seconds',
+                     'show_sync_warning', 'save_dir', 'channels', 'read'):
+            if dest in by_dest:
+                values[dest] = by_dest[dest].value
+        self.preferences = values
+        try:
+            _save_preferences(values, self.preference_path)
+        except OSError as exc:
+            self.notice = f'Could not save receiver preferences: {exc}'
+
+    def _prepare_input_device(self):
+        field = next((field for field in self.fields
+                      if field.dest == 'device'), None)
+        if field is None:
+            return False
+        if self.input_device_identity is None and field.value is not None:
+            try:
+                self.input_device_identity = _device_identity(
+                    field.value, 'input')
+            except Exception:
+                self.notice = 'Could not verify the selected input device.'
+                return False
+        choices, error = _input_devices()
+        if not choices:
+            self.device_error = error
+            self.notice = error or 'No input audio devices are available.'
+            field.options = ()
+            field.value = None
+            return False
+        field.options = choices
+        selected = _find_device(self.input_device_identity, choices, 'input')
+        if selected is None:
+            field.value = None
+            self.unavailable_input_identity = self.input_device_identity
+            name = (self.input_device_identity or {}).get('name',
+                                                           'selected input')
+            self.notice = f'{name} is unavailable; reselect the input device.'
+            return False
+        field.value = selected
+        self.unavailable_input_identity = None
+        return True
+
+    def _refresh_input_choices(self):
+        choices, error = _input_devices()
+        return self._set_input_choices(choices, error)
+
+    def _set_input_choices(self, choices, error=''):
+        field = next((field for field in self.fields
+                      if field.dest == 'device'), None)
+        if field is None:
+            return False
+        old_options, old_error = field.options, self.device_error
+        field.options = choices
+        self.device_error = error
+        if not choices:
+            field.value = None
+            if self.input_device_identity is not None:
+                self.unavailable_input_identity = self.input_device_identity
+            self._device_choices_updated(field, old_options, old_error)
+            return False
+        if self.input_device_identity is not None:
+            selected = _find_device(
+                self.input_device_identity, choices, 'input')
+            if selected is None:
+                field.value = None
+                self.unavailable_input_identity = self.input_device_identity
+                name = self.input_device_identity.get('name', 'Saved input')
+                self.notice = f'{name} is unavailable; reselect the input device.'
+                self._device_choices_updated(field, old_options, old_error)
+                return False
+            field.value = selected
+        elif field.value not in {value for _label, value in choices}:
+            field.value = choices[0][1]
+        self.unavailable_input_identity = None
+        self._device_choices_updated(field, old_options, old_error)
+        return True
+
+    def _device_choices_updated(self, field, old_options, old_error):
+        if old_options == field.options and old_error == self.device_error:
+            return
+        if self.dropdown == self.fields.index(field):
+            self.dropdown_scroll = next(
+                (index for index, (_label, value) in enumerate(field.options)
+                 if value == field.value), 0)
+        if (self.unavailable_input_identity is None and
+                self.unavailable_output_identity is None):
+            self.notice = 'Audio device list refreshed; open a picker to review.'
+        self.dirty = True
+
+    def _toggle_fullscreen(self, glfw, window):
+        primary = glfw.get_primary_monitor()
+        if primary is None:
+            return
+        self._release_window_aspect(glfw, window)
+        if self.fullscreen:
+            x, y = self.windowed_bounds['position']
+            width, height = self.windowed_bounds['size']
+            glfw.set_window_monitor(window, None, x, y, width, height,
+                                    glfw.DONT_CARE)
+            self.fullscreen = False
+            self.toolbar_visible = True
+        else:
+            self.windowed_bounds['position'] = glfw.get_window_pos(window)
+            self.windowed_bounds['size'] = glfw.get_window_size(window)
+            mode = glfw.get_video_mode(primary)
+            glfw.set_window_monitor(window, primary, 0, 0, mode.size.width,
+                                    mode.size.height, mode.refresh_rate)
+            self.fullscreen = True
+            self.toolbar_visible = False
+        focus_window = getattr(glfw, 'focus_window', None)
+        if focus_window is not None:
+            focus_window(window)
+        if (hasattr(glfw, 'set_input_mode') and hasattr(glfw, 'CURSOR') and
+                hasattr(glfw, 'CURSOR_HIDDEN') and
+                hasattr(glfw, 'CURSOR_NORMAL')):
+            glfw.set_input_mode(
+                window, glfw.CURSOR,
+                glfw.CURSOR_HIDDEN if self.fullscreen else glfw.CURSOR_NORMAL)
+        self.last_ui_activity = time.monotonic()
+        self.dirty = True
+
+    def _reveal_toolbar(self):
+        if self.image_only or self._video_fullscreen():
+            return
+        was_hidden = not self.toolbar_visible
+        self.toolbar_visible = True
+        self.last_ui_activity = time.monotonic()
+        if was_hidden:
+            self.dirty = True
+
+    def _toggle_details(self):
+        self.page = 'info'
+        field = next(field for field in self.fields
+                     if field.dest == 'show_diagnostics')
+        field.value = not field.value
+        self.dirty = True
+
+    def _on_cursor_position(self, _window, _x, y):
+        if not self.fullscreen or self.image_only or self._video_fullscreen():
+            return
+        now = time.monotonic()
+        if self.toolbar_visible:
+            self.last_ui_activity = now
+        elif y <= FULLSCREEN_TOOLBAR_EDGE:
+            self.toolbar_visible = True
+            self.last_ui_activity = now
+            self.dirty = True
+
+    def _update_toolbar_visibility(self, now, cursor_y):
+        was_visible = self.toolbar_visible
+        if self.image_only or self._video_fullscreen():
+            return
+        if not self.fullscreen:
+            self.toolbar_visible = True
+        elif (self.dropdown is not None or
+              self.editing or cursor_y <= FULLSCREEN_TOOLBAR_EDGE):
+            self.toolbar_visible = True
+            if not was_visible:
+                self.last_ui_activity = now
+        elif (self.toolbar_visible and
+              now-self.last_ui_activity >= FULLSCREEN_TOOLBAR_HIDE_SECONDS):
+            self.toolbar_visible = False
+        if self.toolbar_visible != was_visible:
+            self.dirty = True
+
+    def _fit_window_to_picture(self, aspect):
+        """Image only in a floating window: give the window the picture's
+        shape and keep it while the window is resized, so there are no bars.
+
+        A fullscreen window has the screen's shape and cannot.
+        """
+        glfw, window = self._glfw, self._window
+        if glfw is None or window is None:
+            return
+        if not self.image_only or self.fullscreen or not aspect > 0:
+            self._release_window_aspect()
+            return
+        if self._window_aspect == aspect:
+            return
+        ratio = Fraction(aspect).limit_denominator(100)
+        width, height = glfw.get_window_size(window)
+        # Keep the width unless the new shape would not fit the screen.
+        new_width, new_height = int(width), max(1, round(width/aspect))
+        try:
+            mode = glfw.get_video_mode(glfw.get_primary_monitor())
+            limit_width = int(mode.size.width)-32
+            limit_height = int(mode.size.height)-80
+        except Exception:
+            limit_width = limit_height = None
+        if limit_height is not None and new_height > limit_height:
+            new_height = limit_height
+            new_width = max(1, round(new_height*aspect))
+        if limit_width is not None and new_width > limit_width:
+            new_width = limit_width
+            new_height = max(1, round(new_width/aspect))
+        # The setup window's minimum size would fight the picture's shape.
+        glfw.set_window_size_limits(window, glfw.DONT_CARE, glfw.DONT_CARE,
+                                    glfw.DONT_CARE, glfw.DONT_CARE)
+        try:
+            glfw.set_window_aspect_ratio(window, ratio.numerator,
+                                         ratio.denominator)
+            if (new_width, new_height) != (int(width), int(height)):
+                glfw.set_window_size(window, new_width, new_height)
+        except Exception:
+            pass                 # a platform without window aspect locking
+        self._window_aspect = aspect
+        self.dirty = True
+
+    def _release_window_aspect(self, glfw=None, window=None):
+        glfw = glfw or self._glfw
+        window = window or self._window
+        if self._window_aspect is None or glfw is None or window is None:
+            return
+        glfw.set_window_aspect_ratio(window, glfw.DONT_CARE, glfw.DONT_CARE)
+        if self._window_limits is not None:
+            glfw.set_window_size_limits(window, *self._window_limits,
+                                        glfw.DONT_CARE, glfw.DONT_CARE)
+        self._window_aspect = None
+
+    def _set_image_only(self, enabled):
+        """The picture alone, with no toolbar, footer or panels.
+
+        Independent of fullscreen: the window stays as it is, a floating
+        window or a fullscreen one. A click or Esc brings the Live view back.
+        """
+        enabled = bool(enabled)
+        if enabled == self.image_only:
+            return
+        if enabled:
+            self.image_only_previous_page = self.page
+            self.image_only = True
+        else:
+            self.image_only = False
+            self.page = self.image_only_previous_page
+            self._release_window_aspect()
+        if self._glfw is not None and self._window is not None:
+            # The pointer hides only over a fullscreen picture.
+            self._glfw.set_input_mode(
+                self._window, self._glfw.CURSOR,
+                self._glfw.CURSOR_HIDDEN if self.fullscreen else
+                self._glfw.CURSOR_NORMAL)
+        for field in self.fields:
+            if field.dest == 'image_only':
+                field.value = enabled
+                break
+        self.picture_dirty = True
+        self.dirty = True
+
+    def _labelled(self, label):
+        return next(field for field in self.fields if field.label == label)
+
+    def _apply_display_fields(self):
+        self.pixel_display = self._field(VIEW_LABEL).value == 'pixels'
+        self.picture_dirty = True
+
+    def _video_fullscreen(self):
+        """Live fullscreen is an image-on-black view, with optional info panel."""
+        return self.fullscreen and self.page == 'info' and not self.image_only
+
+    def _build_arguments(self):
+        words = ['receive', '--headless']
+        self._apply_display_fields()
+        reading = any(field.dest == 'read' and field.value for field in self.fields)
+        for field in self.fields:
+            action = field.action
+            if action is None:
+                continue
+            dest = action.dest
+            if dest in ('help', 'mode', 'headless', 'fullscreen',
+                        'image_only'):
+                continue
+            if dest == 'device' and field.value is None and not reading:
+                raise ValueError('Select an input audio device before starting.')
+            if reading and dest in ('device', 'audio_output_device'):
+                continue
+            option = action.option_strings[0] if action.option_strings else None
+            if not option:
+                continue
+            if isinstance(action, argparse._StoreTrueAction):
+                if field.value:
+                    words.append(option)
+            elif isinstance(action, argparse._StoreFalseAction):
+                if not field.value:
+                    words.append(option)
+            elif field.value is not None and str(field.value).strip():
+                words.extend((option, str(field.value)))
+
+        parsed = self.root_parser.parse_args(words)
+        parsed.headless = True
+        parsed.fullscreen = False
+        return parsed
+
+    def _notify_ui(self):
+        glfw = self._glfw
+        if glfw is not None:
+            glfw.post_empty_event()
+
+    def _start_receiver(self):
+        if (self.editing and
+                not self._finish_edit(self.fields[self.selected])):
+            return
+        if self.started:
+            self._stop_receiver()
+            return
+        if self.receiver_thread is not None and self.receiver_thread.is_alive():
+            self.notice = 'Waiting for the previous receiver to stop…'
+            self.dirty = True
+            return
+        reading = any(field.dest == 'read' and field.value for field in self.fields)
+        if not reading and not self._prepare_input_device():
+            self.dirty = True
+            return
+        try:
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output), \
+                    contextlib.redirect_stderr(output):
+                args = self._build_arguments()
+        except (ValueError, SystemExit) as exc:
+            details = output.getvalue().strip().splitlines()
+            self.notice = (details[-1] if details else
+                           str(exc) or 'Receiver options are invalid.')
+            self.dirty = True
+            return
+        from tools.modem_receiver_audio import ReceiverRuntimeOptions
+        self.runtime_options = ReceiverRuntimeOptions(
+            audio_output_device=args.audio_output_device,
+            audio_output_identity=self.audio_output_identity,
+            audio_input_identity=None if reading else self.input_device_identity,
+            audio_muted=args.audio_muted,
+            noise_guard=args.noise_guard,
+            freewheel_seconds=args.freewheel_seconds,
+            show_sync_warning=args.show_sync_warning,
+            audio_volume=args.audio_volume,
+            audio_diagnostics=(args.show_diagnostics and
+                               args.audio_output_device is not None and
+                               sys.stdout is not None))
+        args.runtime_options = self.runtime_options
+        # The receiver's ordinary output is captured for the GUI's message
+        # view. The Show diagnostics button controls terminal audio snapshots.
+        args.audio_diagnostics_stream = sys.stdout
+        start_image_only = any(
+            field.value for field in self.fields
+            if field.dest == 'image_only')
+        self.started = True
+        self.ever_started = True
+        self.receiver_stop = threading.Event()
+        self.latest_report = None
+        self.live_diagnostics = None
+        self.live_packet = None
+        self.live_decode_info = None
+        self.live_meter = None
+        self.live_meter_json = None
+        self.live_sync_warning = False
+        args.stop_event = self.receiver_stop
+        self.notice = f'Starting receiver on {args.device!r}…'
+        fullscreen_field = next(
+            (field for field in self.fields
+             if field.action is not None and field.action.dest == 'fullscreen'),
+            None)
+        if (fullscreen_field is not None and fullscreen_field.value and
+                not self.fullscreen):
+            self._toggle_fullscreen(self._glfw, self._window)
+
+        def receive():
+            writer = QueueWriter(self.output, self._notify_ui)
+            try:
+                with contextlib.redirect_stdout(writer), \
+                        contextlib.redirect_stderr(writer):
+                    self.modem_live.run_receive(args)
+            except BaseException:
+                writer.write(traceback.format_exc())
+            finally:
+                writer.flush()
+                self.output.put('[receiver thread returned]')
+                writer.notify()
+
+        self.receiver_thread = threading.Thread(
+            target=receive, name='modem-receiver', daemon=True)
+        self.receiver_thread.start()
+        self.page = 'info'
+        if start_image_only:
+            self._set_image_only(True)
+        self.dirty = True
+
+    def _stop_receiver(self):
+        if self.receiver_stop is not None and self.started:
+            self.receiver_stop.set()
+            self.started = False
+            self.notice = 'Stopping receiver and closing its audio stream…'
+            self.dirty = True
+
+    def _poll_receiver_lifecycle(self):
+        if (self.receiver_thread is None or
+                self.receiver_thread.is_alive()):
+            return
+        if self.started:
+            if not self.lines or not self.lines[-1].endswith(
+                    '[receiver thread returned]'):
+                self.lines.append('[receiver thread returned]')
+            self.notice = 'Receiver stopped; inspect the information panel.'
+            self.started = False
+            self.dirty = True
+        elif (self.receiver_stop is not None and
+              self.receiver_stop.is_set() and
+              self.notice.startswith('Stopping receiver')):
+            self.notice = 'Receiver stopped.'
+            self.dirty = True
+
+    def _field(self, dest):
+        return next(field for field in self.fields if field.dest == dest)
+
+    def _step_volume(self, delta):
+        """Passthrough volume in tenths, from the Live page toolbar."""
+        field = self._field('audio_volume')
+        try:
+            current = float(field.value)
+        except (TypeError, ValueError):
+            current = 1.0
+        field.value = round(min(1.0, max(0.0, current+delta)), 2)
+        self.notice = f'{field.label}: {self._field_value_label(field)}'
+        self._update_runtime_option(field)
+        self._persist_preferences()
+        self.dirty = True
+
+    def _select_choice(self, field, value):
+        if self._runtime_locked(field):
+            self.dropdown = None
+            self.notice = ('Receiver options are locked while receiving; '
+                           'close and relaunch to change them.')
+            self.dirty = True
+            return
+        if field.locked:
+            self.dropdown = None
+            self.dirty = True
+            return
+        field.value = value
+        self._record_device_choice(field)
+        self.dropdown = None
+        self.dropdown_scroll = 0
+        if field.action is None:
+            self._apply_display_fields()
+        self.notice = f'{field.label}: {self._field_value_label(field)}'
+        self._update_runtime_option(field)
+        if field.dest in ('device', 'audio_output_device', 'audio_muted',
+                          'noise_guard', 'freewheel_seconds', 'show_sync_warning',
+                          'save_dir'):
+            self._persist_preferences()
+        self.dirty = True
+
+    def _record_device_choice(self, field):
+        """The chosen input/output device becomes the remembered one, however
+        it was chosen (drop-down or arrow keys)."""
+        if field.dest == 'device':
+            self.unavailable_input_identity = None
+            try:
+                self.input_device_identity = _device_identity(field.value, 'input')
+            except Exception:
+                self.input_device_identity = None
+        elif field.dest == 'audio_output_device':
+            self.unavailable_output_identity = None
+            try:
+                self.audio_output_identity = _device_identity(field.value, 'output')
+            except Exception:
+                self.audio_output_identity = None
+
+    def _adjust_field(self, field, direction):
+        if self._runtime_locked(field):
+            self.notice = ('Receiver options are locked while receiving; '
+                           'close and relaunch to change them.')
+            self.dirty = True
+            return
+        if field.locked:
+            return
+        if field.kind == 'bool':
+            field.value = not field.value
+        elif field.kind == 'choice' and field.options:
+            values = [value for _label, value in field.options]
+            try:
+                index = values.index(field.value)
+            except ValueError:
+                index = -1
+            field.value = values[(index+direction) % len(values)]
+            self._record_device_choice(field)
+        if field.action is None:
+            self._apply_display_fields()
+        self.notice = f'{field.label}: {self._field_value_label(field)}'
+        if field.label == VIEW_LABEL and self.pixel_display:
+            self.notice = 'View: exact pixels'
+        self._update_runtime_option(field)
+        if field.dest in ('device', 'audio_output_device', 'audio_muted',
+                          'audio_volume', 'noise_guard', 'freewheel_seconds',
+                          'show_sync_warning'):
+            self._persist_preferences()
+        self.dirty = True
+
+    def _refresh_audio_output_choices(self):
+        choices, error = _output_devices()
+        self._set_audio_output_choices(choices, error)
+
+    def _set_audio_output_choices(self, choices, error=''):
+        field = next((field for field in self.fields
+                      if field.dest == 'audio_output_device'), None)
+        if field is None:
+            return
+        old_options, old_error = field.options, self.audio_output_error
+        field.options = (('Off · passthrough disabled', None),) + choices
+        self.audio_output_error = error
+        if self.audio_output_identity is not None:
+            selected = _find_device(self.audio_output_identity,
+                                    choices, 'output')
+            if selected is None:
+                field.value = None
+                self.unavailable_output_identity = self.audio_output_identity
+            else:
+                field.value = selected
+                self.unavailable_output_identity = None
+        if old_options != field.options or old_error != error:
+            if self.dropdown == self.fields.index(field):
+                self.dropdown_scroll = next(
+                    (index for index, (_label, value) in enumerate(field.options)
+                     if value == field.value), 0)
+            if (self.unavailable_input_identity is None and
+                    self.unavailable_output_identity is None):
+                self.notice = 'Audio device list refreshed; open a picker to review.'
+            self.dirty = True
+
+    def _watch_devices(self, stop):
+        known = None
+        while not stop.is_set():
+            try:
+                inputs, input_error = _input_devices()
+            except Exception as exc:
+                field = next((field for field in self.fields
+                              if field.dest == 'device'), None)
+                inputs = () if field is None else field.options
+                input_error = f'Audio device enumeration failed: {exc}'
+            try:
+                outputs, output_error = _output_devices()
+            except Exception as exc:
+                field = next((field for field in self.fields
+                              if field.dest == 'audio_output_device'), None)
+                outputs = () if field is None else field.options[1:]
+                output_error = f'Audio output enumeration failed: {exc}'
+            inputs, outputs = tuple(inputs), tuple(outputs)
+            signature = (inputs, input_error, outputs, output_error)
+            if signature != known:
+                known = signature
+                self.device_updates.put((inputs, input_error, outputs,
+                                         output_error))
+                try:
+                    self._notify_ui()
+                except Exception:
+                    pass
+            if stop.wait(DEVICE_REFRESH_SECONDS):
+                return
+
+    def _process_device_updates(self):
+        changed = False
+        while True:
+            try:
+                inputs, input_error, outputs, output_error = (
+                    self.device_updates.get_nowait())
+            except queue.Empty:
+                break
+            self._set_input_choices(inputs, input_error)
+            self._set_audio_output_choices(outputs, output_error)
+            changed = True
+        if changed:
+            self.dirty = True
+
+    def _update_runtime_option(self, field):
+        if (self.runtime_options is None or
+                field.dest not in LIVE_RUNTIME_DESTS):
+            return
+        try:
+            if field.dest == 'audio_output_device':
+                if field.value is not None:
+                    try:
+                        self.audio_output_identity = _device_identity(
+                            field.value, 'output')
+                    except Exception:
+                        self.audio_output_identity = None
+                elif self.unavailable_output_identity is None:
+                    self.audio_output_identity = None
+                self.runtime_options.update(
+                    audio_output_device=field.value,
+                    audio_output_identity=self.audio_output_identity)
+                self._sync_audio_diagnostics()
+            elif field.dest == 'audio_muted':
+                self.runtime_options.update(audio_muted=field.value)
+            elif field.dest == 'noise_guard':
+                self.runtime_options.update(noise_guard=field.value)
+            elif field.dest == 'audio_volume':
+                value = float(field.value)
+                if not np.isfinite(value) or not 0.0 <= value <= 1.0:
+                    raise ValueError('Passthrough volume must be between 0 and 1.')
+                field.value = value
+                self.runtime_options.update(audio_volume=value)
+            elif field.dest == 'freewheel_seconds':
+                value = float(field.value)
+                if not np.isfinite(value) or value < 0:
+                    raise ValueError('Freewheel duration must be non-negative.')
+                field.value = value
+                self.runtime_options.update(freewheel_seconds=value)
+            elif field.dest == 'show_sync_warning':
+                self.runtime_options.update(show_sync_warning=field.value)
+        except (TypeError, ValueError) as exc:
+            self.notice = str(exc)
+
+    def _sync_audio_diagnostics(self):
+        """Mirror the diagnostics drawer and selected output into live logs."""
+        if self.runtime_options is None:
+            return
+        show_diagnostics = any(
+            field.value for field in self.fields
+            if field.dest == 'show_diagnostics')
+        options = self.runtime_options.snapshot()
+        self.runtime_options.update(audio_diagnostics=bool(
+            show_diagnostics and options['audio_output_device'] is not None and
+            sys.stdout is not None))
+
+    def _set_show_diagnostics(self, enabled):
+        field = next(field for field in self.fields
+                     if field.dest == 'show_diagnostics')
+        field.value = bool(enabled)
+        self._sync_audio_diagnostics()
+        self.dirty = True
+
+    def _process_output(self):
+        other_output = False
+        report_changed = False
+        while True:
+            try:
+                line = self.output.get_nowait()
+            except queue.Empty:
+                break
+            self.lines.append(str(line))
+            try:
+                record = ast.literal_eval(str(line))
+            except (ValueError, SyntaxError):
+                record = None
+            if isinstance(record, dict):
+                self.latest_report = record
+                report_changed = True
+            else:
+                other_output = True
+        if other_output:
+            self.dirty = True
+            self.last_info_refresh = time.monotonic()
+            self.info_refresh_pending = False
+        elif report_changed:
+            now = time.monotonic()
+            if now-self.last_info_refresh >= INFO_REFRESH_SECONDS:
+                self.dirty = True
+                self.last_info_refresh = now
+                self.info_refresh_pending = False
+            else:
+                self.info_refresh_pending = True
+
+    def _profile_ui_enabled(self):
+        return any(field.action is not None and
+                   field.action.dest == 'profile_ui' and field.value
+                   for field in self.fields)
+
+    def _profile_ui_if_enabled(self):
+        enabled = self._profile_ui_enabled()
+        now = time.monotonic()
+        if not enabled:
+            self.profile_wall = now
+            self.profile_process = time.process_time()
+            self.profile_thread = time.thread_time()
+            return
+        if self.profile_wall is None:
+            self.profile_wall = now
+            self.profile_process = time.process_time()
+            self.profile_thread = time.thread_time()
+            return
+        elapsed = now-self.profile_wall
+        if elapsed < 5:
+            return
+        process = time.process_time()
+        thread = time.thread_time()
+        self.lines.append(
+            f'UI CPU over {elapsed:.1f}s: process '
+            f'{100*(process-self.profile_process)/elapsed:.1f}% · viewer '
+            f'{100*(thread-self.profile_thread)/elapsed:.1f}%')
+        self.profile_wall, self.profile_process, self.profile_thread = (
+            now, process, thread)
+        self.dirty = True
+
+    def _sample_gui_resources(self, now):
+        if now < self.gui_resource_next_sample:
+            return self.gui_resource_lines
+        process = time.process_time()
+        thread = time.thread_time()
+        if self.gui_resource_wall is not None:
+            elapsed = now-self.gui_resource_wall
+            if elapsed > 0:
+                process_percent = 100*(process-self.gui_resource_process)/elapsed
+                thread_percent = 100*(thread-self.gui_resource_thread)/elapsed
+                self.gui_resource_lines = (
+                    f'thread {thread_percent:3.0f}% · proc {process_percent:3.0f}%',
+                    self._memory_line())
+        else:
+            self.gui_resource_lines = ('thread -- · proc --',
+                                       self._memory_line())
+        self.gui_resource_wall = now
+        self.gui_resource_process = process
+        self.gui_resource_thread = thread
+        self.gui_resource_next_sample = now+RESOURCE_REFRESH_SECONDS
+        return self.gui_resource_lines
+
+    @staticmethod
+    def _memory_line():
+        memory_mib, label = _process_memory_mib()
+        return (f'{label} {memory_mib:.0f} MiB' if memory_mib is not None
+                else f'{label} unavailable')
+
+    def _poll_frame(self):
+        frame = self.modem_live.FRAME_BUFFER.snapshot()
+        if frame is None or frame.generation == self.last_generation:
+            return
+        self.last_generation = frame.generation
+        self.current_frame = frame
+        self.picture_dirty = True
+
+    def _poll_diagnostics(self):
+        now = time.monotonic()
+        if self.page != 'info' or self.image_only:
+            return
+        diagnostics_visible = self._diagnostics_visible()
+        interval = (INFO_REFRESH_SECONDS if diagnostics_visible else
+                    FOOTER_REFRESH_SECONDS)
+        snapshot = dict(self.modem_live.RECEIVER_GUI_STATUS)
+        meter = snapshot.get('meter')
+        warning = bool(meter and meter.get('sync_warning'))
+        warning_changed = warning != self.live_sync_warning
+        self.live_sync_warning = warning
+        if (self.live_meter is not None and
+                self.live_meter.get('sync_warning') != warning):
+            self.live_meter['sync_warning'] = warning
+            warning_changed = True
+        if warning_changed:
+            self.dirty = True
+        # Sync warning transitions ride the event-driven path and must not wait
+        # for the slower diagnostics refresh interval. Full diagnostics remain
+        # throttled below to keep the viewer lightweight.
+        if now-self.last_diagnostics_poll < interval and not warning_changed:
+            return
+        self.last_diagnostics_poll = now
+        if not diagnostics_visible:
+            # The compact footer needs only two scalar fields. Avoid building
+            # all diagnostic strings and JSON-copying the full meter while its
+            # panel is hidden.
+            if meter is None:
+                return
+            old_meter = self.live_meter or {}
+            old_footer = (old_meter.get('decoded'),
+                          round(float(old_meter.get('input_fps', 0.0)), 1))
+            new_footer = (meter.get('decoded'),
+                          round(float(meter.get('input_fps', 0.0)), 1))
+            self.live_meter = dict(meter)
+            if new_footer != old_footer:
+                self.dirty = True
+            return
+        provider = snapshot.get('diagnostics')
+        if provider is None:
+            return
+        try:
+            diagnostics = dict(provider())
+        except Exception:
+            return
+        diagnostics['resources'] = self._sample_gui_resources(now)
+        display_latency_label = (
+            None if self.display_latency_ms is None else
+            f'{self.display_latency_ms:.1f}')
+        packet = snapshot.get('latest_packet')
+        decode_info = snapshot.get('decode_info')
+        try:
+            meter_json = (json.dumps(
+                meter, sort_keys=True,
+                default=lambda value: value.tolist()
+                if hasattr(value, 'tolist') else str(value))
+                if meter is not None else None)
+        except (TypeError, ValueError):
+            meter_json = repr(meter)
+        changed = diagnostics != self.live_diagnostics
+        changed |= packet is not self.live_packet
+        changed |= decode_info is not self.live_decode_info
+        changed |= meter_json != self.live_meter_json
+        changed |= display_latency_label != self.last_display_latency_label
+        if changed:
+            self.last_display_latency_label = display_latency_label
+            self.live_diagnostics = diagnostics
+            self.live_packet = packet
+            self.live_decode_info = decode_info
+            self.live_meter_json = meter_json
+            try:
+                self.live_meter = (json.loads(meter_json)
+                                   if meter_json is not None else None)
+            except json.JSONDecodeError:
+                self.live_meter = {'raw': meter_json}
+            self.live_sync_warning = bool(
+                (self.live_meter or {}).get('sync_warning'))
+            self.dirty = True
+
+    def _cell_rect(self, width, column, span, y):
+        columns = self._columns(width)
+        cell = (width-2*GUTTER-(columns-1)*CELL_GAP)//columns
+        left = GUTTER+column*(cell+CELL_GAP)
+        return left, y, left+span*cell+(span-1)*CELL_GAP, y+ROW_HEIGHT-3
+
+    def _render_config(self, image, draw, font, small, mono):
+        width, height = image.size
+        top = TOOLBAR_HEIGHT+6
+        order = self._config_field_indexes()
+        items = self._config_items(width)
+        room = self._config_room(image.size)
+        self.scroll = max(0, min(self.scroll, self._max_scroll(items, room)))
+        if order and self.selected not in order:
+            self.selected = order[0]
+        count = self._items_fitting(items, self.scroll, room)
+        y = top
+        for kind, payload in items[self.scroll:self.scroll+count]:
+            if kind == 'header':
+                left, changed = 24, ()
+                if payload not in ALWAYS_OPEN_SECTIONS:
+                    folded = self._folded(payload)
+                    draw.text((left, y+6), '▸' if folded else '▾',
+                              fill=(134, 169, 188), font=small)
+                    left += 16
+                    self.hits[f'section:{payload}'] = (
+                        GUTTER, y, width-GUTTER, y+HEADER_HEIGHT)
+                    changed = self._changed(payload) if folded else ()
+                draw.text((left, y+6), payload, fill=(240, 245, 249),
+                          font=small)
+                label_right = left+int(small.getlength(payload))+12
+                if changed:
+                    text = _fit_text('changed: '+', '.join(changed), small,
+                                     width-GUTTER-label_right-20)
+                    draw.text((label_right, y+6), text,
+                              fill=(238, 182, 125), font=small)
+                    label_right += int(small.getlength(text))+12
+                draw.line((label_right, y+14, width-GUTTER, y+14),
+                          fill=(47, 68, 83), width=1)
+            elif kind == 'note':
+                draw.text((24, y+5), payload, fill=(238, 182, 125),
+                          font=small)
+            else:
+                for index, column, span in payload:
+                    self._render_cell(
+                        draw, small, index,
+                        self._cell_rect(width, column, span, y))
+            y += self._item_height(kind)
+        if count < len(items):
+            # Position marker: the page scrolls by line like the menus.
+            track_top, track_bottom = top, top+room
+            span = track_bottom-track_top
+            thumb = max(18, span*count//len(items))
+            offset = (span-thumb)*self.scroll//max(1, len(items)-count)
+            draw.rectangle((width-9, track_top, width-6, track_bottom),
+                           fill=(17, 28, 38))
+            draw.rectangle((width-9, track_top+offset, width-6,
+                            track_top+offset+thumb), fill=(85, 131, 159))
+
+        if self.dropdown is not None:
+            field = self.fields[self.dropdown]
+            menu_items = list(field.options)
+            max_items = min(7, len(menu_items))
+            self.dropdown_scroll = max(
+                0, min(self.dropdown_scroll, max(0, len(menu_items)-1)))
+            first_option = max(
+                0, min(self.dropdown_scroll-max_items+1,
+                       max(0, len(menu_items)-max_items)))
+            anchor = self.hits.get(f'row:{self.dropdown}')
+            if anchor is not None:
+                menu_width = min(max(anchor[2]-anchor[0], 320),
+                                 width-2*GUTTER)
+                left = max(GUTTER, min(anchor[0],
+                                       width-GUTTER-menu_width))
+                right = left+menu_width
+                menu_top = anchor[3]+2
+                if menu_top+max_items*29+4 > height-self._footer_height(width):
+                    menu_top = max(top, anchor[1]-max_items*29-4)
+                draw.rounded_rectangle((left, menu_top, right,
+                                        menu_top+max_items*29+4), radius=4,
+                                       fill=(12, 22, 31),
+                                       outline=(93, 132, 155), width=1)
+                for menu_index in range(max_items):
+                    option_index = first_option+menu_index
+                    label, value = menu_items[option_index]
+                    option_y = menu_top+2+menu_index*29
+                    if value == field.value:
+                        draw.rectangle((left+1, option_y, right-1,
+                                        option_y+28), fill=(42, 75, 96))
+                    if option_index == self.dropdown_scroll:
+                        draw.rectangle((left+1, option_y, right-1,
+                                        option_y+28),
+                                       outline=(117, 174, 199), width=1)
+                    draw.text((left+9, option_y+6),
+                              _fit_text(label, small, right-left-20),
+                              fill=(235, 241, 246), font=small)
+                    self.hits[f'option:{option_index}'] = (
+                        left, option_y, right, option_y+28)
+
+        lines, color = self._footer_lines(width)
+        footer_top = height-self._footer_height(width)
+        draw.rectangle((0, footer_top, width, height), fill=(10, 18, 25))
+        for line_index, line in enumerate(lines):
+            draw.text((14, footer_top+8+line_index*17), line, fill=color,
+                      font=small)
+        self._render_copy(draw, small, footer_top, width, height,
+                          self._footer_content()[0])
+
+    def _render_copy(self, draw, small, top, width, height, text):
+        """The message line can be clicked: that copies all of it."""
+        self._copy_text = text
+        copied = time.monotonic()-self._copied_at < 2.0
+        draw.text((width-46, top+8), 'Copied' if copied else 'Copy',
+                  fill=(147, 206, 169) if copied else (134, 169, 188),
+                  font=small)
+        self.hits['copy_notice'] = (0, top, width, height)
+
+    def _copy_notice(self, glfw, window):
+        try:
+            glfw.set_clipboard_string(window, self._copy_text)
+        except Exception as exc:
+            self.notice = f'Copying failed: {exc}'
+        else:
+            self._copied_at = time.monotonic()
+        self.dirty = True
+
+    def _render_cell(self, draw, small, index, rect):
+        if self.fields[index].kind == 'bool':
+            self._render_button(draw, small, index, rect)
+        else:
+            self._render_row(draw, small, index, rect)
+
+    def _render_button(self, draw, small, index, rect):
+        """One on/off setting: filled when on, outlined and dim when off."""
+        field = self.fields[index]
+        left, top, right, _bottom = rect
+        value = bool(field.value)
+        selected = index == self.selected
+        if field.locked:
+            fill, outline = (28, 38, 47), (65, 91, 108)
+            text = state_text = (135, 153, 166)
+        elif self._runtime_locked(field):
+            fill = (28, 52, 66) if value else (12, 19, 26)
+            outline = (47, 68, 83)
+            text = state_text = (140, 158, 170) if value else (96, 114, 126)
+        elif value:
+            fill, outline = (43, 94, 123), (117, 174, 199)
+            text = state_text = (246, 250, 252)
+        else:
+            fill, outline = (12, 21, 29), (47, 68, 83)
+            text, state_text = (151, 174, 192), (110, 132, 148)
+        dimmed = field.locked or self._runtime_locked(field)
+        draw.rounded_rectangle(
+            rect, radius=4, fill=fill,
+            outline=(160, 205, 226) if selected and not dimmed else outline,
+            width=2 if selected and not dimmed else 1)
+        state_left = right-38
+        draw.text((left+12, top+8),
+                  _fit_text(field.label, small, state_left-left-22),
+                  fill=text, font=small)
+        draw.text((state_left, top+8), 'On' if value else 'Off',
+                  fill=state_text, font=small)
+        self.hits[f'row:{index}'] = rect
+
+    def _render_row(self, draw, small, index, rect):
+        """One setting: label, value, and the picker arrow or Browse."""
+        field = self.fields[index]
+        left, top, right, bottom = rect
+        dimmed = field.locked or self._runtime_locked(field)
+        selected = index == self.selected and not dimmed
+        draw.rounded_rectangle(
+            rect, radius=4,
+            fill=(31, 53, 69) if selected else
+            (13, 21, 28) if self._runtime_locked(field) else (17, 28, 38),
+            outline=(85, 131, 159) if selected else
+            (28, 42, 53) if self._runtime_locked(field) else (38, 55, 69),
+            width=1)
+        label_width = (190 if right-left >= 600 else
+                       min(int((right-left)*.55),
+                           int(small.getlength(field.label))+22))
+        draw.text((left+10, top+8),
+                  _fit_text(field.label, small, label_width-16),
+                  fill=(135, 153, 166) if dimmed else (220, 231, 239),
+                  font=small)
+        edge = right-8
+        if field.kind == 'choice':
+            draw.text((right-24, top+7), '▾', font=small,
+                      fill=(80, 100, 114) if dimmed else (134, 169, 188))
+            edge = right-28
+        elif field.kind == 'folder':
+            browse = (right-84, top+4, right-6, bottom-4)
+            draw.rounded_rectangle(
+                browse, radius=4,
+                fill=(20, 36, 46) if dimmed else (30, 58, 76),
+                outline=(48, 68, 82) if dimmed else (75, 111, 132), width=1)
+            draw.text((browse[0]+10, top+8), 'Browse…', font=small,
+                      fill=(110, 128, 142) if dimmed else (229, 239, 246))
+            edge = browse[0]-8
+        if field.kind in ('choice', 'folder'):
+            value = self._field_value_label(field)
+        else:
+            value = (self.edit_buffer if self.editing and
+                     index == self.selected else
+                     self._field_value_label(field))
+        value_left = left+label_width
+        draw.text((value_left, top+8),
+                  _fit_text(value, small, max(20, edge-value_left)),
+                  fill=(135, 153, 166) if dimmed else (236, 242, 247),
+                  font=small)
+        self.hits[f'row:{index}'] = rect
+        self.hits[f'value:{index}'] = (value_left-4, top+2, edge, bottom-2)
+
+    def _diagnostics_visible(self):
+        enabled = any(field.value for field in self.fields
+                      if field.dest == 'show_diagnostics')
+        return enabled and not self.image_only
+
+    def _picture_box(self, size):
+        width, height = size
+        if self._video_fullscreen():
+            details_height = (_info_panel_height(size)
+                              if self._diagnostics_visible() else 0)
+            return 0, 0, max(1, width), max(1, height-details_height)
+        chrome_visible = not self.fullscreen or self.toolbar_visible
+        top = (TOOLBAR_HEIGHT if chrome_visible else 0)+8
+        details_height = (_info_panel_height(size)
+                          if self._diagnostics_visible() else 0)
+        footer_height = 38 if chrome_visible else 0
+        picture_height = max(1, height-top-details_height-footer_height-8)
+        return (10, top, max(1, width-20), picture_height)
+
+    def _picture_viewport(self, window_size, framebuffer_size, aspect_ratio):
+        left, top, picture_w, picture_h = self._picture_box(window_size)
+        x, y, width, height = fit_viewport(
+            (picture_w, picture_h), aspect_ratio)
+        fb_width, fb_height = framebuffer_size
+        scale_x = fb_width/window_size[0] if window_size[0] else 0
+        scale_y = fb_height/window_size[1] if window_size[1] else 0
+        viewport_width = max(0, round(width*scale_x))
+        viewport_height = max(0, round(height*scale_y))
+        viewport_x = round((left+x)*scale_x)
+        viewport_top = round((top+y)*scale_y)
+        viewport_y = fb_height-viewport_top-viewport_height
+        return viewport_x, viewport_y, viewport_width, viewport_height
+
+    def _idle_message(self):
+        """What the empty picture area says while not receiving."""
+        field = next((field for field in self.fields
+                      if field.dest == 'device'), None)
+        if self.ever_started and (self.receiver_stop is not None and
+                                  self.receiver_stop.is_set()):
+            return 'Receiver stopped. Press Start to receive again.'
+        if self.ever_started:
+            reason = next((line for line in reversed(self.lines)
+                           if line and not line.startswith('[receiver thread')), '')
+            return ('Receiver stopped: '+reason[:90]) if reason else (
+                'Receiver stopped; see the information panel.')
+        if field is None or field.value is None:
+            return 'Choose an input in Setup, then press Start.'
+        return 'Press Start to receive.'
+
+    def _picture_size(self):
+        """Columns × rows of the picture on show, and of what if part of it
+        was lost: so a small picture is not taken for a poor window."""
+        frame = self.current_frame
+        if frame is None or not getattr(frame, 'shapes', None):
+            return '--'
+        rows, cols = frame.shapes[0]
+        text = f'{cols} × {rows}'
+        from animation_modem import v8
+        full = v8.full_size(frame.aspect)
+        if full is not None and full[0]*full[1] > rows*cols:
+            text += f' of {full[1]} × {full[0]} (detail lost)'
+        return text
+
+    def _render_info(self, image, draw, font, small, mono):
+        width, height = image.size
+        fullscreen_image = self._video_fullscreen()
+        left, top, picture_w, picture_h = self._picture_box(image.size)
+        if not fullscreen_image:
+            draw.rectangle((left, top, left+picture_w, top+picture_h),
+                           fill=(14, 19, 24), outline=(49, 69, 83), width=1)
+        if not fullscreen_image and self.current_frame is None and not self.started:
+            label = self._idle_message()
+            message_y = top+(58 if self.live_sync_warning else 18)
+            draw.text((left+18, message_y), label,
+                      fill=(205, 219, 229), font=font)
+        elif not fullscreen_image and self.current_frame is None:
+            message_y = top+(58 if self.live_sync_warning else 18)
+            draw.text((left+18, message_y),
+                      'Waiting for the first decoded picture…',
+                      fill=(205, 219, 229), font=font)
+        if (self.live_sync_warning and
+                (not fullscreen_image or self._diagnostics_visible())):
+            warning = (left+14, top+12, left+194, top+43)
+            draw.rounded_rectangle(warning, radius=5, fill=(125, 42, 31),
+                                   outline=(238, 130, 93), width=1)
+            draw.text((warning[0]+9, warning[1]+7), 'SYNC LOST',
+                      fill=(255, 239, 228), font=small)
+
+        if self._diagnostics_visible():
+            panel_height = _info_panel_height(image.size)
+            footer_height = (0 if fullscreen_image else
+                             38 if not self.fullscreen or self.toolbar_visible
+                             else 0)
+            panel_top = height-footer_height-panel_height
+            diagnostics = self.live_diagnostics or {
+                'status': ('ACQUIRING',),
+                'sync': ('waiting for pulse header',),
+                'decode': ('no decoded frames yet',),
+                'decode_cpu': ('last -- ms/frame', 'average -- / core'),
+                'input': ('waiting for audio',),
+                'signal': ('picture appears here as soon as it decodes',),
+                'resources': self.gui_resource_lines,
+            }
+            panel = Image.fromarray(_diagnostic_image(
+                (width, panel_height), diagnostics), mode='RGBA')
+            image.alpha_composite(panel, (0, panel_top))
+
+        chrome_visible = not fullscreen_image and (
+            not self.fullscreen or self.toolbar_visible)
+        if chrome_visible:
+            footer_top = height-38
+            draw.rectangle((0, footer_top, width, height), fill=(10, 18, 25))
+            state = ('RECEIVER RUNNING' if self.started else
+                     'RECEIVER STOPPED' if self.ever_started else 'NOT STARTED')
+            if (self.receiver_thread is not None and
+                    not self.receiver_thread.is_alive()):
+                state = 'RECEIVER STOPPED'
+            count = (self.live_meter or {}).get('decoded', 0)
+            input_fps = (self.live_meter or {}).get('input_fps', 0.0)
+            meter = self.live_meter or {}
+            routing = (f'{meter.get("detected_mode", "acquiring")} · '
+                       f'video {meter.get("video_side") or "--"} / '
+                       f'audio {meter.get("audio_side") or "--"}')
+            output = meter.get('audio_output_device') or 'off'
+            volume = meter.get('audio_volume', 1.0)
+            audio = (f'{"muted" if meter.get("audio_muted") else "live"} '
+                     f'{volume:.0%} → {output}'
+                     if meter.get('audio_side') else 'off')
+            audio_error = meter.get('audio_device_error')
+            if audio_error:
+                audio = f'RESELECT · {audio_error}'
+            input_error = meter.get('input_device_error')
+            sync = meter.get('sync_state', 'acquiring')
+            size = self._picture_size()
+            if width < 720:
+                if self.current_frame is not None:
+                    detail = (f'{state} · {size} · sync {sync} · {count} pictures · '
+                              f'input {input_fps:.1f} fps')
+                elif self.started:
+                    detail = f'{state} · sync {sync}'
+                else:
+                    detail = f'{state} · {self.notice}'
+            elif self.current_frame is not None:
+                status = (self.latest_report or {}).get(
+                    'status', 'picture decoded')
+                display = ('' if self.display_latency_ms is None else
+                           f' · GUI handoff {self.display_latency_ms:.1f} ms')
+                # Sync and the picture rate first: the end gets cut first.
+                detail = (f'{state} · {size} · sync {sync} · {count} pictures · '
+                          f'input {input_fps:.1f} fps · {routing} · '
+                          f'audio {audio}{display} · {status}')
+            else:
+                detail = (f'{state} · sync {sync} · {self.notice} · '
+                          f'{routing} · audio {audio}')
+            if input_error:
+                detail = (f'INPUT DEVICE LOST · {input_error} · '
+                          'holding last good picture')
+            draw.text((14, footer_top+11), _fit_text(detail, small, width-84),
+                      fill=(255, 182, 132) if input_error else
+                      (147, 206, 169) if self.started else
+                      (189, 203, 214), font=small)
+            self._render_copy(draw, small, footer_top+3, width, height, detail)
+
+    def _canvas(self, size):
+        width, height = size
+        background = (0, 0, 0, 255) if self._video_fullscreen() else (
+            8, 14, 20, 255)
+        image = Image.new('RGBA', (width, height), background)
+        draw = ImageDraw.Draw(image)
+        font, small, mono = _font(17), _font(13), _font(12, mono=True)
+        self.hits = {}
+        chrome_visible = not self._video_fullscreen() and (
+            not self.fullscreen or self.toolbar_visible)
+        if chrome_visible:
+            draw.rectangle((0, 0, width, TOOLBAR_HEIGHT),
+                           fill=(10, 18, 25, 255))
+            draw.rectangle((0, TOOLBAR_HEIGHT-1, width, TOOLBAR_HEIGHT),
+                           fill=(47, 68, 83, 255))
+            diagnostics_visible = self._diagnostics_visible()
+            controls = (
+                ('config_tab', 'Setup', 12, 104),
+                ('info_tab', 'Live', 112, 184),
+                ('start_stop', 'Stop' if self.started else 'Start', 192, 284),
+                ('mode_button', 'View: exact' if self.pixel_display else
+                 'View: TV', width-414, width-300),
+                ('details_button', 'Info', width-292, width-220),
+                ('image_only', 'Image only', width-212, width-112),
+                ('fullscreen', 'Fullscreen', width-104, width-12),
+            )
+            if width >= 930:
+                # Passthrough mute and volume, reachable beside the picture.
+                muted = any(field.value for field in self.fields
+                            if field.dest == 'audio_muted')
+                controls = (
+                    ('mute_button', 'Muted' if muted else 'Mute',
+                     width-628, width-556),
+                    ('volume_down', '−', width-552, width-524),
+                    ('volume_up', '+', width-452, width-424),
+                )+controls
+            if width < 720:
+                compact = (
+                    ('config_tab', 'Setup', 84),
+                    ('info_tab', 'Live', 64),
+                    ('start_stop', 'Stop' if self.started else 'Start', 80),
+                    ('mode_button', 'Exact' if self.pixel_display else 'TV',
+                     54),
+                    ('details_button', 'Info', 48),
+                    ('image_only', 'Image', 58),
+                    ('fullscreen', 'Full', 52),
+                )
+                compact_controls = []
+                x = 12
+                for key, label, button_width in compact:
+                    compact_controls.append((key, label, x,
+                                             x+button_width))
+                    x += button_width+4
+                controls = tuple(compact_controls)
+            for key, label, x1, x2 in controls:
+                if (key in ('mode_button', 'details_button', 'image_only',
+                            'mute_button', 'volume_down', 'volume_up') and
+                        self.page != 'info'):
+                    continue
+                self.hits[key] = (x1, 9, x2, 46)
+                active = ((key == 'config_tab' and self.page == 'config') or
+                          (key == 'info_tab' and self.page == 'info') or
+                          (key == 'details_button' and diagnostics_visible))
+                fill = ((39, 67, 86) if active else
+                        (99, 65, 34) if key == 'mute_button' and
+                        label == 'Muted' else
+                        (82, 55, 40) if key == 'start_stop' and self.started else
+                        (43, 94, 123) if key == 'start_stop' else
+                        (22, 35, 46))
+                draw.rounded_rectangle(self.hits[key], radius=5, fill=fill,
+                                       outline=(67, 100, 122), width=1)
+                text_width = max(1, x2-x1-16)
+                shown = _fit_text(label, small, text_width)
+                draw.text((x1+8, 18), shown,
+                          fill=(246, 240, 235) if key == 'start_stop' and self.started
+                          else (236, 242, 247), font=small)
+        if 'volume_down' in self.hits and 'volume_up' in self.hits:
+            volume = next(field.value for field in self.fields
+                          if field.dest == 'audio_volume')
+            try:
+                readout = f'Vol {float(volume):.0%}'
+            except (TypeError, ValueError):
+                readout = 'Vol --'
+            box = (self.hits['volume_down'][2]+2, 9,
+                   self.hits['volume_up'][0]-2, 46)
+            draw.rounded_rectangle(box, radius=5, fill=(14, 24, 33),
+                                   outline=(47, 68, 83), width=1)
+            draw.text((box[0]+(box[2]-box[0]-int(small.getlength(readout)))//2,
+                       18), readout, fill=(205, 218, 228), font=small)
+        if self.page == 'config':
+            self._render_config(image, draw, font, small, mono)
+        else:
+            self._render_info(image, draw, font, small, mono)
+        return np.ascontiguousarray(np.asarray(image, dtype=np.uint8))
+
+    def _field_key(self, field):
+        return field.dest
+
+    def _config_sections(self):
+        """(title, field indexes) for every section that has any setting."""
+        placed = {}
+        for title, keys in CONFIG_SECTIONS:
+            for position, key in enumerate(keys):
+                placed[key] = (title, position)
+        groups = {title: [] for title, _keys in CONFIG_SECTIONS}
+        for index, field in enumerate(self.fields):
+            if self._field_key(field) in NOT_ON_THE_PAGE:
+                continue
+            title, position = placed.get(
+                self._field_key(field),
+                (CONFIG_SECTIONS[-1][0], len(placed)+index))
+            groups[title].append((position, index))
+        sections = []
+        for title, _keys in CONFIG_SECTIONS:
+            indexes = [index for _position, index in sorted(groups[title])]
+            if indexes:
+                sections.append((title, indexes))
+        return tuple(sections)
+
+    def _folded(self, title):
+        return (title not in ALWAYS_OPEN_SECTIONS and
+                title not in self.open_sections)
+
+    def _toggle_section(self, title):
+        if title in ALWAYS_OPEN_SECTIONS:
+            return
+        self.open_sections.symmetric_difference_update({title})
+        self._persist_preferences()
+        self.dirty = True
+
+    def _changed(self, title):
+        """Labels of the settings that are not at their default, so that a
+        folded section does not hide them."""
+        return [self.fields[index].label
+                for index in dict(self._config_sections()).get(title, ())
+                if index < len(self._default_values) and
+                self.fields[index].value != self._default_values[index]]
+
+    def _config_field_indexes(self):
+        """Shown settings in page order (also the keyboard order); a folded
+        section's settings are skipped."""
+        return [index for title, indexes in self._config_sections()
+                if not self._folded(title) for index in indexes]
+
+    def _columns(self, width):
+        """Grid columns that fit the window width."""
+        return max(1, (width-2*GUTTER+CELL_GAP)//(CELL_MIN_WIDTH+CELL_GAP))
+
+    def _span(self, index, columns):
+        key = self._field_key(self.fields[index])
+        if key in FULL_WIDTH_SETTINGS:
+            span = columns
+        else:
+            span = 1
+        return max(1, min(span, columns))
+
+    def _pack(self, indexes, columns):
+        """Lines of (field, first column, columns spanned), left to right."""
+        lines, line, used = [], [], 0
+        for index in indexes:
+            span = self._span(index, columns)
+            if used+span > columns:
+                lines.append(tuple(line))
+                line, used = [], 0
+            line.append((index, used, span))
+            used += span
+        if line:
+            lines.append(tuple(line))
+        return lines
+
+    def _config_items(self, width):
+        """Page lines: ('header', title), ('line', cells), ('note', text)."""
+        columns = self._columns(width)
+        items = []
+        for title, indexes in self._config_sections():
+            items.append(('header', title))
+            if not self._folded(title):
+                items.extend(('line', line)
+                             for line in self._pack(indexes, columns))
+            if title == CONFIG_SECTIONS[0][0] and self.started:
+                items.append(('note', 'Stop to change the grey settings'))
+        return items
+
+    @staticmethod
+    def _item_height(kind):
+        return ROW_HEIGHT if kind == 'line' else HEADER_HEIGHT
+
+    def _runtime_locked(self, field):
+        """True for an option that cannot change while receiving."""
+        if not self.started:
+            return False
+        return (field.action is not None and
+                field.dest not in LIVE_RUNTIME_DESTS)
+
+    def _config_room(self, size=None):
+        """Pixels between the toolbar and the footer."""
+        width, height = size or (self.width, self.height)
+        return max(0, height-TOOLBAR_HEIGHT-6-self._footer_height(width)-4)
+
+    def _items_fitting(self, items, first, room):
+        count = used = 0
+        for kind, _payload in items[first:]:
+            used += self._item_height(kind)
+            if used > room:
+                break
+            count += 1
+        return count
+
+    def _max_scroll(self, items, room):
+        used = 0
+        for position in range(len(items)-1, -1, -1):
+            used += self._item_height(items[position][0])
+            if used > room:
+                return min(position+1, len(items)-1)
+        return 0
+
+    def _scroll_to(self, index, size=None):
+        """Scroll the setup page so the line holding a field is in view, in
+        its section unfolded."""
+        for title, indexes in self._config_sections():
+            if index in indexes and self._folded(title):
+                self.open_sections.add(title)
+        size = size or (self.width, self.height)
+        items = self._config_items(size[0])
+        room = self._config_room(size)
+        position = next((line for line, (kind, payload) in enumerate(items)
+                         if kind == 'line' and
+                         any(cell[0] == index for cell in payload)), None)
+        if position is None:
+            return
+        if position < self.scroll:
+            self.scroll = position
+            # Keep a section header in view above its first line.
+            if position and items[position-1][0] == 'header':
+                self.scroll = position-1
+        else:
+            while (self.scroll < position and position >= self.scroll+
+                   self._items_fitting(items, self.scroll, room)):
+                self.scroll += 1
+        self.scroll = max(0, min(self.scroll, self._max_scroll(items, room)))
+
+    @staticmethod
+    def _help_text(field):
+        if field is None:
+            return ''
+        help_text = (getattr(field.action, 'help', '') if field.action
+                     else VIEW_HELP)
+        return '' if help_text == argparse.SUPPRESS else (help_text or '')
+
+    def _footer_content(self):
+        """(text, colour, wrap) for the one line at the bottom of Setup.
+
+        The selected setting's help, unless something needs attention: a
+        fresh notice or a device-discovery error.
+        """
+        if self.page == 'config' and not self._notice_fresh:
+            if self.device_error:
+                return self.device_error, (255, 182, 132), False
+            field = (self.fields[self.selected]
+                     if 0 <= self.selected < len(self.fields) else None)
+            help_text = self._help_text(field)
+            if help_text:
+                return help_text, (150, 172, 188), True
+        return self.notice, (165, 190, 207), False
+
+    def _footer_lines(self, width):
+        text, color, wrap = self._footer_content()
+        small = _font(13)
+        if wrap:
+            lines = _text_lines(text, width-84, small)[:2] or ['']
+        else:
+            lines = [_fit_text(text, small, width-84)]
+        return lines, color
+
+    def _footer_height(self, width):
+        return 13+17*len(self._footer_lines(width)[0])
+
+    def _change_page(self):
+        if self.editing:
+            self._finish_edit(self.fields[self.selected])
+        self.page = 'info' if self.page == 'config' else 'config'
+        self.dropdown = None
+        self.editing = False
+        self.dirty = True
+
+    def _on_mouse(self, glfw, window, button, action, _mods):
+        if button != glfw.MOUSE_BUTTON_LEFT or action != glfw.PRESS:
+            return
+        if self.image_only:
+            # No controls are drawn: any click brings the Live view back.
+            self._set_image_only(False)
+            self._reveal_toolbar()
+            return
+        self._reveal_toolbar()
+        x, y = glfw.get_cursor_pos(window)
+        keys = list(self.hits)
+        if self.dropdown is not None:
+            keys.sort(key=lambda key: 0 if key.startswith('option:') else 1)
+        hit = next((key for key in keys
+                    if self.hits[key][0] <= x < self.hits[key][2] and
+                    self.hits[key][1] <= y < self.hits[key][3]), None)
+        # A click on a control always repaints: switching tabs changes the
+        # page without any other handler asking for it, which left the old
+        # page on screen until the next click.
+        if hit is not None:
+            self.dirty = True
+        edit_valid = True
+        if self.editing:
+            edit_valid = self._finish_edit(self.fields[self.selected])
+        if hit == 'config_tab':
+            self.page, self.dropdown = 'config', None
+        elif hit == 'info_tab':
+            self.page, self.dropdown = 'info', None
+        elif hit == 'copy_notice':
+            self._copy_notice(glfw, window)
+        elif hit == 'fullscreen':
+            self._toggle_fullscreen(glfw, window)
+        elif hit == 'image_only':
+            self._set_image_only(True)
+        elif hit == 'details_button':
+            field = next(field for field in self.fields
+                         if field.dest == 'show_diagnostics')
+            self._set_show_diagnostics(not field.value)
+        elif hit == 'start_stop':
+            if self.started:
+                self._stop_receiver()
+            elif edit_valid:
+                self._start_receiver()
+        elif hit == 'mute_button':
+            self._adjust_field(self._field('audio_muted'), 1)
+        elif hit in ('volume_down', 'volume_up'):
+            self._step_volume(-0.1 if hit == 'volume_down' else 0.1)
+        elif hit == 'mode_button':
+            self._select_choice(self._labelled(VIEW_LABEL),
+                                'tv' if self.pixel_display else 'pixels')
+        elif hit and hit.startswith('option:') and self.dropdown is not None:
+            index = int(hit.split(':', 1)[1])
+            field = self.fields[self.dropdown]
+            if 0 <= index < len(field.options):
+                self._select_choice(field, field.options[index][1])
+            else:
+                self.dropdown = None
+                self.dirty = True
+        elif hit and hit.startswith('section:') and self.page == 'config':
+            self._toggle_section(hit.split(':', 1)[1])
+        elif hit and hit.startswith('row:') and self.page == 'config':
+            index = int(hit.split(':', 1)[1])
+            self.selected = index
+            field = self.fields[index]
+            if self._runtime_locked(field):
+                self.notice = ('Receiver options are locked while receiving; '
+                               'close and relaunch to change them.')
+            elif not field.locked:
+                if field.kind == 'bool':
+                    self._adjust_field(field, 1)
+                elif field.kind == 'choice':
+                    if field.dest == 'device':
+                        self._refresh_input_choices()
+                        if not field.options:
+                            self.dropdown = None
+                            self.notice = (self.device_error or
+                                           'No audio input devices are available.')
+                            self.dirty = True
+                            return
+                    elif field.dest == 'audio_output_device':
+                        self._refresh_audio_output_choices()
+                    if self.dropdown == index:
+                        self.dropdown = None
+                        self.dropdown_scroll = 0
+                    else:
+                        self.dropdown = index
+                        self.dropdown_scroll = next(
+                            (option_index for option_index, (_label, value)
+                             in enumerate(field.options)
+                             if value == field.value), 0)
+                    if len(field.options) <= 1 and self.audio_output_error:
+                        self.notice = self.audio_output_error
+                elif field.kind == 'folder':
+                    if field.dest == 'read' and x < self.hits[hit][2]-84:
+                        self.editing = True
+                        self.edit_buffer = '' if field.value is None else str(field.value)
+                        self.notice = 'Type a WAV path, or clear it for live input. Enter to apply.'
+                    else:
+                        self._choose_save_directory(field)
+                else:
+                    self.editing = True
+                    self.edit_buffer = '' if field.value is None else str(field.value)
+            self.dirty = True
+        elif self.dropdown is not None:
+            self.dropdown = None
+            self.dirty = True
+        else:
+            self.dirty = True
+
+    def _on_key(self, glfw, window, key, _scancode, action, mods):
+        if action not in (glfw.PRESS, glfw.REPEAT):
+            return
+        if (not self.editing and key == glfw.KEY_C and
+                mods & (glfw.MOD_CONTROL | getattr(glfw, 'MOD_SUPER', 0))):
+            self._copy_notice(glfw, window)
+            return
+        if self.image_only and key == glfw.KEY_F:
+            # Fullscreen is its own switch: the picture stays image-only.
+            self._toggle_fullscreen(glfw, window)
+            return
+        if self.image_only and key == glfw.KEY_I:
+            self._set_image_only(False)
+            self._reveal_toolbar()
+            self._toggle_details()
+            return
+        if self.image_only and key == glfw.KEY_C:
+            self._set_image_only(False)
+            self.page = 'config'
+            self.dropdown = None
+            if self.fullscreen:
+                self._toggle_fullscreen(glfw, window)
+            self._reveal_toolbar()
+            self.dirty = True
+            return
+        if (self.fullscreen and key in (glfw.KEY_F, glfw.KEY_I)):
+            if self.editing:
+                self._finish_edit(self.fields[self.selected])
+            self._reveal_toolbar()
+            if key == glfw.KEY_F:
+                self._toggle_fullscreen(glfw, window)
+            else:
+                self._toggle_details()
+            return
+        self._reveal_toolbar()
+        if self.editing:
+            field = self.fields[self.selected]
+            if key in (glfw.KEY_ENTER, glfw.KEY_KP_ENTER):
+                self._finish_edit(field)
+            elif key == glfw.KEY_ESCAPE:
+                self.editing = False
+            elif key == glfw.KEY_BACKSPACE:
+                self.edit_buffer = self.edit_buffer[:-1]
+            elif key == glfw.KEY_A and mods & glfw.MOD_CONTROL:
+                self.edit_buffer = ''
+            self.dirty = True
+            return
+        if self.image_only:
+            if key in (glfw.KEY_ESCAPE, glfw.KEY_P):
+                self._set_image_only(False)
+            return
+        if key == glfw.KEY_F:
+            self._toggle_fullscreen(glfw, window)
+        elif key == glfw.KEY_P:
+            self._set_image_only(True)
+        elif key == glfw.KEY_I:
+            self._toggle_details()
+        elif key == glfw.KEY_TAB:
+            self._change_page()
+        elif key == glfw.KEY_C:
+            self.page = 'config'
+            self.dropdown = None
+            if self.fullscreen:
+                self._toggle_fullscreen(glfw, window)
+            self.toolbar_visible = True
+            self.last_ui_activity = time.monotonic()
+            self.dirty = True
+        elif key == glfw.KEY_ESCAPE:
+            if self.dropdown is not None:
+                self.dropdown = None
+                self.dirty = True
+            elif self.fullscreen:
+                self._toggle_fullscreen(glfw, window)
+            else:
+                glfw.set_window_should_close(window, True)
+        elif key in (glfw.KEY_ENTER, glfw.KEY_KP_ENTER) and self.page == 'config':
+            if self.dropdown is not None:
+                field = self.fields[self.dropdown]
+                if (field.options and
+                        0 <= self.dropdown_scroll < len(field.options)):
+                    self._select_choice(
+                        field, field.options[self.dropdown_scroll][1])
+                else:
+                    self.dropdown = None
+                    self.notice = (self.device_error if field.dest == 'device'
+                                   and self.device_error else
+                                   'No choices are available for this option.')
+                    self.dirty = True
+            else:
+                field = self.fields[self.selected]
+                if field.kind == 'bool':
+                    self._adjust_field(field, 1)
+                elif field.kind == 'choice' and field.locked:
+                    self.notice = ('View is Exact pixels; set it to TV to '
+                                   'change this.')
+                elif field.kind == 'choice':
+                    if field.dest == 'device':
+                        self._refresh_input_choices()
+                        if not field.options:
+                            self.dropdown = None
+                            self.notice = (self.device_error or
+                                           'No audio input devices are available.')
+                            self.dirty = True
+                            return
+                    elif field.dest == 'audio_output_device':
+                        self._refresh_audio_output_choices()
+                    self.dropdown = self.selected
+                    self.dropdown_scroll = next(
+                        (option_index for option_index, (_label, value)
+                         in enumerate(field.options) if value == field.value),
+                        0)
+                    if (field.dest == 'audio_output_device' and
+                            len(field.options) <= 1 and
+                            self.audio_output_error):
+                        self.notice = self.audio_output_error
+                elif (field.dest in ('freewheel_seconds', 'audio_volume') and
+                      (not self.started or
+                       field.dest in LIVE_RUNTIME_DESTS) and
+                      not field.locked):
+                    self.editing = True
+                    self.edit_buffer = str(field.value or '')
+                elif field.kind == 'folder' and not field.locked:
+                    self._choose_save_directory(field)
+                elif not self.started and not field.locked:
+                    self.editing = True
+                    self.edit_buffer = str(field.value or '')
+                self.dirty = True
+        elif key in (glfw.KEY_UP, glfw.KEY_DOWN) and self.page == 'config':
+            if self.dropdown is not None:
+                options = self.fields[self.dropdown].options
+                self.dropdown_scroll = max(
+                    0, min(len(options)-1, self.dropdown_scroll+
+                           (1 if key == glfw.KEY_DOWN else -1)))
+            else:
+                delta = -1 if key == glfw.KEY_UP else 1
+                order = self._config_field_indexes()
+                position = order.index(self.selected) if self.selected in order else 0
+                position = max(0, min(len(order)-1, position+delta))
+                if order:
+                    self.selected = order[position]
+                    self._scroll_to(self.selected)
+            self.dirty = True
+        elif key in (glfw.KEY_UP, glfw.KEY_DOWN) and self.page == 'info':
+            if key == glfw.KEY_DOWN:
+                self.info_follow = True
+                self.info_scroll = 10**9
+            else:
+                self.info_follow = False
+                self.info_scroll = max(0, self.info_scroll-1)
+            self.dirty = True
+        elif key in (glfw.KEY_LEFT, glfw.KEY_RIGHT) and self.page == 'config':
+            if self.dropdown is not None:
+                self._adjust_field(self.fields[self.dropdown],
+                                   -1 if key == glfw.KEY_LEFT else 1)
+                self.dropdown = None
+            else:
+                self._adjust_field(self.fields[self.selected],
+                                   -1 if key == glfw.KEY_LEFT else 1)
+            self.dirty = True
+
+    def _on_char(self, _window, codepoint):
+        if self.editing and codepoint >= 32:
+            self.edit_buffer += chr(codepoint)
+            self.dirty = True
+
+    def _finish_edit(self, field):
+        if self._runtime_locked(field):
+            self.editing = False
+            self.notice = ('Receiver options are locked while receiving; '
+                           'close and relaunch to change them.')
+            self.dirty = True
+            return False
+        value = self.edit_buffer.strip()
+        if field.dest in ('freewheel_seconds', 'audio_volume'):
+            try:
+                number = float(value)
+                valid = (np.isfinite(number) and
+                         (number >= 0 if field.dest == 'freewheel_seconds'
+                          else 0.0 <= number <= 1.0))
+                if not valid:
+                    raise ValueError
+            except ValueError:
+                self.editing = False
+                self.notice = (
+                    'Freewheel duration must be non-negative.'
+                    if field.dest == 'freewheel_seconds' else
+                    'Passthrough volume must be between 0 and 1.')
+                self.dirty = True
+                return False
+            field.value = number
+        else:
+            field.value = value
+        self.editing = False
+        self.notice = f'{field.label} updated.'
+        self._update_runtime_option(field)
+        if field.dest in ('freewheel_seconds', 'audio_volume', 'save_dir', 'channels', 'read'):
+            self._persist_preferences()
+        self.dirty = True
+        return True
+
+    def _choose_save_directory(self, field):
+        try:
+            if field.dest == 'read':
+                from tools.modem_native_file_dialog import pick_file
+                selected = pick_file(field.value or '')
+            else:
+                selected = pick_save_directory(field.value or '')
+        except (OSError, RuntimeError) as exc:
+            self.notice = str(exc)
+        else:
+            if selected:
+                field.value = selected
+                self.notice = f'{field.label}: {selected}'
+                self._persist_preferences()
+        self.dirty = True
+
+    def _on_scroll(self, _window, _xoffset, yoffset):
+        if not yoffset:
+            return
+        self._reveal_toolbar()
+        delta = -1 if yoffset > 0 else 1
+        if self.dropdown is not None:
+            field = self.fields[self.dropdown]
+            self.dropdown_scroll = max(
+                0, min(max(0, len(field.options)-1),
+                       self.dropdown_scroll+delta))
+        elif self.page == 'config':
+            self.scroll = max(0, min(
+                self._max_scroll(self._config_items(self.width),
+                                 self._config_room()),
+                self.scroll+delta))
+        else:
+            if delta > 0:
+                self.info_follow = True
+                self.info_scroll = 10**9
+            else:
+                self.info_follow = False
+                self.info_scroll = max(0, self.info_scroll-1)
+        self.dirty = True
+
+    def run(self):
+        import glfw
+        import moderngl
+
+        if not glfw.init():
+            raise RuntimeError('GLFW initialization failed')
+        window = context = program = vertex_array = None
+        ui_texture = picture = None
+        frame_buffer = getattr(self.modem_live, 'FRAME_BUFFER', None)
+        set_frame_notifier = getattr(frame_buffer, 'set_notifier', None)
+        try:
+            window, context, use_gles = _create_graphics_context(
+                glfw, moderngl)
+            self._window = window
+            self._glfw = glfw
+            if set_frame_notifier is not None:
+                set_frame_notifier(glfw.post_empty_event)
+            initial_width, initial_height = glfw.get_window_size(window)
+            minimum_width = max(320, min(520, int(initial_width)))
+            minimum_height = max(240, min(400, int(initial_height)))
+            self._window_limits = (minimum_width, minimum_height)
+            glfw.set_window_size_limits(window, minimum_width, minimum_height,
+                                        glfw.DONT_CARE, glfw.DONT_CARE)
+            glfw.swap_interval(1)
+            vertex_shader = _shader_for_context(VERTEX_SHADER, use_gles)
+            fragment_shader = _shader_for_context(FRAGMENT_SHADER, use_gles)
+            program = context.program(vertex_shader=vertex_shader,
+                                      fragment_shader=fragment_shader)
+            program['image'].value = 0
+            vertex_array = context.vertex_array(program, [])
+            picture = PictureRenderer(
+                context, lambda shader: _shader_for_context(shader, use_gles))
+            glfw.set_key_callback(
+                window, lambda w, k, s, a, m: self._on_key(glfw, w, k, s, a, m))
+            glfw.set_char_callback(window, self._on_char)
+            glfw.set_cursor_pos_callback(window, self._on_cursor_position)
+            glfw.set_mouse_button_callback(
+                window, lambda w, b, a, m: self._on_mouse(glfw, w, b, a, m))
+            glfw.set_scroll_callback(window, self._on_scroll)
+            glfw.set_window_refresh_callback(
+                window, lambda _window: setattr(self, 'dirty', True))
+
+            def next_event_timeout(now):
+                # GLFW's blocking wait delays Python signal handling. Keep a
+                # low-frequency fallback so Ctrl-C is observed while idle.
+                timeout = QUIET_WAIT_SECONDS
+                receiver_active = (self.receiver_thread is not None and
+                                   self.receiver_thread.is_alive())
+                receiver_stopped = (self.receiver_thread is not None and
+                                    not receiver_active and
+                                    (self.started or self.notice.startswith(
+                                        'Stopping receiver')))
+                if (receiver_active and not self.image_only and
+                        self.page == 'info'):
+                    timeout = (INFO_REFRESH_SECONDS
+                               if self._diagnostics_visible() else
+                               FOOTER_REFRESH_SECONDS)
+
+                if receiver_stopped or not self.output.empty():
+                    timeout = (0.001 if timeout is None else
+                               min(timeout, 0.001))
+
+                if self.info_refresh_pending:
+                    remaining = max(
+                        0.001, self.last_info_refresh+
+                        INFO_REFRESH_SECONDS-now)
+                    timeout = (remaining if timeout is None else
+                               min(timeout, remaining))
+
+                if (self.fullscreen and self.toolbar_visible and
+                        not self.image_only and self.dropdown is None and
+                        not self.editing and
+                        glfw.get_cursor_pos(window)[1] >
+                        FULLSCREEN_TOOLBAR_EDGE):
+                    remaining = max(
+                        0.001, self.last_ui_activity+
+                        FULLSCREEN_TOOLBAR_HIDE_SECONDS-now)
+                    timeout = (remaining if timeout is None else
+                               min(timeout, remaining))
+
+                if self._profile_ui_enabled():
+                    remaining = (0.001 if self.profile_wall is None else
+                                 max(0.001, self.profile_wall+5.0-now))
+                    timeout = (remaining if timeout is None else
+                               min(timeout, remaining))
+                return timeout
+
+            self.device_watch_stop.clear()
+            self.device_watch_thread = threading.Thread(
+                target=self._watch_devices, args=(self.device_watch_stop,),
+                name='modem-receiver-device-watch', daemon=True)
+            self.device_watch_thread.start()
+
+            first_iteration = True
+            while not glfw.window_should_close(window):
+                # Frame publication and window callbacks wake GLFW immediately.
+                # Timed waits are reserved for visible status, toolbar, and
+                # profiler refreshes; a stopped, idle window blocks in GLFW.
+                if first_iteration:
+                    first_iteration = False
+                else:
+                    timeout = next_event_timeout(time.monotonic())
+                    glfw.wait_events_timeout(timeout)
+                self._process_output()
+                self._process_device_updates()
+                self._poll_frame()
+                self._poll_diagnostics()
+                self._profile_ui_if_enabled()
+                self._poll_receiver_lifecycle()
+                now = time.monotonic()
+                cursor_y = glfw.get_cursor_pos(window)[1]
+                self._update_toolbar_visibility(now, cursor_y)
+                if (self.info_refresh_pending and
+                        now-self.last_info_refresh >= INFO_REFRESH_SECONDS):
+                    self.dirty = True
+                    self.info_refresh_pending = False
+                    self.last_info_refresh = now
+                window_size = glfw.get_window_size(window)
+                window_size = (max(320, int(window_size[0])),
+                               max(240, int(window_size[1])))
+                framebuffer_size = glfw.get_framebuffer_size(window)
+                if window_size != self.last_ui_size:
+                    self.width, self.height = window_size
+                    self.last_ui_size = window_size
+                    self.dirty = True
+                if (ui_texture is not None and
+                        ui_texture.size != window_size and not self.image_only):
+                    self.dirty = True
+
+                picture_viewport = None
+                if self.current_frame is not None:
+                    aspect = (getattr(self.current_frame, 'ratio', None) or
+                              self.modem_live.P.ASPECT_RATIOS[
+                                  self.current_frame.aspect & 7])
+                    if self.image_only:
+                        self._fit_window_to_picture(aspect)
+                        picture_viewport = _image_only_viewport(
+                            framebuffer_size, aspect)
+                    elif self.page == 'info':
+                        picture_viewport = self._picture_viewport(
+                            window_size, framebuffer_size, aspect)
+                if self.pixel_display and picture_viewport is not None:
+                    picture_viewport = whole_pixels(
+                        picture_viewport, self.current_frame.shapes[0])
+                picture_needs_draw = (
+                    self.picture_dirty and
+                    (self.page == 'info' or self.image_only))
+                if picture_needs_draw:
+                    if self.current_frame is not None:
+                        picture.view = 'pixels' if self.pixel_display else 'tv'
+                        picture.upload(self.current_frame)
+                    self.picture_dirty = False
+
+                if self.image_only:
+                    if self.dirty or picture_needs_draw:
+                        context.viewport = (0, 0, *framebuffer_size)
+                        context.clear(0.0, 0.0, 0.0, 1.0)
+                        if picture.ready and picture_viewport is not None:
+                            picture.render(picture_viewport)
+                        glfw.swap_buffers(window)
+                        if picture_needs_draw and self.current_frame is not None:
+                            self.display_latency_ms = max(
+                                0.0, 1000*(time.monotonic()-
+                                          self.current_frame.published_at))
+                    self.dirty = False
+                    title = 'Receiver · Image only'
+                    if title != self.last_title:
+                        glfw.set_window_title(window, title)
+                        self.last_title = title
+                    continue
+
+                ui_needs_draw = self.dirty
+                if ui_needs_draw:
+                    rgba = self._canvas(window_size)
+                    ui_size = (rgba.shape[1], rgba.shape[0])
+                    if ui_texture is None or ui_texture.size != ui_size:
+                        if ui_texture is not None:
+                            ui_texture.release()
+                        ui_texture = context.texture(
+                            ui_size, 4, rgba.tobytes(), dtype='f1')
+                    else:
+                        ui_texture.write(rgba.tobytes())
+                    ui_texture.filter = (moderngl.LINEAR,
+                                         moderngl.LINEAR)
+                    ui_texture.repeat_x = False
+                    ui_texture.repeat_y = False
+                    self.dirty = False
+
+                if ui_needs_draw or picture_needs_draw:
+                    if (self.page == 'info' and self.current_frame is not None
+                            and picture.ready and
+                            picture_viewport is not None):
+                        if not picture_viewport[2] or not picture_viewport[3]:
+                            picture_viewport = None
+                    if picture_viewport is None:
+                        context.viewport = (0, 0, *framebuffer_size)
+                        ui_texture.use(location=0)
+                        vertex_array.render(
+                            mode=moderngl.TRIANGLES, vertices=3)
+                    else:
+                        # Recompose both buffers every swap, but shade the
+                        # image rectangle only once instead of under the UI.
+                        _draw_scissored_ui_regions(
+                            context, framebuffer_size,
+                            _scissors_outside_viewport(
+                                framebuffer_size, picture_viewport),
+                            ui_texture, vertex_array, moderngl.TRIANGLES)
+                        picture.render(picture_viewport)
+                    glfw.swap_buffers(window)
+                    if picture_needs_draw and self.current_frame is not None:
+                        self.display_latency_ms = max(
+                            0.0, 1000*(time.monotonic()-
+                                      self.current_frame.published_at))
+                title = ('Receiver · ' +
+                         ('Receiving' if self.started else
+                          'Stopped' if self.ever_started else 'Not started') +
+                         f' · {self.page.capitalize()}')
+                if title != self.last_title:
+                    glfw.set_window_title(window, title)
+                    self.last_title = title
+        finally:
+            self.device_watch_stop.set()
+            if self.receiver_stop is not None:
+                self.receiver_stop.set()
+            if self.receiver_thread is not None:
+                self.receiver_thread.join(timeout=2)
+            if set_frame_notifier is not None:
+                set_frame_notifier(None)
+            # The receiver may outlive the bounded join; suppress its optional
+            # event notification before destroying GLFW's global state.
+            self._window = None
+            self._glfw = None
+            if ui_texture is not None:
+                ui_texture.release()
+            if picture is not None:
+                picture.release()
+            if vertex_array is not None:
+                vertex_array.release()
+            if program is not None:
+                program.release()
+            if context is not None:
+                context.release()
+            if window is not None:
+                glfw.destroy_window(window)
+            glfw.terminate()
+
+
+def main(modem_live=None):
+    if modem_live is None:
+        from tools import modem_live
+    root_parser, receive_parser = _receive_parser(modem_live)
+    devices, device_error = _input_devices()
+    audio_outputs, audio_output_error = _output_devices()
+    ReceiverGui(modem_live, root_parser, receive_parser, devices,
+                device_error, audio_outputs, audio_output_error).run()
+
+
+if __name__ == '__main__':
+    main()

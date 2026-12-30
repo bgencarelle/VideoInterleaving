@@ -60,7 +60,7 @@ def window_size_for_workarea(width, height, desired=(1040, 760),
 
 def _enumerate_camera_sources():
     """Reuse the modem sender's platform-specific camera discovery."""
-    from tools.v7_send_gui import enumerate_camera_sources
+    from tools.modem_send_gui import enumerate_camera_sources
 
     return enumerate_camera_sources()
 
@@ -1051,7 +1051,7 @@ class ScopeLauncher:
 
     def _discover_capture_fps(self, camera):
         try:
-            from tools.v7_send_gui import enumerate_capture_fps
+            from tools.modem_send_gui import enumerate_capture_fps
             choices = enumerate_capture_fps("camera", camera=camera)
             error = ""
         except Exception as exc:

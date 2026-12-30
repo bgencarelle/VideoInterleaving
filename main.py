@@ -445,14 +445,9 @@ def configure_runtime():
     )
 
     # Modem is independent of the XY waveform and the video/GL display stack.
-    parser.add_argument("--modem-source", choices=("bake", "images"),
-                        default="bake",
-                        help="V7 source: prebaked slabs or normal images "
-                             "encoded at runtime (default: bake)")
-    parser.add_argument("--modem-dir", help="RGBA modem bake from utilities/convert_to_modem_dct.py")
     parser.add_argument("--modem-channels", default="1,2", help="1-based stereo output pair")
     parser.add_argument("--modem-latency", default="high",
-                        help="low, high, or seconds (default high, as the V7 "
+                        help="low, high, or seconds (default high, as the live "
                              "sender: a bigger output buffer rides out the "
                              "system slowing the app down, e.g. on another "
                              "desktop; the image clock allows for it)")
@@ -467,19 +462,12 @@ def configure_runtime():
                         help="Minimum encoding lead before a send deadline (default 25)")
     parser.add_argument("--modem-speed", "--speed", dest="modem_speed",
                         type=float, default=1.0,
-                        help="V7 playback speed 0.25..4x (default 1; 1x is tape-safe). "
+                        help="Playback speed 0.25..4x (default 1; 1x is tape-safe). "
                              "Above the output Nyquist limit, high-frequency detail is lost")
-    # The picture encode is the V7 sender's own, with its shipped defaults
-    # (tools/v7_send_defaults.py): what the sender GUI starts with.
-    parser.add_argument("--modem-profile", default=None,
-                        help="V7 wire profile (default: the sender's, "
-                             "tools/v7_send_defaults.py)")
-    parser.add_argument("--modem-pixel-encode", action="store_true",
-                        help="V7 Pixel encode instead of Direct DCT")
     parser.add_argument("--modem-send-arg", action="append", default=[],
                         metavar="ARG",
-                        help="Pass one more option to the V7 sender's encode, "
-                             "e.g. --modem-send-arg=--no-linear-preshrink")
+                        help="Pass one more option to the live sender's encoder, "
+                             "e.g. --modem-send-arg=--mono-video-side=left")
     modem_length = parser.add_mutually_exclusive_group()
     modem_length.add_argument(
         "--modem-frames", type=int, default=0,
@@ -526,10 +514,11 @@ def configure_runtime():
             args.scope_source = "images"
     settings.LAYER_BAKE_DIR = None
     if args.bake_dir:
-        if args.dir or args.xy_dir or args.modem_dir:
-            parser.error("--bake-dir selects the source; omit --dir/--xy-dir/--modem-dir")
-        if ((args.mode == 'scope' and args.scope_source == 'images') or
-                (args.mode == 'modem' and args.modem_source == 'images')):
+        if args.dir or args.xy_dir:
+            parser.error("--bake-dir selects the source; omit --dir/--xy-dir")
+        if args.mode == 'modem':
+            parser.error("--mode modem sends the pictures themselves; use --dir")
+        if args.mode == 'scope' and args.scope_source == 'images':
             parser.error("--bake-dir requires baked playback")
         try:
             from baked_layers import package_output
@@ -542,8 +531,6 @@ def configure_runtime():
             args.xy_dir = output
             args.scope_source = 'bake'
             args.scope_list_from_images = False
-        elif args.mode == 'modem':
-            args.modem_dir = output
         else:
             settings.LAYER_BAKE_DIR = output
     if args.local_frame_port is not None:
@@ -583,42 +570,24 @@ def configure_runtime():
                 not 0.25 <= args.modem_speed <= 4.0):
             parser.error("--modem-speed must be finite and between 0.25 and 4")
         if args.modem_clock == settings.CLIENT_MODE:
-            parser.error("--modem-clock 3 (CLIENT_MODE) is not supported by the V7 modem")
+            parser.error("--modem-clock 3 (CLIENT_MODE) is not supported by modem mode")
         if args.modem_wav and args.modem_clock != settings.FREE_CLOCK:
             parser.error("--modem-wav requires the free clock (--modem-clock 255); "
                          "a live MIDI clock cannot drive a deterministic WAV")
         if args.scope_ask:
-            parser.error("V7 modem mode takes --device explicitly; use "
+            parser.error("Modem mode takes --device explicitly; use "
                          "--scope-device with the selected audio device")
-        # --dir names the directory to use, in this mode as in every other.
-        # It is not a source tree to append a suffix to; only the fallback,
-        # when no directory is given at all, derives one from IMAGES_DIR.
+        # --dir names the picture folders to use, in this mode as in every other.
         if args.dir:
             settings.IMAGES_DIR = os.path.abspath(args.dir)
-        if args.modem_source == "images":
-            if args.modem_dir:
-                parser.error("--modem-dir cannot be combined with --modem-source images")
-            settings.MAIN_FOLDER_PATH = os.path.join(settings.IMAGES_DIR, "face")
-            settings.FLOAT_FOLDER_PATH = os.path.join(settings.IMAGES_DIR, "float")
-            source_name = os.path.basename(os.path.normpath(settings.IMAGES_DIR)).replace(" ", "_")
-            suffix = f"{source_name}_modem"
-            settings.PROCESSED_DIR = os.path.join(CACHE_DIR, f"folders_processed_{suffix}")
-            settings.GENERATED_LISTS_DIR = os.path.join(CACHE_DIR, f"generated_lists_{suffix}")
-            os.makedirs(LOGS_DIR, exist_ok=True)
-            settings.CLOCK_MODE = args.modem_clock
-            return args, os.path.join(LOGS_DIR, "runtime_modem.log")
-        if not args.modem_dir:
-            args.modem_dir = (os.path.abspath(args.dir) if args.dir
-                              else settings.IMAGES_DIR + "_modem")
-        args.modem_dir = os.path.abspath(args.modem_dir)
-        if not os.path.isdir(args.modem_dir):
-            parser.error(f"Directory not found: {args.modem_dir}")
-        if not os.path.isfile(os.path.join(args.modem_dir, "modem.json")):
-            parser.error(f"No modem.json in {args.modem_dir}; "
-                         "run utilities/convert_to_modem_dct.py first")
-        settings.CLOCK_MODE = args.modem_clock
+        settings.MAIN_FOLDER_PATH = os.path.join(settings.IMAGES_DIR, "face")
+        settings.FLOAT_FOLDER_PATH = os.path.join(settings.IMAGES_DIR, "float")
+        source_name = os.path.basename(os.path.normpath(settings.IMAGES_DIR)).replace(" ", "_")
+        suffix = f"{source_name}_modem"
+        settings.PROCESSED_DIR = os.path.join(CACHE_DIR, f"folders_processed_{suffix}")
+        settings.GENERATED_LISTS_DIR = os.path.join(CACHE_DIR, f"generated_lists_{suffix}")
         os.makedirs(LOGS_DIR, exist_ok=True)
-        # Baked-only mode: no image scan, cache removal, ports, or GL setup.
+        settings.CLOCK_MODE = args.modem_clock
         return args, os.path.join(LOGS_DIR, "runtime_modem.log")
 
     # 1. Apply Directory Override
@@ -1311,7 +1280,7 @@ except Exception as e:
 def main(clock=CLOCK_MODE):
     if cli_args.mode == "modem":
         try:
-            from modem_v7_display import run_modem
+            from modem_app import run_modem
             run_modem(cli_args)
         except KeyboardInterrupt:
             print("\n[MODEM] Shutdown requested")

@@ -1,4 +1,4 @@
-"""Small audio adapters shared by the V7 sender and output path."""
+"""Small audio adapters shared by the sender and output path."""
 import argparse
 import numpy as np
 

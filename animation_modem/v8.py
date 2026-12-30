@@ -23,7 +23,7 @@ FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
 VERSION = 13                     # must match VERSION in native/v8/src/lib.rs
 PACKET = 3920
 META = 5
-# Loop details take turns, one kind per packet (V7 hides them in its checksum).
+# Loop details take turns, one kind per packet (the length, then the phase).
 LOOP_NONE, LOOP_FRAMES, LOOP_PHASE = 0, 1, 2
 INDEX_DOWN = 0x8000
 
@@ -153,7 +153,7 @@ def pack_details(aspect_code, source_index, loop=None, direction=1, turn=0,
                  ratio=None):
     """The five bytes in front of the picture: aspect (3 bits), screen bit, the
     picture's plan (2 bits, which the library fills in), loop kind (2 bits),
-    direction and index + 1 as in V7's metadata, the loop length or phase.
+    direction and index + 1, the loop length or phase.
     ``ratio``: the picture's exact width over height; not sent with a loop."""
     kind, field = LOOP_NONE, 0
     if ratio is not None and loop is None:

@@ -15,9 +15,9 @@ from unittest import mock
 
 import numpy as np
 
-from animation_modem import transport3, v7, v8
+from animation_modem import transport3, wire, v8
 
-RATE, PACKET = v7.RATE, v7.PULSE_FRAME
+RATE, PACKET = wire.RATE, wire.PULSE_FRAME
 READY, WHY = v8.available()
 
 
@@ -252,7 +252,7 @@ class PacketTests(unittest.TestCase):
         audio = change(np.concatenate([np.zeros(600), *self.packets, np.zeros(3000)]))
         audio = .8*audio/np.abs(audio).max()
         seen, receiver = {}, v8.Receiver()
-        for start, scale, _, direction, _ in v7.pulse_frame_profile_hits(
+        for start, scale, _, direction, _ in wire.pulse_frame_profile_hits(
                 np.asarray(audio, np.float32), direction='forward'):
             picture = receiver.picture(audio, start, scale)
             if picture is not None:
@@ -324,7 +324,7 @@ class PacketTests(unittest.TestCase):
         for source in (noise, np.zeros((64, 64, 3), np.uint8),
                        np.full((1080, 1920, 3), 255, np.uint8),
                        noise[:17, :9], scenery(0, 37, 911)):
-            code = v7.aspect_wire_code(source.shape[1::-1])
+            code = wire.aspect_wire_code(source.shape[1::-1])
             packet = self.sender.packet(source, v8.pack_details(code, 7))
             self.assertIsNotNone(self._read(packet))
 
@@ -349,7 +349,7 @@ class PacketTests(unittest.TestCase):
             picture = self._read(bent)
             self.assertGreater(picture.signal_db, 18)
 
-    def test_header_is_as_loud_as_v7s_and_the_end_mark_is_not(self):
+    def test_how_loud_the_header_and_the_end_mark_are(self):
         """The receiver sets its gain from the header; a loud end mark is bent
         by a hot tape, which spoils the timing."""
         for packet in self.packets:
@@ -359,10 +359,10 @@ class PacketTests(unittest.TestCase):
                                    delta=.05)
 
     def test_details_survive_packing(self):
-        loop = v7.LoopInfo(300, 41, True)
+        loop = wire.LoopInfo(300, 41, True)
         for direction in (-1, 1):
             for turn in (0, 1):
-                raw = v8.pack_details(3 | v7.ASPECT_SCREEN, 32766, loop,
+                raw = v8.pack_details(3 | wire.ASPECT_SCREEN, 32766, loop,
                                       direction, turn)
                 details = v8.unpack_details(raw)
                 self.assertEqual((details.aspect_code, details.screen_aspect,
@@ -379,7 +379,7 @@ class PacketTests(unittest.TestCase):
             self.assertAlmostEqual(details.ratio, ratio, delta=2e-4)
         self.assertIsNone(v8.unpack_details(v8.pack_details(0, 5)).ratio)
         looped = v8.unpack_details(v8.pack_details(
-            0, 5, v7.LoopInfo(300, 41, True), ratio=2.4))
+            0, 5, wire.LoopInfo(300, 41, True), ratio=2.4))
         self.assertIsNone(looped.ratio)
         self.assertEqual(looped.loop_field, 300)
 
@@ -402,12 +402,12 @@ class LiveToolTests(unittest.TestCase):
 
     @staticmethod
     def _run(*arguments):
-        from tools import v7_live
+        from tools import modem_live
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
-            args = v7_live.parser().parse_args(list(arguments))
-            (v7_live.run_send if args.mode == 'send' else
-             v7_live.run_receive)(args)
+            args = modem_live.parser().parse_args(list(arguments))
+            (modem_live.run_send if args.mode == 'send' else
+             modem_live.run_receive)(args)
         return out.getvalue()
 
     def _receive(self, audio):
@@ -435,11 +435,11 @@ class LiveToolTests(unittest.TestCase):
     def test_a_circle_stays_round(self):
         """Whatever the source's shape, in the receiver's window and in the
         sender's preview."""
-        from tools import v7_live
-        from tools.v7_gl_viewer import fit_viewport
-        encoder = v7_live.build_send_encoder(v7_live.parser().parse_args(
-            ['send', '--profile', 'v8-mono', '--source', 'test']))
-        loop = v7.LoopInfo(300, 41, True)
+        from tools import modem_live
+        from tools.modem_gl_viewer import fit_viewport
+        encoder = modem_live.build_send_encoder(modem_live.parser().parse_args(
+            ['send', '--source', 'test']))
+        loop = wire.LoopInfo(300, 41, True)
 
         def round_in(luma, wide, high):
             """How wide the bright disc is for its height, shown this large."""
@@ -456,14 +456,15 @@ class LiveToolTests(unittest.TestCase):
                 with self.subTest(size=(width, height), loop=bool(looped)):
                     for _ in range(2):      # the first tells there is a loop
                         value, aspect, preview = encoder.frame_values(
-                            source, return_resized=True)
-                        with v7.send_stamps({5: (looped, 1)}):
-                            wire = encoder.wire_audio([value], [aspect], 1, [5])
-                    heard = np.concatenate([np.zeros((600, 2)), wire,
+                            source, preview=True)
+                        sound = encoder.wire_audio(
+                            [value], [aspect], 1, [5],
+                            {} if looped is None else {5: (looped, 1)})
+                    heard = np.concatenate([np.zeros((600, 2)), sound,
                                             np.zeros((600, 2))])[:, 1]
                     got = v8.Receiver().picture(heard, 600, 1.0)
                     shape = (got.details.ratio or
-                             v7.V7_ASPECT_RATIOS[got.details.aspect_code])
+                             wire.ASPECT_RATIOS[got.details.aspect_code])
                     window = fit_viewport((1200, 900), shape)[2:]
                     self.assertAlmostEqual(round_in(luma(got), *window), 1,
                                            delta=.03)
@@ -519,7 +520,7 @@ class LiveToolTests(unittest.TestCase):
 
     def _listen(self, side, seconds=3.0):
         """What the live receiver plays, with stand-ins for both devices."""
-        from tools import v7_live
+        from tools import modem_live
         rate, played, stop = self.rate, [], threading.Event()
         picture = np.tile(self.audio[:, 1], 5)[:int(seconds*rate)]
         captured = np.empty((len(picture), 2), np.float32)
@@ -592,96 +593,19 @@ class LiveToolTests(unittest.TestCase):
         audio.check_input_settings = lambda **_: None
         audio.PortAudioError = OSError
         audio.InputStream, audio.OutputStream = Input, Output
-        args = v7_live.parser().parse_args([
+        args = modem_live.parser().parse_args([
             'receive', '--device', '0', '--audio-output-device', '0',
             '--headless'])
         args.stop_event = stop
         with mock.patch.dict(sys.modules, {'sounddevice': audio}), \
                 contextlib.redirect_stdout(io.StringIO()):
-            v7_live.run_receive(args)
+            modem_live.run_receive(args)
         return np.concatenate(played or [np.zeros(1)])
-
-    def test_sender_window_shows_no_v7_encode_settings(self):
-        from tools import v7_send_gui as gui
-        devices = [gui.OutputDevice(0, 'Out', 2, 48000)]
-
-        class Audio:
-            @staticmethod
-            def check_output_settings(**_):
-                pass
-        settings = {'device': 0, 'source': 'test', 'profile': 'v8-mono',
-                    'dct_encode': False, 'pixel_encode': True,
-                    'dct_kernel': 'no such kernel', 'source_audio': 'off'}
-        command = gui.build_command(settings, devices, Audio)
-        self.assertEqual(command[command.index('--profile')+1], 'v8-mono')
-        self.assertIn('--mono-video-side', command)
-        for word in command:
-            self.assertNotRegex(word, r'^--(no-)?(dct|pixel|luma|clip|encode|'
-                                      r'linear|perceptual|capture-filter)')
-
-    def test_the_window_adds_no_ripples(self):
-        """V8's picture is pixels: on the larger grid it must not ring."""
-        from tools.v7_gl_viewer import dct_reconstruct_planes
-        edge = np.full((80, 104), -.9, np.float32)
-        edge[:, 50:] = .9
-        colour = np.zeros((80, 104), np.float32)
-        for mode, scale in (('off', 1), ('2x', 2), ('4x', 4)):
-            shown = dct_reconstruct_planes((edge, colour, colour), mode,
-                                           edge='on', chroma='guided',
-                                           finished=True)
-            self.assertEqual(shown[0].shape, (80*scale, 104*scale))
-            # (enlarged only half as far: the graphics card does the rest)
-            half = max(scale, 2)//2
-            for big in shown[1:]:
-                self.assertEqual(big.shape, (80*half, 104*half))
-            luma = shown[0]
-            # (only the way from one pixel to the next is in between)
-            np.testing.assert_allclose(luma[:, :47*scale], -.9, atol=1e-5)
-            np.testing.assert_allclose(luma[:, 53*scale:], .9, atol=1e-5)
-            np.testing.assert_allclose(shown[1], 0, atol=1e-5)
-        window = dct_reconstruct_planes((edge, colour, colour), 'viewport',
-                                        (640, 480), finished=True)[0]
-        self.assertLessEqual(float(np.abs(window).max()), .9+1e-5)
-        hard = dct_reconstruct_planes((edge, colour, colour), 'pixel',
-                                      finished=True)[0]
-        np.testing.assert_allclose(hard[::8, ::8], edge, atol=1e-5)
-
-    def test_tv_clears_halos_only_and_exact_pixels_are_exact(self):
-        from tools.v7_gl_viewer import dct_reconstruct_planes
-        from tools.v7_receiver_gui import _whole_pixels
-        dot = np.full((80, 104), -.5, np.float32)
-        dot[40, 50] = .5
-        planes = dot, np.zeros((80, 104), np.float32), np.zeros((80, 104), np.float32)
-        tv = dct_reconstruct_planes(planes, 'viewport', (1040, 800), finished=True)[0]
-        # A single bright pixel is detail, not a halo: it stays.
-        self.assertGreater(tv.max(), .45)
-        np.testing.assert_allclose(tv[:350], -.5, atol=1e-5)
-        exact = dct_reconstruct_planes(planes, 'pixel', finished=True)[0]
-        np.testing.assert_allclose(exact, np.kron(dot, np.ones((8, 8))), atol=1e-6)
-        # On screen each of them takes the same whole number of pixels.
-        self.assertEqual(_whole_pixels((10, 20, 1100, 850), (80, 104)),
-                         (40, 45, 1040, 800))
-        self.assertEqual(_whole_pixels((0, 0, 60, 50), (80, 104)), (0, 0, 60, 50))
-
-    def test_halos_go_and_faint_detail_stays(self):
-        from animation_modem.v7_dct_display import without_halos
-        rng = np.random.default_rng(3)
-        faint = rng.normal(0, .06, (80, 104)).astype(np.float32)
-        # Without a strong edge near it nothing changes, however faint.
-        calm = np.clip(faint, -.15, .15)
-        np.testing.assert_array_equal(without_halos(calm), calm)
-        # Beside one, the same faint pattern is evened out; the edge stays.
-        edge = np.where(np.arange(104) < 52, -.8, .8).astype(np.float32)
-        clean = without_halos(edge+calm)
-        near = np.s_[4:-4, 49:52]
-        self.assertLess(np.std(clean[near]), .6*np.std((edge+calm)[near]))
-        self.assertGreater(float((clean[:, 52]-clean[:, 51]).mean()), 1.5)
-        np.testing.assert_array_equal(clean[:, :48], (edge+calm)[:, :48])
 
     def test_a_smaller_picture_keeps_letters_strong_and_has_no_halos(self):
         page = np.full((672, 896, 3), 90, np.uint8)
         page[:, 300:] = 200                     # an edge
-        code = v7.aspect_wire_code((896, 672))
+        code = wire.aspect_wire_code((896, 672))
         rows, cols = v8.full_size(code)
         wide = 896/cols                         # page pixels to a coded one
         page[100:500, 600:600+round(wide)] = 20    # a stroke, one coded pixel wide
@@ -699,7 +623,7 @@ class LiveToolTests(unittest.TestCase):
         rng = np.random.default_rng(0)
         chart = np.kron(rng.integers(0, 2, (60, 80, 3)),
                         np.ones((8, 8, 1))).astype(np.uint8)*255
-        code = v7.aspect_wire_code((640, 480))
+        code = wire.aspect_wire_code((640, 480))
         sender, receiver = v8.Sender(1e6), v8.Receiver()
         for number in range(3):
             sound = sender.packet(chart, v8.pack_details(code, number))
@@ -713,7 +637,7 @@ class LiveToolTests(unittest.TestCase):
         rows, cols = np.mgrid[:480, :640]
         rgb = np.stack([cols*255//639, rows*255//479,
                         128+100*np.sin(cols/40)], 2).astype(np.uint8)
-        code = v7.aspect_wire_code((640, 480))
+        code = wire.aspect_wire_code((640, 480))
         sender, receiver = v8.Sender(1e6), v8.Receiver()
         for tones in ((1.0, 1.0), (1.2, 1.4)):
             sent = v8.Source(rgb, code, *tones).planes()
@@ -726,16 +650,6 @@ class LiveToolTests(unittest.TestCase):
                 part = got.values[at:at+plane.size].reshape(plane.shape)
                 at += plane.size
                 self.assertLess(np.abs((part+1)*127.5-plane).mean(), 4)
-
-    def test_sender_window_says_what_v8_uses(self):
-        from tools import v7_send_gui as gui
-        window = gui.SenderGui()
-        for profile, count in (('v8-mono', 1), ('aspect-mono-500', 0)):
-            window._assign('profile', profile)
-            kinds = [kind for kind, _ in window._setup_items(1000)]
-            self.assertEqual(kinds.count('hint'), count)
-            titles = [title for title, _ in window._setup_sections()]
-            self.assertEqual('Picture encode' in titles, not count)
 
 
 if __name__ == '__main__':

@@ -144,7 +144,8 @@ More in [`docs/SCOPE_UPGRADE.md`](docs/SCOPE_UPGRADE.md).
 
 ## Send pictures as sound (the modem)
 
-The modem turns pictures into sound on two audio channels. Play that sound
+The modem turns pictures into sound on one audio channel; the other stays free
+for a soundtrack. Play that sound
 into another computer's audio input (by cable, tape or recorder), and the
 receiver turns it back into pictures.
 
@@ -169,18 +170,17 @@ On the computer that will show the pictures:
 ```
 
 Choose the audio input in Setup and press Start. The receiver works out on
-its own how the sound was sent, so there is nothing else to set. It also
-lines up the left and right channels if one arrives a little late.
+its own how fast and which way round the sound plays, so there is nothing else
+to set.
 
 Keys in the receiver window: `P` shows only the picture, `F` goes full
 screen, `I` shows details, `Esc` goes back.
 
-With a mono sender, one channel is the picture and the other is sound, which
-the receiver plays. **Mono picture side** (Auto, Left or Right) says which
-channel is the picture; Auto finds it. The sound is played 0.6 seconds late
-on purpose: that is enough time to cut out any picture signal that turns up
-on the sound channel (for example when the sender switches to stereo), so it
-never reaches the speakers.
+One channel is the picture and the other is sound, which the receiver plays.
+**Mono picture side** (Auto, Left or Right) says which channel is the picture;
+Auto finds it. The sound is played a little late on purpose: that is enough time
+to cut out picture signal that turns up on the sound channel (for example when
+the channels swap), so it does not reach the speakers.
 
 Without the window:
 
@@ -190,8 +190,7 @@ Without the window:
 
 ### 2. Start a sender
 
-There are three ways to send. With no extra options, all three send the same
-way, using the best settings found so far.
+There are three ways to send. All three send the same way.
 
 **The sender window**, for a camera, the screen, a video file or a video stream:
 
@@ -204,8 +203,7 @@ window to send it; for a stream choose "Video stream (URL)" and paste its addres
 Click the message at the bottom to copy it. The other sections are folded; click one to open it. A
 folded section names what is not at its default.
 
-**Profile** "Mono · V8" sends a sharper picture on one channel and leaves
-the other for sound. It needs a small library built once on each computer
+The modem needs a small library built once on each computer
 (`./scripts/build_v8.sh`, which also gets the newest version first;
 `--no-pull` skips that); see [docs/V8.md](docs/V8.md).
 
@@ -220,7 +218,7 @@ the other for sound. It needs a small library built once on each computer
 **Your picture folder**, from the main app:
 
 ```bash
-.venv/bin/python main.py --mode modem --modem-source images --dir images \
+.venv/bin/python main.py --mode modem --dir images \
   --device "Your audio output"
 ```
 
@@ -258,52 +256,24 @@ restart controls remain on the live page.
 ./vi.modem-receive --read capture.wav --headless --save-dir decoded
 ```
 
-Both sender and receiver accept a 1-based `--channels 3,4` pair. Left/right in
-a mono profile refers to the order within that pair. The sender GUI also offers
+Both sender and receiver accept a 1-based `--channels 3,4` pair. Left and right
+refer to the order within that pair. The sender GUI also offers
 an optional requested sample rate; blank follows the device setting.
 
-See [Playback and WAV workflows](docs/V7_PLAYBACK_FILE_IO.md) for limits,
-file formats and source-time behavior.
+See [the modem in detail](docs/MODEM_MODE.md) for limits and file formats.
 
-Standalone V7 sessions use a one-worker BLAS budget to reduce CPU overhead in
-small matrix operations. See [Runtime CPU measurements](docs/V7_RUNTIME_CPU.md)
-for results and the `V7_BLAS_THREADS` override.
-
-### Ways to send
-
-You can pick a way with `--profile` (in the sender window, it is the Profile
-setting):
-
-- `v8-mono`: picture on one channel, sound on the other; the sharpest. The sender
-  window starts on this one for now ([V8](docs/V8.md))
-- `aspect-fold-500`: both channels, the command line's default
-- `aspect-mono-500`: picture on one channel, sound on the other
-- `stereo-nested`, `aspect-mono-nested`: more detail, still being tested
-- `adaptive-stereo-nested`, `adaptive-mono-nested`: more detail, still being
-  tested
-
-**Pixel encode** sends hard square pixels instead of a smooth picture. It is
-good for pixel art. Turn it on in the sender window, or add `--pixel-encode`.
-
-### Where the default settings live
-
-The best settings found so far are kept in one file,
-`tools/v7_send_defaults.py`. The sender window, the command-line sender and
-`main.py` all start from it, so a change there changes all three. The one
-difference is the profile the sender window starts with, set in the same file.
+Tapes and recordings made with the modem before V8 cannot be read any more. The last
+version that reads them is tagged `v7-final`.
 
 ### More reading
 
 - [`docs/MODEM_MODE.md`](docs/MODEM_MODE.md): the modem in detail
-- [`docs/transport_v7_spec.md`](docs/transport_v7_spec.md): how the sound is
-  built
-- [`docs/V7_FIXES.md`](docs/V7_FIXES.md): known problems and what is being
-  worked on
+- [`docs/V8.md`](docs/V8.md): how the sound is built, and what was measured
 
 ## Tests
 
 ```bash
-.venv/bin/python -m unittest discover -s modem_tests -p 'test_v7_*.py'
+.venv/bin/python -m unittest discover -s modem_tests
 .venv/bin/python -m unittest discover -s tests
 ```
 
@@ -319,6 +289,5 @@ difference is the profile the sender window starts with, set in the same file.
 | `docs/` | Guides and details |
 | `scripts/` | Install and start-up scripts |
 | `modem_tests/`, `tests/` | Tests |
-| `research_tests/` | Tests of the experiments in `tools/` |
 
 Logs go to `logs/`.

@@ -97,17 +97,12 @@ class UnifiedBakeTests(unittest.TestCase):
         self.assertEqual([folder.name for _,folder,_ in tasks],
                          ['0_main','2_second','255_front'])
 
-    def test_all_mode_package_reads_with_existing_scope_and_modem_readers(self):
-        dest=self.build(('local','web','ascii','asciiweb','scope','modem'),
+    def test_all_mode_package_reads_with_the_existing_scope_reader(self):
+        dest=self.build(('local','web','ascii','asciiweb','scope'),
                         thumb_width=32,workers=1)
         from scope_bake import XYLibrary
-        from modem_bake import ModemLibrary
         scope=XYLibrary(package_output(dest,'scope')/'face/0_main')
         self.assertEqual(scope.thumb(0).shape[-1],2)
-        modem=ModemLibrary(package_output(dest,'modem'))
-        self.assertEqual(modem.frames,3)
-        self.assertEqual(len(modem.mains),2)
-        self.assertEqual(modem.composite(1,1,0).size,(80,96))
 
     def test_web_half_decode_matches_live_policy_and_keeps_full_local_layers(self):
         from image_loader import ImageLoader
@@ -130,7 +125,7 @@ class UnifiedBakeTests(unittest.TestCase):
         for path in self.source.rglob('*.png'):
             with Image.open(path) as im:im.convert('RGB').save(path.with_suffix('.jpeg'))
             path.unlink()
-        dest=self.build(('local','scope','modem'),jpeg_layout='rgb',
+        dest=self.build(('local','scope'),jpeg_layout='rgb',
                         thumb_width=32,thumbs_only=True,workers=1)
         with BakedLayers(package_output(dest,'local')) as lib:
             image,sbs=lib.read_image(LayerFrame('main',0,0))
@@ -139,9 +134,6 @@ class UnifiedBakeTests(unittest.TestCase):
         from scope_bake import XYLibrary
         scope=XYLibrary(package_output(dest,'scope')/'face/0_main')
         self.assertEqual(scope.thumb(0).shape,(24,32,2))
-        from modem_bake import ModemLibrary
-        modem=ModemLibrary(package_output(dest,'modem'))
-        self.assertEqual(modem.source_sizes[modem.mains[0]][0],(16,12))
 
     def test_baked_cli_uses_manifest_without_scanning_source(self):
         dest=self.build(('local',)).resolve()

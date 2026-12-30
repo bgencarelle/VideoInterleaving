@@ -1,9 +1,6 @@
-"""V8 for the live sender and WAV export: the same parts as V7's encoder.
-
-``build(args, live)`` returns what ``tools.v7_live.build_send_encoder`` does
-for a V7 profile, so capture, sound, queues, previews and recovery are shared
-and stay as they are. V8 is a mono wire: picture on one channel, sound on the
-other.
+"""The picture encoder of the live sender, WAV export and ``main.py --mode
+modem``: captured pictures in, V8 packets out. V8 uses one channel; the sound
+travels on the other.
 """
 import threading
 from types import SimpleNamespace
@@ -11,16 +8,14 @@ from types import SimpleNamespace
 import numpy as np
 from PIL import Image
 
-from animation_modem import v7 as P
 from animation_modem import v8
+from animation_modem import wire as P
 
 
 class V8Wire:
-    """The mono-wire facts the live sender asks for."""
+    """Which channel carries the picture."""
 
     wire_profile = v8.PROFILE
-    fold_slots = 0
-    status_mode = pulse_profile_code = v8.V8_MODE
 
     def __init__(self, side='right', layout='auto'):
         if side not in ('left', 'right', 'both'):
@@ -36,14 +31,6 @@ class V8Wire:
         else:
             out[:, self.carrier_index] = packet
         return out
-
-
-def _refuse(args):
-    for name, text in (('mono_sum', '--mono-sum'),
-                       ('clip_aware_encode', '--clip-aware-encode'),
-                       ('pixel_encode', '--pixel-encode')):
-        if getattr(args, name, False):
-            raise ValueError(f'{text} does not apply to V8')
 
 
 def _picture(planes, ratio=None):
@@ -63,12 +50,8 @@ def _picture(planes, ratio=None):
     return image
 
 
-def build(args, live):
-    _refuse(args)
-    # V8 shrinks the full-size source itself; V7's picture encodes are off.
-    args.dct_encode = True                   # capture hands over full-size frames
-    args.luma_adjust = False
-    args.encode_filter = 'box'
+def build(args):
+    from tools import modem_live as live
     if getattr(args, 'brightness', None) is None:
         args.brightness = 1.0
     live._validate_tone_controls(args.brightness, args.gamma)
@@ -85,7 +68,7 @@ def build(args, live):
     wire = V8Wire(getattr(args, 'mono_video_side', 'right') or 'right',
                   getattr(args, 'aspect_layout', 'auto') or 'auto')
     fit_aspect = (None if wire.layout == 'auto' else
-                  P.V7_ASPECT_NAMES.index(wire.layout))
+                  P.ASPECT_NAMES.index(wire.layout))
     speed = float(getattr(args, 'speed', 1.0) or 1.0)
     # Time for one picture. A file is never late: it always gets the full search.
     budget = 1e6 if getattr(args, 'write', None) else .5*1000/(P.PULSE_FPS*speed)
@@ -95,12 +78,10 @@ def build(args, live):
     sent = {}                                # packet number: its picture
     looping = threading.Event()              # packets carry a loop: no room for a shape
     tone_controls = live.LiveToneControls(args.brightness, args.gamma)
-    registry = live.K.open_registry(())
-    kernel_controls = live.LiveKernelControls(registry, live.K.REFERENCE, {})
 
-    def frame_values(frame, brightness=None, gamma=None, return_resized=False,
-                     deferred_gains_out=None, kernel=None):
-        from tools.v7_file import transform_frame
+    def frame_values(frame, brightness=None, gamma=None, preview=False):
+        """(picture ready to encode, shape code[, preview image])"""
+        from tools.modem_file import transform_frame
         frame = transform_frame(frame, getattr(args, 'rotation', 0),
                                 getattr(args, 'mirror', False))
         tones = tone_controls.snapshot()
@@ -113,7 +94,7 @@ def build(args, live):
             # Eight shapes have a code. Any other picture is sent stretched to
             # the nearest one, and its true shape along with it.
             ratio = size[0]/size[1]
-            if abs(ratio/P.V7_ASPECT_RATIOS[aspect & 7]-1) < .005:
+            if abs(ratio/P.ASPECT_RATIOS[aspect & 7]-1) < .005:
                 ratio = None
             elif looping.is_set():
                 frame, ratio = live._fit_to_aspect(frame, aspect), None
@@ -127,15 +108,17 @@ def build(args, live):
         rgb = np.ascontiguousarray(np.asarray(rgb, np.uint8))
         value = v8.Source(rgb, aspect, float(brightness), float(gamma))
         value.ratio = ratio
-        if return_resized:
+        if preview:
             sender.keep_shown()
             previewing.set()
             return value, aspect, _picture(value.planes(), ratio)
         return value, aspect
 
-    def wire_audio(values, aspects, counter, source_indices, deferred_gains=None):
+    def wire_audio(values, aspects, counter, source_indices, stamps=None):
+        """The packets of ``frame_values`` pictures. ``stamps``: for a picture's
+        index, the (LoopInfo, direction) it belongs to."""
         packets = []
-        stamps = getattr(P._SEND_STAMPS, 'by_index', {})
+        stamps = stamps or {}
         for offset, (value, aspect, index) in enumerate(
                 zip(values, aspects, source_indices)):
             loop, direction = stamps.get(int(index)) or (None, 1)
@@ -165,15 +148,8 @@ def build(args, live):
         wire_audio([value], [aspect], 1, [0])
 
     return SimpleNamespace(
-        v8=True, sent_picture=lambda counter: sent.pop(counter, None),
-        sender=sender, frame_values=frame_values,
-        wire_audio=wire_audio, warmup=warmup, aspect_wire=None,
-        audio_gain=audio_gain, chroma_sent_for=lambda code: None,
-        clip_aware=False, clip_aware_values=None, dct_options={},
-        extra_audio_delay_ms=delay, fit_aspect=fit_aspect, fold=None,
-        kernel_masks_for=lambda code: [None]*3, kernel_profile=None,
-        kernel_registry=registry, kernel_controls=kernel_controls,
-        luma_adjusted=False, model=None, mono_fold_profile=True,
-        mono_wire=wire, slice_wire=None, slots=0,
-        source_audio_mode=source_audio_mode, tone_controls=tone_controls,
-        codec_for=lambda code: None, profile_slots=0, aspect_profile=False)
+        frame_values=frame_values, wire_audio=wire_audio, warmup=warmup,
+        wire=wire, sent_picture=lambda counter: sent.pop(counter, None),
+        sender=sender, fit_aspect=fit_aspect, tone_controls=tone_controls,
+        source_audio_mode=source_audio_mode, audio_gain=audio_gain,
+        extra_audio_delay_ms=delay)

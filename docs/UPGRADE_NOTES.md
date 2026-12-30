@@ -16,7 +16,7 @@ own rather than attaching to another mode.
 | `ascii` | Telnet and stats services, then `image_display` |
 | `asciiweb` | WebSocket and monitor services, then `image_display` |
 | `scope` | `scope_display`, with an optional web monitor; scope does not bind the monitor port itself |
-| `modem` | `modem_v7_display`; bypasses common image-list, port, and display setup |
+| `modem` | `modem_app`; bypasses common image-list, port, and display setup |
 
 ## Clock modes and MIDI history
 

@@ -1,15 +1,12 @@
-"""V8 packets for the live receiver, in the shape its V7 results have.
-
-The header search, the choice of channel, the sound guard, the viewer and the
-meters are shared with V7; only reading the packet itself is different.
+"""V8 packets for the live receiver: finding one whose header is damaged, and
+reading its picture.
 """
 import time
 
 import numpy as np
 
-from animation_modem import v7 as P
 from animation_modem import v8
-
+from animation_modem import wire as P
 
 
 class HeaderlessFinder:
@@ -147,8 +144,8 @@ class V8PacketReader:
 
     def decode(self, audio, hits, chosen, sample_rate):
         """``hits``/``chosen``: LiveInput.pulse_hits tuples. -> results, info
-        as P.decode_pulse_stream gives them; no results when no packet is
-        complete yet."""
+        (a list of wire.Result, a dict of facts for the display); no results when
+        no packet is complete yet."""
         start, scale, confidence, direction = chosen
         info = {'frames': 0, 'pulse_frames': 0, 'recovered': False,
                 'playback_direction': direction}
@@ -174,8 +171,7 @@ class V8PacketReader:
         elapsed = (time.perf_counter()-began)*1000
         found = self._receiver.info
         diag = {
-            'coded_status_mode': self.status_mode, 'profile_mode': self.status_mode,
-            'wire_profile': v8.PROFILE, 'slices': False,
+            'coded_status_mode': self.status_mode, 'wire_profile': v8.PROFILE,
             'pulse_confidence': float(confidence),
             'pulse_scale': float(scale), 'frame_scale': found['scale'],
             'frame_start': found['start'],
@@ -184,22 +180,18 @@ class V8PacketReader:
             'timing_delta_ppm': float((found['scale']/scale-1)*1e6),
             # The channel search saw this packet's end mark before it came here.
             'eof_marker': {'confirmed_by': 'status probe'},
-            'head_confidence': 0.0, 'head_coverage': 0.0,
             'v8_quality': 'V8 nothing readable',
-            'encoding_name': 'v8', 'noise': None,
             'metadata_valid': picture is not None, 'displayable': False}
         info.update(frames=1, pulse_frames=1,
                     diagnostics={'last_elapsed_ms': elapsed})
         if picture is None:
             return [P.Result(0, 'lost', np.empty(0, np.float32), diag)], info
         details = picture.details
-        # 0 dB is noise only, 30 dB a good tape; the picture shrinks in between.
-        quality = min(max(picture.signal_db/30, 0.0), 1.0)
         rows, cols = picture.shapes[0]
         shown = f'{cols} × {rows}, ' + (
             'everything arrived' if picture.finest else
             f'finest detail lost, {round(100*picture.detail)} % of the rest')
-        diag.update(displayable=True, head_confidence=quality, head_coverage=quality,
+        diag.update(displayable=True,
                     v8_quality=(f'V8 {shown} · '
                                 f'sound quality {picture.signal_db:.0f} dB'),
                     signal_db=picture.signal_db, source_index=details.source_index,
@@ -207,7 +199,6 @@ class V8PacketReader:
                     aspect_screen=details.screen_aspect,
                     picture_ratio=details.ratio,
                     direction=details.direction, loop=self._loop(details),
-                    display_grids=picture.shapes, v8_detail=round(picture.detail+picture.finest, 2),
-                    finished_pixels=True)
+                    display_grids=picture.shapes, v8_detail=round(picture.detail+picture.finest, 2))
         return [P.Result(details.source_index+1, 'received', picture.values,
                          diag)], info

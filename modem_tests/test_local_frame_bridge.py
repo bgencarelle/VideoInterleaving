@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from local_frame_bridge import LatestFramePublisher, read_frame, write_frame
-from tools.v7_capture import LocalModeSource
+from tools.modem_capture import LocalModeSource
 
 
 class LocalFrameBridgeTests(unittest.TestCase):
@@ -24,8 +24,8 @@ class LocalFrameBridgeTests(unittest.TestCase):
 
     def test_image_index_and_clock_ride_with_the_frame(self):
         from local_frame_bridge import read_frame_info
-        from tools.v7_live import _local_stamp
-        from animation_modem import v7 as P
+        from tools.modem_live import _local_stamp
+        from animation_modem import wire as P
         left, right = socket.socketpair()
         frame = np.zeros((4, 6, 3), np.uint8)
         info = {'index': 1234, 'frames': 2221, 'pingpong': True,
@@ -91,7 +91,7 @@ class LocalFrameBridgeTests(unittest.TestCase):
         process = Mock()
         process.poll.return_value = None
         frame = np.full((4, 6, 3), (200, 90, 13), dtype=np.uint8)
-        with patch('tools.v7_capture.subprocess.Popen', return_value=process) as popen:
+        with patch('tools.modem_capture.subprocess.Popen', return_value=process) as popen:
             source = LocalModeSource()
             try:
                 command = popen.call_args.args[0]
