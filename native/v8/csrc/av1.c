@@ -53,6 +53,12 @@ void *v8_enc_open(int w, int h, int full, int speed, int usage, int tune) {
         {AV1E_SET_ENABLE_OBMC, 0}, {AV1E_SET_ENABLE_TPL_MODEL, 0}, {AOME_SET_ENABLEAUTOALTREF, 0},
         {AV1E_SET_GF_CBR_BOOST_PCT, 0}, {AV1E_SET_ENABLE_PALETTE, 0}, {AV1E_SET_ENABLE_INTRABC, 0}};
     for (size_t i = 0; i < sizeof settings / sizeof *settings; i++) aom_codec_control(&e->codec, settings[i][0], settings[i][1]);
+    /* Searches that take time and gain next to nothing at these sizes. None of this changes the AV1 header. */
+    const int first[][2] = {{AV1E_SET_ENABLE_RECT_PARTITIONS, 0}};
+    const int later[][2] = {{AV1E_SET_ENABLE_ANGLE_DELTA, 0}, {AV1E_SET_COEFF_COST_UPD_FREQ, 3},
+                            {AV1E_SET_MODE_COST_UPD_FREQ, 3}, {AV1E_SET_MV_COST_UPD_FREQ, 3}};
+    if (full) for (size_t i = 0; i < sizeof later / sizeof *later; i++) aom_codec_control(&e->codec, later[i][0], later[i][1]);
+    else for (size_t i = 0; i < sizeof first / sizeof *first; i++) aom_codec_control(&e->codec, first[i][0], first[i][1]);
     return e;
 }
 

@@ -30,7 +30,8 @@ from numba import njit
 
 SYMBOL, PREFIX, LAG = 144, 16, 128  # V7's
 V8_SYMBOL, V8_LAG = 272, 256      # V8's
-V8_WINDOW, V8_BACKDATE = 8, 14    # only 13 in a row, so fewer judged together
+V8_WINDOW, V8_BACKDATE = 8, 18    # only 13 in a row, so fewer judged together. Some
+                                  # pictures are recognised after 14 blocks, some later
 TREBLE = .95                      # share of the last sample taken off each: lifts the
 V8_TREBLE = .6                    # treble, where sound repeats least (V8 has less of it)
 NEAR = (4, 7, 10)                 # neighbours of LAG it is compared with

@@ -63,9 +63,9 @@ impl Stage {
     }
     /// The best quality that fits, in a few tries. `late` says when time is up: then the best so far will do.
     fn fit(&mut self, a: &Planes, from: Option<&Planes>, late: &dyn Fn() -> bool, tries: &mut u32) -> Option<(i32, Vec<u8>)> {
-        let told = Foretold::new(a, from); let room = (self.room as f32).ln(); let enough = self.room as f32 * if from.is_some() { 0.93 } else { 0.86 };
+        let later = from.is_some(); let told = Foretold::new(a, from); let room = (self.room as f32).ln(); let enough = self.room as f32 * if later { 0.88 } else { 0.86 };
         // `off`: by how much the last picture took more than foretold. This one probably does, too.
-        let mut off = self.off; let (mut lo, mut hi) = (1, 63); let mut best: Option<(i32, Vec<u8>)> = None; let mut q = told.step(room - 0.01 - off, 5, 63);
+        let mut off = self.off; let (mut lo, mut hi) = (1, 63); let mut best: Option<(i32, Vec<u8>)> = None; let mut q = told.step(room - if later { 0.04 } else { 0.01 } - off, 5, 63);
         for t in 0..9 {
             let r = self.encoder.frame(a, q, from)?; *tries += 1; let n = r.len(); off = (n as f32).ln() - told.bytes(q); if t == 0 { self.off += 0.6 * (off.clamp(-0.5, 0.5) - self.off); }
             // the receiver drops the zeros that fill up the stage, so a frame may not end in one

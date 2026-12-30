@@ -133,7 +133,7 @@ class PacketGateTests(unittest.TestCase):
     def test_guard_is_on_by_default_and_keeps_a_minimum_hold(self):
         self.assertTrue(ReceiverRuntimeOptions().snapshot()['noise_guard'])
         passthrough = self._playing()
-        self.assertEqual(self._hold_ms(passthrough), 94)      # 84 to hear it, 10
+        self.assertEqual(self._hold_ms(passthrough), 112)     # 102 to hear it, 10
         passthrough.queue_capture(self.RATE, np.zeros((1024, 2), np.float32))
         self.assertGreaterEqual(
             passthrough._guard_floor_locked(),
@@ -144,11 +144,11 @@ class PacketGateTests(unittest.TestCase):
 
     def test_guard_can_be_switched_while_playing(self):
         passthrough = self._playing()
-        self.assertEqual(self._hold_ms(passthrough), 94)
+        self.assertEqual(self._hold_ms(passthrough), 112)
         passthrough.set_noise_guard(False)
         self.assertEqual(self._hold_ms(passthrough), 0)
         passthrough.set_noise_guard(True)             # at once, no picture
-        self.assertEqual(self._hold_ms(passthrough, shown=0), 94)
+        self.assertEqual(self._hold_ms(passthrough, shown=0), 112)
 
     def test_guard_follows_the_slowest_recent_report_up_to_its_ceiling(self):
         passthrough = self._playing()
@@ -177,9 +177,9 @@ class PacketGateTests(unittest.TestCase):
     def test_the_picture_waits_for_its_sound_less_the_lead(self):
         passthrough = self._playing()
         passthrough.stream = SimpleNamespace(latency=.05)
-        # Packet over 20 ms ago; guard 94 ms, output buffer 50 ms, lead 80 ms.
+        # Packet over 20 ms ago; guard 112 ms, output buffer 50 ms, lead 80 ms.
         self.assertAlmostEqual(
-            self._due_in(passthrough, int(.98*self.RATE)), .044, delta=.02)
+            self._due_in(passthrough, int(.98*self.RATE)), .062, delta=.02)
         passthrough.set_noise_guard(False)
         passthrough._due_offset = None
         self.assertIsNone(self._due_in(passthrough, int(.98*self.RATE)))
@@ -198,7 +198,7 @@ class PacketGateTests(unittest.TestCase):
         for _ in range(30):
             wait = self._due_in(passthrough, self.RATE)
             passthrough.picture_shown(self.RATE, wait)
-        self.assertEqual(round(1000*passthrough._gate_delay/self.RATE), 94)
+        self.assertEqual(round(1000*passthrough._gate_delay/self.RATE), 112)
 
     def test_muted_sound_does_not_disturb_the_hold(self):
         passthrough = self._playing(noise_guard=False)

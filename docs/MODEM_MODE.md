@@ -135,8 +135,8 @@ It also knows V7's sound, so an old tape is not played as noise.
 
 `modem_tests/test_sound_guard.py` holds the table of situations it must handle; add a row
 there before changing the rule. Known gaps, listed there as `KNOWN_LEAKS`: when the channels
-swap on a tape with heavy flutter, V8 can be heard for up to 134 ms, at most 56 ms where the
-decoder still finds packets. Measured with V7's sound, December 2026, on the development
+swap and the decoder reads nothing, V8 can be heard for up to about 140 ms on a tape with
+heavy flutter and 20 ms on an ordinary cassette (seven sets of pictures). Measured with V7's sound, December 2026, on the development
 machine: one false alarm in 318 minutes of recorded speech, 17 in 376 minutes of generated
 music, each a gap of about a quarter second; about 0.5% of one core.
 

@@ -57,8 +57,8 @@ impl Role {
 impl Encoder {
     pub fn open(h: usize, w: usize, role: Role) -> Option<Encoder> {
         // Plain error for the later part: judged by structure it leaves out whole letters. In this mode (real time)
-        // speed 6 makes speckles beside captions.
-        let (speed, usage, tune) = match role { Role::First => (6, 2, 1), Role::Later => (5, 1, 0) };
+        // speed 6 is as close to the picture as 5; 7 and up lose colour. The base loses visibly from 7 on.
+        let (speed, usage, tune) = match role { Role::First => (6, 2, 1), Role::Later => (6, 1, 0) };
         let p = unsafe { v8_enc_open(w as c_int, h as c_int, (role.cut() == 1) as c_int, speed, usage, tune) };
         if p.is_null() { return None; }
         let mut e = Encoder { p, buffer: vec![0; 1 << 18], seq: vec![], grey: vec![] };
