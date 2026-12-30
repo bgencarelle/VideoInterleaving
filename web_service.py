@@ -592,7 +592,7 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
         sound = scope_picture.Sound(
             source, mode, rate,
             gamma=number("gamma", 2.2, 0.5, 4.0),
-            trim=round(number("trim", 0.1, 0.0, 0.5), 2), marker=marker)
+            trim=round(number("trim", 0.02, 0.0, 0.5), 2), marker=marker)
         _tight_stream_socket(self.connection)
         try:
             self.send_response(200)

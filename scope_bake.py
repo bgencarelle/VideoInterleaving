@@ -886,11 +886,15 @@ _TONE_RANGE = 12.0          # 1 - exp(-12): past the last output step
 
 
 @njit(cache=True, nogil=True, fastmath=False)
-def _preview_tone_table():
-    """The curve and tint of _preview_tonemap_kernel, in the JPEG's BGR order."""
+def _preview_tone_table(light=False):
+    """The curve and tint of _preview_tonemap_kernel, in the JPEG's BGR order.
+
+    ``light`` writes the light as it is, encoded for a monitor (gamma 2.2);
+    otherwise all but the brightest parts look far darker than on a scope."""
     table = np.empty((_TONE_STEPS, 3), dtype=np.uint8)
     for i in range(_TONE_STEPS):
-        v = 1.0 - np.exp(-(i + 0.5) * _TONE_RANGE / _TONE_STEPS)
+        x = (i + 0.5) * _TONE_RANGE / _TONE_STEPS
+        v = min(1.0, x) ** (1.0 / 2.2) if light else 1.0 - np.exp(-x)
         table[i, 0] = np.uint8(min(1.0, v * 0.25 + 0.03) * 255.0)
         table[i, 1] = np.uint8(min(1.0, v + 0.03) * 255.0)
         table[i, 2] = np.uint8(min(1.0, v * 0.35 + 0.03) * 255.0)
@@ -954,6 +958,7 @@ class PreviewWorkspace:
         self.filter_input = np.empty(low_shape, dtype=np.float32)
         self.filter_blurred = np.empty(low_shape, dtype=np.float32)
         self.tone_table = _preview_tone_table()
+        self.light_table = _preview_tone_table(True)
         self.level_counts = np.empty(1 << 16, dtype=np.int32)
 
 
@@ -1067,6 +1072,9 @@ def preview_frame(samples, size=384, spot=None, exposure=1.0, max_split=192,
     return _preview_tonemap_kernel(acc, gain, workspace.rgb)
 
 
+MODE_EXPOSURE = 0.25
+
+
 def mode_frame(samples, size, beam, exposure, workspace):
     """The web page's picture of a dense trace (scope_picture), BGR.
 
@@ -1080,7 +1088,7 @@ def mode_frame(samples, size, beam, exposure, workspace):
                      dst=workspace.blurred)
     acc = workspace.blurred
     return _preview_expose_kernel(
-        acc, acc.view(np.int32), 0.5 * float(exposure), workspace.tone_table,
+        acc, acc.view(np.int32), MODE_EXPOSURE * float(exposure), workspace.light_table,
         workspace.level_counts, workspace.rgb)
 
 

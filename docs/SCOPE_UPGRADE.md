@@ -6543,5 +6543,20 @@ Model, two pictures: features along the lines .71 -> .90, likeness .94 both,
 flicker .019 -> .025 (each line returns 15 times a second, not 30). Six or eight
 parts flicker and show the lines. No real scope was tested.
 
-The page blends eight sweeps (0.13 s), not six: six is one and a half times
-through the lines, which made half of them twice as bright.
+### A090: raster without ghosts, beads and loops
+
+The owner found A089's raster smeared, creepy and dark. Tested at real film
+speed, with the page's own renderer, against the source pictures:
+
+* The light memory carried over from film picture to film picture, so each was
+  corrected by the one before. It now starts afresh with every picture.
+* The card rings at jumps: loops past the edges, beads and echoes along them.
+  Only hard turns are now rounded (`_round_turns`); slow parts are untouched.
+* Dim lines got fewer samples than a line needs. Now fewer are drawn, with four
+  samples each; those worth less than one are left out (`_worth_drawing`).
+* The page wrote light to the screen without monitor gamma, so shadows went
+  black. It also blended two film pictures; raster, vector and Y-T now show one.
+* The page's sound starts at trim 0.02, as its picture and local mode do.
+
+Tried and dropped: correcting each sweep for the card by iteration (glitter),
+and a minimum brightness (grey blacks). No real scope was tested.

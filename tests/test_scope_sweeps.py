@@ -4,7 +4,7 @@ import unittest
 import cv2
 import numpy as np
 
-from scope_sweeps import Sweeps, fusion_order
+from scope_sweeps import _round_turns, _worth_drawing, Sweeps, fusion_order
 from tests.test_scope_pages import portrait
 
 NAMES = {"r": "raster", "v": "vector", "s": "stochastic", "d": "stipple"}
@@ -54,34 +54,55 @@ class SweepTests(unittest.TestCase):
             with self.subTest(mode):
                 self.assertGreater(np.corrcoef(slow.ravel(), fast.ravel())[0, 1], .9)
 
-    def test_raster_returns_to_what_is_missing(self):
-        # After a picture lit only on the left, an even one gets its right first.
+    def test_a_new_picture_shows_nothing_of_the_last(self):
         half, even = np.zeros((128, 96)), np.full((128, 96), .8)
         half[:, :48] = .8
-        maker = Sweeps(seed=1)
-        def right(picture, key):
-            trace = maker.emit("raster", picture, 800, 60, key=key,
-                               grid=(128, 96), levels=(0.0, 1.0))
-            return (trace[:, 0] > 0).mean()
-        for _ in range(6):
-            right(half, 0)
-        first = right(even, 1)
-        self.assertGreater(first, .7)
-        for _ in range(30):
-            right(even, 1)
-        self.assertAlmostEqual(np.mean([right(even, 1) for _ in range(4)]), .5, delta=.05)
+        def after(first):
+            maker = Sweeps(seed=1)
+            draw = lambda picture, key: maker.emit(
+                "raster", picture, 800, 60, key=key, grid=(128, 96), levels=(0.0, 1.0))
+            for _ in range(6):
+                draw(first, 0)
+            return [draw(even, 1) for _ in range(4)]
+        np.testing.assert_array_equal(after(half), after(even))
 
     def test_sweeps_share_the_picture(self):
         traces = play(["raster"], sweeps=8)
-        lines = [set(np.round((.9 - t[:, 1]) / .9 * 64 - .5).astype(int)) for t in traces]
+        lines = []
+        for trace in traces:                 # a line, not the turn between two
+            row, count = np.unique(np.round((.9 - trace[:, 1]) / .9 * 64 - .5),
+                                   return_counts=True)
+            lines.append(set(row[count > 5]))
         for k in range(4):                               # each has its own lines
             for other in range(k):
                 self.assertFalse(lines[k] & lines[other])
-        self.assertGreater(len(set().union(*lines[:4])), 90)
-        self.assertEqual(lines[0], lines[4])
+        self.assertGreater(len(set().union(*lines[:4])), 80)
         self.assertFalse(np.array_equal(traces[0], traces[4]))   # other points
         dots = play(["stipple"], sweeps=2)
         self.assertFalse(np.array_equal(*dots))
+
+    def test_dim_lines_are_drawn_whole_or_not_at_all(self):
+        light = np.zeros((128, 96))
+        light[:64] = 1.0
+        light[64:96] = .05                   # about two samples a line
+        light[96:] = .001                    # far less than one
+        out = _worth_drawing(light, 3200, 4.0)
+        np.testing.assert_array_equal(out[:64], light[:64])
+        drawn = out[64:96].any(axis=1)
+        self.assertTrue(8 < drawn.sum() < 24)
+        self.assertAlmostEqual(out[64:96].sum() / light[64:96].sum(), 1, delta=.1)
+        self.assertFalse(out[96:].any())
+        dark = np.zeros((128, 96))
+        dark[::2, ::7] = .5                  # nothing but specks: leave it be
+        np.testing.assert_array_equal(_worth_drawing(dark, 800, 4.0), dark)
+
+    def test_only_hard_turns_are_rounded(self):
+        slow = np.column_stack((np.linspace(0, 20, 50), np.zeros(50)))
+        np.testing.assert_allclose(_round_turns(slow), slow, atol=1e-9)
+        jump = np.zeros((9, 2))
+        jump[4:, 0] = 60
+        out = _round_turns(jump)[:, 0]
+        np.testing.assert_allclose(out[2:6], (0, 15, 45, 60))
 
     def test_the_walk_gives_more_light_to_brighter_parts(self):
         picture = np.zeros((128, 96), np.uint8)

@@ -28,6 +28,8 @@ LEVEL = 0.9
 SWEEP_HZ = 60
 STEPS_HZ = 48_000          # walk steps and, at most, stipple dots a second
 MEMORY_SECONDS = 0.1       # how long light already drawn is remembered
+HARD_TURN = 12.0            # pixels the beam's step changes by in one sample
+LEAST = 4.0                 # samples a line needs to come out straight
 REST = 0.7                 # share of the time spent on a dot, not travelling
 # One channel: the picture's share of the signal. The rest, above it, is what
 # the trigger level has to itself: a sound card blocks DC, so the whole trace
@@ -46,6 +48,39 @@ def _tones(grid, gamma, trim):
             if grid[r, c] > trim:
                 out[r, c] = grid[r, c] ** gamma
     return out
+
+
+@njit(cache=True, nogil=True, fastmath=False)
+def _worth_drawing(light, samples, least):
+    """The light, with every stretch of a line long enough to be drawn.
+
+    With fewer than ``least`` of the ``samples`` the beam cannot follow a line
+    and flies about in loops. Of such dim lines only some are drawn, with
+    ``least`` samples each, so that together they keep their light. Stretches
+    worth less than one sample are left out.
+    """
+    rows, cols = light.shape
+    each = light.sum() / samples            # the light of one sample
+    out, owed, kept = light.copy(), 0.5, 0.0
+    for r in range(rows):
+        first, run = 0, 0.0
+        for c in range(cols + 1):
+            if c < cols and light[r, c] > 0.0:
+                run += light[r, c]
+                continue
+            if 0.0 < run < least * each:
+                gain = 0.0
+                if run >= each:
+                    owed += run / (least * each)
+                    if owed >= 1.0:
+                        owed -= 1.0
+                        gain = least * each / run
+                for k in range(first, c):
+                    out[r, k] *= gain
+                run *= gain
+            kept += run
+            first, run = c + 1, 0.0
+    return out if kept > 0.5 * light.sum() else light
 
 
 @njit(cache=True, nogil=True, fastmath=False)
@@ -91,6 +126,21 @@ def _remember(points, seen, light):
 
 
 @njit(cache=True, nogil=True, fastmath=False)
+def _round_turns(path):
+    """Round off hard turns only. A sound card answers a jump by ringing,
+    which draws loops past the edges and beads along them; where the beam is
+    slow, which is where the picture is, nothing changes."""
+    out = path.copy()
+    for i in range(1, len(path) - 1):
+        dx = path[i - 1, 0] - 2.0 * path[i, 0] + path[i + 1, 0]
+        dy = path[i - 1, 1] - 2.0 * path[i, 1] + path[i + 1, 1]
+        part = 0.25 * min(1.0, math.sqrt(dx * dx + dy * dy) / HARD_TURN)
+        out[i, 0] += part * dx
+        out[i, 1] += part * dy
+    return out
+
+
+@njit(cache=True, nogil=True, fastmath=False)
 def _raster_sweep(light, samples, fields, field, backwards, shift):
     """(column, row) positions along every ``fields``-th line, by brightness."""
     rows, cols = light.shape
@@ -127,7 +177,7 @@ def _raster_sweep(light, samples, fields, field, backwards, shift):
             part = 1.0 if part > 0.5 else 0.0       # no light between lines
         out[i, 0] = px[j - 1] + part * (px[j] - px[j - 1])
         out[i, 1] = py[j - 1] + part * (py[j] - py[j - 1])
-    return out
+    return _round_turns(out)
 
 
 @njit(cache=True, nogil=True, fastmath=False)
@@ -423,7 +473,8 @@ class Sweeps:
         self._key = None
         self._made = {}
         self._seen = None
-        self._drawn = None          # the raster's light, on its own grid
+        self._drawn = None          # the raster's light, on its own grid,
+        self._drawn_key = None      # and the picture it is of
         self._column = None         # Y-T: light, and turns saved up
         self._at = (0, 0)
         self._dot = np.zeros(2)
@@ -459,8 +510,12 @@ class Sweeps:
             backwards = bool(turn // fields % 2)
             if mode == "yt":
                 return self._one_channel(made, samples, sweep_hz, turn, shift, mono)
-            if self._drawn is None or self._drawn.shape != made.shape:
-                self._drawn = np.zeros(made.shape)
+            made = self._once((mode, gamma, samples * fields),
+                              lambda: _worth_drawing(made, samples * fields, LEAST))
+            # A new picture starts afresh: the light of the one before says
+            # nothing about this one and would show through it.
+            if self._drawn is None or self._drawn_key != self._key:
+                self._drawn, self._drawn_key = np.zeros(made.shape), self._key
             points = _raster_sweep(
                 _missing_light(made, self._drawn, samples,
                                math.exp(-1.0 / (sweep_hz * MEMORY_SECONDS))),

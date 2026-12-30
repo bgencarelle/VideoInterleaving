@@ -177,16 +177,22 @@ class Sound:
 
 
 class ScopeView:
-    """The page's picture: the last eight sweeps of the 48 kHz sound, as
-    a card smooths it and a scope draws it."""
+    """The page's picture: the last sweeps of the 48 kHz sound, as a card
+    smooths it and a scope draws it.
+
+    Four sweeps are one whole raster, and of one film picture: more would show
+    two at once, which the eye does by itself. Modes made of dots, or of
+    several kinds of sweep, need eight to fill in.
+    """
 
     def __init__(self, source, mode, tuning):
         self.mode, self.tuning, self.beam = mode, tuning, 1.6
         self.sound = Sound(source, mode, gamma=tuning.gamma, trim=tuning.trim)
-        self.sweeps = deque(maxlen=8)     # twice through the raster's lines
+        self.sweeps = deque(
+            maxlen=4 if mode in ("raster", "vector", "yt") else 8)
 
     def draw(self, frame):
-        for _ in range(len(self.sweeps) and 4 or 8):    # 15 pictures a second
+        for _ in range(4 if self.sweeps else self.sweeps.maxlen):    # 15 pictures a second
             points = np.ascontiguousarray(self.sound.draw(frame)[1],
                                           dtype=np.float32)
             self.sweeps.append(mono_screen(points, 0) if self.mode == "yt"
