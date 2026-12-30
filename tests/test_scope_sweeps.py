@@ -72,12 +72,14 @@ class SweepTests(unittest.TestCase):
         self.assertAlmostEqual(np.mean([right(even, 1) for _ in range(4)]), .5, delta=.05)
 
     def test_sweeps_share_the_picture(self):
-        traces = play(["raster"], sweeps=4)
+        traces = play(["raster"], sweeps=8)
         lines = [set(np.round((.9 - t[:, 1]) / .9 * 64 - .5).astype(int)) for t in traces]
-        self.assertFalse(lines[0] & lines[1])            # each has its own lines
-        self.assertGreater(len(lines[0] | lines[1]), 90)
-        self.assertEqual(lines[0], lines[2])
-        self.assertFalse(np.array_equal(traces[0], traces[2]))   # other points
+        for k in range(4):                               # each has its own lines
+            for other in range(k):
+                self.assertFalse(lines[k] & lines[other])
+        self.assertGreater(len(set().union(*lines[:4])), 90)
+        self.assertEqual(lines[0], lines[4])
+        self.assertFalse(np.array_equal(traces[0], traces[4]))   # other points
         dots = play(["stipple"], sweeps=2)
         self.assertFalse(np.array_equal(*dots))
 

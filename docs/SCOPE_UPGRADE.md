@@ -6530,3 +6530,18 @@ sound through the same card model (`ScopeView`); the dense renderer is removed.
 
 Recorded through PortAudio into a null sink: channels equal, one crossing a sweep
 over 43% of the height. No real scope or card was tested.
+
+### A089: raster at 48 kHz, a quarter of the lines a sweep
+
+With the page drawn from the real signal (A088) the owner saw how rough raster
+is. Its sound had not changed. Two causes, both from tuning without the card's
+20 kHz limit: 64 lines a sweep leave 12 samples a line, and the light memory
+recorded the path before the card smoothed it. Now 32 lines a sweep at 48 kHz (64
+from 96 kHz up), and the memory records the smoothed path.
+
+Model, two pictures: features along the lines .71 -> .90, likeness .94 both,
+flicker .019 -> .025 (each line returns 15 times a second, not 30). Six or eight
+parts flicker and show the lines. No real scope was tested.
+
+The page blends eight sweeps (0.13 s), not six: six is one and a half times
+through the lines, which made half of them twice as bright.

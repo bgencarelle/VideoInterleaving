@@ -177,16 +177,16 @@ class Sound:
 
 
 class ScopeView:
-    """The page's picture: the last tenth of a second of the 48 kHz sound, as
+    """The page's picture: the last eight sweeps of the 48 kHz sound, as
     a card smooths it and a scope draws it."""
 
     def __init__(self, source, mode, tuning):
         self.mode, self.tuning, self.beam = mode, tuning, 1.6
         self.sound = Sound(source, mode, gamma=tuning.gamma, trim=tuning.trim)
-        self.sweeps = deque(maxlen=SWEEP_HZ // 10)
+        self.sweeps = deque(maxlen=8)     # twice through the raster's lines
 
     def draw(self, frame):
-        for _ in range(len(self.sweeps) and 4 or 6):    # 15 pictures a second
+        for _ in range(len(self.sweeps) and 4 or 8):    # 15 pictures a second
             points = np.ascontiguousarray(self.sound.draw(frame)[1],
                                           dtype=np.float32)
             self.sweeps.append(mono_screen(points, 0) if self.mode == "yt"

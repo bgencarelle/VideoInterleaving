@@ -5,7 +5,7 @@ A sound card has 48,000 points a second, or 800 in a 1/60 s sweep, against
 so what counts is several sweeps together. These follow known practice:
 
 * 60 sweeps a second, about where flicker stops being seen;
-* raster lines split over two sweeps, as interlaced television did;
+* raster lines split over a few sweeps, as interlaced television did;
 * a golden-ratio shift of the points from sweep to sweep, which fills the gaps
   between them evenly however many sweeps are blended;
 * for raster and the random walk, error diffusion in time: a fading record of
@@ -74,16 +74,20 @@ def _missing_light(light, seen, samples, fade):
 
 
 @njit(cache=True, nogil=True, fastmath=False)
-def _remember(points, seen):
-    """Add a sweep's light, which the beam sheds all along its way."""
+def _remember(points, seen, light):
+    """Add a sweep's light, which the beam sheds all along its way: ``light``
+    for each point. A little past the edge counts as on it."""
+    rows, cols = seen.shape
     for i in range(1, len(points)):
         dx = points[i, 0] - points[i - 1, 0]
         dy = points[i, 1] - points[i - 1, 1]
         pieces = int(2.0 * max(abs(dx), abs(dy))) + 1
         for k in range(pieces):
             t = (k + 0.5) / pieces
-            seen[int(points[i - 1, 1] + t * dy + 0.5),
-                 int(points[i - 1, 0] + t * dx + 0.5)] += 1.0 / pieces
+            r = int(points[i - 1, 1] + t * dy + 0.5)
+            c = int(points[i - 1, 0] + t * dx + 0.5)
+            seen[min(rows - 1, max(0, r)),
+                 min(cols - 1, max(0, c))] += light / pieces
 
 
 @njit(cache=True, nogil=True, fastmath=False)
@@ -446,7 +450,11 @@ class Sweeps:
                     grid_cols=grid[1] if grid else None,
                     yt_fixed=mode == "yt")[0], dtype=np.float64),
                 float(gamma), max(0.0, float(trim))))
-            fields = min(4, max(1, round(sweep_hz / 30.0)))
+            # Each line needs some 24 samples, or the card's smoothing rubs
+            # out eyes and mouths: a quarter of the lines a sweep at 48 kHz,
+            # half at 96 kHz. Fewer than that and the lines flicker.
+            fields = min(4, max(1, round(sweep_hz / 30.0), min(
+                round(sweep_hz / 15.0), round(24 * made.shape[0] / samples))))
             field = FIELD_ORDER[fields][turn % fields]
             backwards = bool(turn // fields % 2)
             if mode == "yt":
@@ -457,7 +465,8 @@ class Sweeps:
                 _missing_light(made, self._drawn, samples,
                                math.exp(-1.0 / (sweep_hz * MEMORY_SECONDS))),
                 samples, fields, field, backwards, shift)
-            _remember(points, self._drawn)
+            # Where the light really lands, after the card.
+            _remember(through_card(points.astype(np.float32)), self._drawn, 0.25)
             rows, cols = made.shape
         else:
             made = self._once(("light", gamma), lambda: self._light(
