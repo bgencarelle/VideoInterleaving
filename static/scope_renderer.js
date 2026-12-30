@@ -26,9 +26,21 @@
       });
     }
 
+    // The page's Y-T mode: brightness arrives turned a quarter, rows get equal
+    // time, and one channel carries the picture. Stereo's left channel is that
+    // same signal, so switching while running needs no restart.
+    function ytPage() {
+      return typeof modeSel !== "undefined" && modeSel.value === "yt";
+    }
+
+    function lumaUrl() {
+      return "scope/luma.mjpg?" + (ytPage() ? "mode=yt&" : "") + "t=" + Date.now();
+    }
+
     function syncLocalOutputMode(data) {
-      if (!localOutputTouched && localOutputSel && data.scope_x_only !== undefined)
-        localOutputSel.value = data.scope_x_only ? "x" : "xy";
+      if (!localOutputTouched && !localRunning && localOutputSel
+          && (ytPage() || data.scope_x_only !== undefined))
+        localOutputSel.value = ytPage() || data.scope_x_only ? "x" : "xy";
     }
 
     function xOnlyTrace(xy) {
@@ -55,7 +67,16 @@
       return g;
     }
 
-    function buildTrace(g, rows, cols, n, trim, gamma, w, h, level) {
+    // The eye blends the last tenth of a second, so each sweep draws half the
+    // lines, and its points are shifted by the golden ratio from the last
+    // sweep's. The same scheme as scope_sweeps.py; {} is one whole picture.
+    const GOLDEN = 0.6180339887498949;
+
+    let sweepTurn = 0, drawnLight = null;
+
+    function buildTrace(g, rows, cols, n, trim, gamma, w, h, level, sweep) {
+      const {field = 0, fields = 1, shift = 0.5, backwards = false,
+             seen = null, shared = {}} = sweep || {};
       // serpentine path + per-cell weight, then walk it by cumulative weight
       const px = [], py = [], wt = [];
       // Aspect, matching render_luma: the SHORT side is scaled down so the
@@ -68,10 +89,9 @@
       // Contrast stretch, matching render_luma: map the 2nd..98th percentile
       // of the LIT cells onto 0..1. Without it the picture is flat and much
       // too bright -- measured 72.8% of pixels lit against python's 55.1%.
-      const lit = [];
-      for (let i = 0; i < g.length; i++) if (g[i] > 0.01) lit.push(g[i]);
+      // Done in place, so a picture's second sweep finds it done.
+      const lit = shared.light ? [] : g.filter(v => v > 0.01).sort();
       if (lit.length > 16) {
-        lit.sort((p, q) => p - q);
         const lo = lit[Math.floor(lit.length * 0.02)];
         const hi = lit[Math.floor(lit.length * 0.98)];
         if (hi > lo) {
@@ -80,8 +100,28 @@
         }
       }
 
-      let prevRight = false;
-      for (let r = 0; r < rows; r++) {
+      const tone = v => Math.pow(Math.max(v, 1e-9), gamma);
+      let give = i => tone(g[i]);
+      if (seen) {
+        // More time for what the last sweeps left too dark; see scope_sweeps.py.
+        const ready = shared.light;
+        const light = shared.light = ready || new Float32Array(g.length);
+        const fade = Math.exp(-1 / 6);              // 0.1 s at 60 sweeps
+        let total = 0, have = 0;
+        for (let i = 0; i < g.length; i++) {
+          seen[i] *= fade;
+          have += seen[i];
+          if (!ready && g[i] > trim) light[i] = tone(g[i]);
+          total += light[i];
+        }
+        give = i => {
+          const share = light[i] / total;
+          return Math.max(0.05 * n * share, (have + n) * share - seen[i], 1e-9);
+        };
+      }
+
+      let prevRight = backwards;
+      for (let r = field; r < rows; r += fields) {
         let a = -1, b = -1;
         for (let c = 0; c < cols; c++) if (g[r * cols + c] > trim) { if (a < 0) a = c; b = c; }
         if (a < 0) continue;
@@ -91,7 +131,7 @@
           const c = fwd ? a + k : b - k;
           px.push((2 * (c + 0.5) / cols - 1) * sx);
           py.push(y * sy);
-          wt.push(Math.pow(Math.max(g[r * cols + c], 1e-9), gamma));
+          wt.push(give(r * cols + c));
         }
         prevRight = fwd;
       }
@@ -106,7 +146,7 @@
       if (tot <= 0) return out;
       let j = 0;
       for (let i = 0; i < n; i++) {
-        const target = (i + 0.5) / n * tot;
+        const target = (i + shift) / n * tot;
         while (j < m - 1 && cum[j] < target) j++;
         // Interpolate WITHIN the segment. Snapping to the nearest vertex puts
         // every sample exactly on a cell centre, which is what made the output
@@ -117,6 +157,17 @@
         const jp = j > 0 ? j - 1 : 0;
         out[i * 2] = px[jp] + (px[j] - px[jp]) * t;
         out[i * 2 + 1] = py[jp] + (py[j] - py[jp]) * t;
+      }
+      for (let i = 1; seen && i < n; i++) {         // light along the way
+        const cx = v => ((v / sx + 1) * cols - 1) / 2;
+        const cy = v => ((1 - v / sy) * rows - 1) / 2;
+        const x = cx(out[2*i-2]), y = cy(out[2*i-1]);
+        const dx = cx(out[2*i]) - x, dy = cy(out[2*i+1]) - y;
+        const pieces = Math.floor(2 * Math.max(Math.abs(dx), Math.abs(dy))) + 1;
+        for (let k = 0; k < pieces; k++) {
+          const p = (k + 0.5) / pieces;
+          seen[Math.round(y + p * dy) * cols + Math.round(x + p * dx)] += 1 / pieces;
+        }
       }
       return out;
     }
@@ -179,6 +230,39 @@
       for (let i = 0; i < retrace; i++) {
         const t = i/(retrace-1);
         for (let c = 0; c < 2; c++) out[2*(returnStart+i)+c] = (1-t)*out[2*(returnStart-1)+c]+t*out[c];
+      }
+      return out;
+    }
+
+    function ytSweep(g, rows, cols, n, trim, gamma, w, h, sweep) {
+      // One Y-T screen of every ``fields``-th picture column, each in its own
+      // equal time and, for the odd ones, half a slot later: that is where
+      // they belong between the even ones.
+      const {field, fields, shift, backwards} = sweep;
+      const out = new Float32Array(2 * n), top = 0.9 * Math.min(1, w / h);
+      const step = n / (rows + fields - 1), slot = fields * step;
+      out.fill(-0.936);
+      const cum = new Float64Array(cols + 1);
+      for (let r = field; r < rows; r += fields) {
+        for (let c = 0; c < cols; c++) {
+          const v = g[r * cols + c];
+          cum[c + 1] = cum[c] + (v > trim ? Math.pow(v, gamma) : 0);
+        }
+        if (cum[cols] <= 0) continue;
+        const begin = Math.round(r * step), end = Math.min(n, Math.round(r * step + slot));
+        const down = (((r - field) / fields) % 2 === 1) !== backwards;
+        let c = 0;
+        for (let i = begin; i < end; i++) {
+          const target = Math.min(0.999999, (i - begin + shift) / slot) * cum[cols];
+          while (c < cols - 1 && cum[c + 1] <= target) c++;   // past dark cells
+          const part = (target - cum[c]) / Math.max(1e-12, cum[c + 1] - cum[c]);
+          out[2 * i] = top * (2 * (c + Math.min(1, part)) / cols - 1);
+        }
+        if (down) {                         // same light, drawn the other way
+          for (let i = begin, j = end - 1; i < j; i++, j--) {
+            const t = out[2 * i]; out[2 * i] = out[2 * j]; out[2 * j] = t;
+          }
+        }
       }
       return out;
     }
@@ -254,15 +338,23 @@
 
     const WORKLET_SRC = `
       class ScopeOut extends AudioWorkletProcessor {
-        constructor(){ super(); this.buf=null; this.pos=0;
-          this.port.onmessage = e => { this.buf = e.data; this.pos = 0; }; }
+        constructor(){ super(); this.buf=null; this.next=null; this.pos=0;
+          // A new picture waits for the end of the sweep being drawn.
+          this.port.onmessage = e => {
+            if(this.buf) this.next = e.data; else this.buf = e.data; }; }
         process(_i, outputs){
           const out=outputs[0], channels=out.length;
           if(!this.buf){ for(const channel of out) channel.fill(0); return true; }
-          const b=this.buf, n=Math.max(1,Math.floor(b.length/channels));
+          let b=this.buf, n=Math.max(1,Math.floor(b.length/channels));
           for(let k=0;k<out[0].length;k++){
             for(let c=0;c<channels;c++) out[c][k]=b[this.pos*channels+c]||0;
-            this.pos++; if(this.pos>=n) this.pos=0;   // loop, never silence
+            if(++this.pos>=n){                         // loop, never silence
+              this.pos=0;
+              if(this.next){
+                b=this.buf=this.next; this.next=null;
+                n=Math.max(1,Math.floor(b.length/channels));
+              }
+            }
           }
           return true;
         }
@@ -272,11 +364,11 @@
 
     function setStatus() {
       if (!localRunning || !actx) return;
-      const ytFixed = lastData.scope_yt_timing === "fixed";
+      const page = ytPage(), ytFixed = page || lastData.scope_yt_timing === "fixed";
       // Use the picture budget, not the marker-inclusive refresh rate.
       const serverRate = Number(lastData.scope_samplerate);
       const pictureSamples = Number(lastData.scope_samples_per_trace);
-      const rate = ytFixed && serverRate > 0 && pictureSamples > 0
+      const rate = ytFixed && !page && serverRate > 0 && pictureSamples > 0
         ? serverRate / pictureSamples : 30;
       const n = Math.max(64, Math.round(actx.sampleRate / rate));
       document.getElementById("local-status").textContent =
@@ -297,7 +389,7 @@
       if (document.hidden || !localRunning || !actx || !worklet) return;
       const w = lumImg.naturalWidth, h = lumImg.naturalHeight;
       if (!w || !h) return;
-      if (lumCanvas.width !== w) { lumCanvas.width = w; lumCanvas.height = h; }
+      if (lumCanvas.width !== w || lumCanvas.height !== h) { lumCanvas.width = w; lumCanvas.height = h; }
       lumCtx.drawImage(lumImg, 0, 0);
       const px = lumCtx.getImageData(0, 0, w, h).data;
       const hh = frameHash(px, w, h);
@@ -310,18 +402,21 @@
         return;
       }
       // sample budget comes from THIS browser's rate, not the server's
-      const ytFixed = lastData.scope_yt_timing === "fixed";
+      const page = typeof ytPage === "function" && ytPage();
+      const ytFixed = page || lastData.scope_yt_timing === "fixed";
       // Use the picture budget, not the marker-inclusive refresh rate.
       const serverRate = Number(lastData.scope_samplerate);
       const pictureSamples = Number(lastData.scope_samples_per_trace);
-      const rate = ytFixed && serverRate > 0 && pictureSamples > 0
+      const rate = ytFixed && !page && serverRate > 0 && pictureSamples > 0
         ? serverRate / pictureSamples : 30;
       const n = Math.max(64, Math.round(actx.sampleRate / rate));
-      const cells = Math.max(64, n);
+      // The grid is the picture's, as on the server (SCOPE_RASTER_POINTS);
+      // the audio rate only sets how finely the beam follows it.
+      const cells = 12800;
       let cols = Math.max(8, Math.round(Math.sqrt(cells / (h / w))));
       let rows = Math.max(6, Math.round(cols * h / w));
       cols = Math.min(cols, w); rows = Math.min(rows, h);
-      if (ytFixed && lastData.scope_yt_grid) {
+      if (ytFixed && !page && lastData.scope_yt_grid) {
         // Browser-local audio is progressive; it does not cycle server fields.
         rows = Math.min(h, lastData.scope_yt_grid[0]);
         cols = Math.min(w, lastData.scope_yt_grid[1]);
@@ -329,31 +424,46 @@
       const trim = parseFloat(document.getElementById("local-trim").value);
       const gamma = parseFloat(document.getElementById("local-gamma").value);
       const g = boxGrid(px, w, h, rows, cols);
+      const marked = (xy, count) => page || lastData.scope_trigger !== false
+        // PREPEND, matching scope_out.show_frame: the marker gets its own
+        // samples so the picture arrives whole. Overwriting the head cost the
+        // first ~24 samples of every trace and the exact beam handoff with it.
+        ? prependMarker(xy, count, actx.sampleRate, lastData.scope_yt_trigger_us,
+                        lastData.scope_trigger_shape)
+        : xy;
       let trace;
       if (ytFixed) {
         const levels = lastData.scope_yt_levels;
         if (levels && levels[1] > levels[0]) {
           for (let i=0;i<g.length;i++) g[i] = Math.max(0,Math.min(1,(g[i]-levels[0])/(levels[1]-levels[0])));
         }
+      }
+      if (ytFixed && !page) {
         try {
           // triggerSamples 0: the marker is prepended by prependMarker below,
           // as scope_out.show_frame does, so the row timeline must not reserve
           // a second window for it.
-          trace = buildYtTrace(g, rows, cols, n, trim, gamma, w, h, 0, lastData.scope_border);
+          trace = marked(buildYtTrace(g, rows, cols, n, trim, gamma, w, h, 0,
+                                      lastData.scope_border), n);
         } catch (err) {
           document.getElementById("local-status").textContent = err.message;
           return;
         }
       } else {
-        trace = buildTrace(g, rows, cols, n, trim, gamma, w, h);
-      }
-      if (lastData.scope_trigger !== false) {
-        // PREPEND, matching scope_out.show_frame: the marker gets its own
-        // samples so the picture arrives whole. Overwriting the head cost the
-        // first ~24 samples of every trace and the exact beam handoff with it.
-        trace = prependMarker(trace, n, actx.sampleRate,
-                              lastData.scope_yt_trigger_us,
-                              lastData.scope_trigger_shape);
+        // Two sweeps of 1/60 s, each with half the lines.
+        const half = Math.floor(n / 2), pair = [], shared = {};
+        if (!drawnLight || drawnLight.length !== rows * cols)
+          drawnLight = new Float32Array(rows * cols);
+        for (let field = 0; field < 2; field++, sweepTurn++) {
+          const sweep = {field, fields: 2, seen: drawnLight, shared, shift: (sweepTurn * GOLDEN) % 1,
+                         backwards: (sweepTurn >> 1) % 2 === 1};
+          pair.push(marked(page
+            ? ytSweep(g, rows, cols, half, trim, gamma, w, h, sweep)
+            : buildTrace(g, rows, cols, half, trim, gamma, w, h,
+                         undefined, sweep), half));
+        }
+        trace = new Float32Array(pair[0].length + pair[1].length);
+        trace.set(pair[0]); trace.set(pair[1], pair[0].length);
       }
       if (typeof localOutputSel !== "undefined" && localOutputSel
           && localOutputSel.value === "x")
@@ -401,7 +511,7 @@
       lastHash = -1;
       lastChange = Date.now();
       backoff = 1000;
-      lumImg.src = "scope/luma.mjpg?t=" + Date.now();
+      lumImg.src = lumaUrl();
     }
 
     function frameHash(px, w, h) {
@@ -422,7 +532,7 @@
       lumaReconnectTimer = setTimeout(() => {
         lumaReconnectTimer = null;
         if (!localRunning || document.hidden) return;
-        lumImg.src = "scope/luma.mjpg?t=" + Date.now();
+        lumImg.src = lumaUrl();
         lastChange = Date.now();
         // back off so a server that is down is not hammered, but cap it:
         // this is an installation, it should recover on its own eventually

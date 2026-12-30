@@ -122,3 +122,81 @@ test('scope preview, luma, retries and data retain the public proxy prefix',asyn
         await new Promise(resolve=>setImmediate(resolve));
     }
 });
+
+test('one scope page shows every mode',async()=>{
+    const html=fs.readFileSync(path.join(root,'templates/scope.html'),'utf8');
+    const inline=html.match(/<script>([\s\S]*?)<\/script>/)[1];
+    const names=[...html.match(/id="preview-mode">([\s\S]*?)<\/select>/)[1]
+        .matchAll(/value="(\w*)"/g)].map(m=>m[1]);
+    assert.deepEqual(names,['','raster','vector','stochastic','stipple','fusion','mix','yt']);
+    const open=async(hash,data)=>{
+        const b=browser(),mode=b.element('preview-mode'),heard={};
+        let value='';
+        Object.defineProperty(mode,'value',{get:()=>value,set(v){value=names.includes(v)?v:'';}});
+        Object.defineProperty(mode,'selectedIndex',{get:()=>names.indexOf(value)});
+        mode.options=[{hidden:false}];mode.parentElement={hidden:false};
+        b.context.window.location={hash};
+        b.context.window.addEventListener=(name,fn)=>{heard[name]=fn;};
+        b.context.fetch=async()=>({ok:true,json:async()=>data});
+        b.run(fs.readFileSync(path.join(root,'static/scope_renderer.js'),'utf8'));
+        b.run(inline);
+        await new Promise(resolve=>setImmediate(resolve));
+        return {b,mode,heard,asked:()=>new URL(b.element('scope-img').src,'http://x/').searchParams.get('mode')};
+    };
+    let page=await open('#stipple',{scope_page_mode:'raster'});
+    assert.equal(page.asked(),'stipple');
+    page.b.context.window.location.hash='#fusion';page.heard.hashchange();
+    assert.equal(page.asked(),'fusion');
+    page=await open('',{scope_page_mode:'raster'});          // no sound card
+    assert.equal(page.mode.value,'raster');assert.equal(page.mode.options[0].hidden,true);
+    page=await open('',{scope_page_mode:''});                // a card to show
+    assert.equal(page.mode.value,'');assert.equal(page.mode.options[0].hidden,false);
+    page=await open('',{scope_page_mode:null});              // live pictures
+    assert.equal(page.mode.parentElement.hidden,true);
+});
+
+test('Y-T sound: one channel, one upright picture per trace, at any rate',()=>{
+    for(const sampleRate of [44100,48000,96000]) {
+        const b=browser(),sent=[];
+        // The feed as the server turns it: rows are the picture's columns from
+        // the left, and along a row is up. Lit: the top left quarter.
+        const w=128,h=96,px=new Uint8ClampedArray(w*h*4);
+        for(let r=0;r<h/2;r++)for(let c=w/2;c<w;c++)px[4*(r*w+c)]=220;
+        b.run(fs.readFileSync(path.join(root,'static/scope_renderer.js'),'utf8'));
+        b.context.modeSel={value:'yt'};b.context.lastData={scope_x_only:false,scope_trigger:false};
+        Object.assign(b.element('luma-src'),{naturalWidth:w,naturalHeight:h});
+        b.element('local-trim').value='0.10';b.element('local-gamma').value='2.2';
+        b.context.test={sampleRate,canvas:{},ctx:{drawImage(){},getImageData:()=>({data:px})},
+            worklet:{port:{postMessage:t=>sent.push(t)}}};
+        b.run('syncLocalOutputMode(lastData)');
+        assert.equal(b.element('local-output-mode').value,'x');
+        assert.match(b.run('lumaUrl()'),/^scope\/luma\.mjpg\?mode=yt&/);
+        b.run('actx=test;lumCanvas=test.canvas;lumCtx=test.ctx;worklet=test.worklet;localRunning=true;renderFromLuma()');
+        const marker=Math.round(sampleRate*250e-6),half=Math.floor(Math.round(sampleRate/30)/2);
+        assert.equal(sent.length,1);assert.equal(sent[0].length,2*(marker+half));
+        for(const sweep of [0,1]) {              // two sweeps, half the columns each
+            const one=[...sent[0]].slice(sweep*(marker+half),(sweep+1)*(marker+half));
+            const picture=one.slice(marker),middle=half/2;
+            const left=picture.slice(20,middle-20),right=picture.slice(middle+20);
+            assert(left.filter(v=>v>-0.02).length>.95*left.length,'top left is not lit');
+            assert(right.every(v=>v<-0.9),'light where the picture is dark');
+            assert(Math.max(...one.slice(0,marker))>Math.max(...picture),'no trigger above the picture');
+        }
+        b.context.modeSel.value='raster';b.run('localRunning=false;syncLocalOutputMode(lastData)');
+        assert.equal(b.element('local-output-mode').value,'xy');
+        assert.doesNotMatch(b.run('lumaUrl()'),/mode=/);
+    }
+});
+
+test('the sound changes picture only between sweeps',()=>{
+    const source=fs.readFileSync(path.join(root,'static/scope_renderer.js'),'utf8')
+        .match(/const WORKLET_SRC = `([\s\S]*?)`;/)[1];
+    let Player;
+    vm.runInNewContext(source,{registerProcessor:(_,c)=>{Player=c;},Math,
+        AudioWorkletProcessor:class{constructor(){this.port={};}}});
+    const player=new Player(),heard=[];
+    const play=()=>{const out=[[new Float32Array(4)]];player.process([],out);heard.push(...out[0][0]);};
+    player.port.onmessage({data:[1,2,3,4,5,6]});play();
+    player.port.onmessage({data:[7,8,9]});play();play();
+    assert.deepEqual(heard,[1,2,3,4,5,6,7,8,9,7,8,9]);
+});

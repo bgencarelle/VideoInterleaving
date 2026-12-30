@@ -1006,7 +1006,7 @@ def stochastic_stream(prob, visited, rng, x, y, count, phase, samples, step,
     if handoff:
         out[0]=start; begin=1
     for i in range(begin,samples):
-        if phase>=1.0:
+        while phase>=1.0:      # several steps when the walk outpaces the output
             if count%reseed==0:
                 x=int(rng.integers(0,w)); y=int(rng.integers(0,h))
             if count%10==0: visited[:]=False

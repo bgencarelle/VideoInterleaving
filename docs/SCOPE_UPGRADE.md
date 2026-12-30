@@ -6391,3 +6391,93 @@ claimed.
 **Handoff:** on the server, run the two setup scripts and enable the
 `vi-scope@PAGE` services wanted. The browser's own sound is still raster on
 every page. Closed stages remain closed.
+
+
+---
+
+## Appendix A086 — Whole pictures for the web; detail no longer tied to the sample rate — 2026-12-30
+
+**Request:** every mode on the one `/scope/` page instead of separate sites,
+with pictures that show the image (15 a second is enough), and no display
+detail that depends on the sound card's sample rate. The owner reported both
+rate assumptions as bugs. This changes D0 defaults on that instruction.
+
+**One page.** A085's separate processes, ports, nginx routes and `vi-scope@`
+template are removed. The page's mode menu asks for `?mode=`; `scope_picture.py`
+draws one complete trace per picture on the request thread, from whatever the
+display loop has selected. Raster uses 25,600 points, the walk 38,400, stipple
+19,200, vector 12,800 (traced from the picture, not the baked lines); fusion
+and mix are whole passes one after another. "output" shows the trace on a real
+card. Real-scope settings (trigger, border, fields, sweep, filters) do not
+apply to these pictures.
+
+**Y-T on the page.** The mode menu also has Y-T: rows become columns in time
+order, so the picture is turned a further quarter clockwise (after `rotation`
+and `mirror`). The web drawing sweeps every column upwards and spends the spare
+time of a dark column below the screen. The browser's own sound asks for the
+turned feed and plays the existing fixed-timing X signal with the trigger
+marker, 30 traces a second; there every column still gets equal beam time, so
+dark columns look brighter than on the page.
+
+**Detail is the picture's.** At 48, 96 and 192 kHz the raster grid was 48x37,
+69x51 and 99x74. It is now laid out with `SCOPE_RASTER_POINTS` (12,800, the full
+128x96 bake) on every card. Stipple is 1,600 dots and the walk 384,000 steps/s;
+the walk may now outpace the output. The browser's sound also sized its grid
+from the audio rate; it now uses the same 12,800 cells. Unchanged: fixed Y-T timing and realtime
+raster, whose rows are slots of real samples, and the standalone
+`tools/scope_screen.py`.
+
+**Sweeps that add up in the eye.** The owner set 48 kHz as the rate to tune for,
+with persistence of vision, in all modes. `scope_sweeps.py` replaces the
+single-trace renderers for real output unless Y-T timing is fixed, or realtime,
+explicit samples, fields or geometry are asked for (`SCOPE_PERSISTENCE`). 60
+sweeps/s of 800 points: raster lines split over two sweeps with a golden-ratio
+shift of the points; new stipple dots each sweep, with 70% of the time at rest
+on them; a walk that remembers the light it drew over 0.1 s; vector from the
+picture's contours instead of the baked strokes; fusion and mix as whole sweeps
+in turn. The browser's sound uses the raster scheme and a two-sweep Y-T, and no
+longer cuts a sweep short when a new picture arrives.
+
+Measured with a model of the eye (light fading over 50 ms, three pictures;
+correlation with the picture, correlation of its fine detail, and relative
+brightness ripple) at 48 kHz. It ranks schemes; it is not a viewing test.
+
+| Mode | before | now |
+|---|---|---|
+| raster | .93 / .53 / .15 | .95 / .55 / .08 |
+| stochastic | .72 / .35 / .34 | .86 / .42 / .24 |
+| stipple | .73 / .25 / .16 | .91 / .44 / .10 |
+| fusion | .66 / .18 / .28 | .84 / .48 / .18 |
+
+The walk favours bright parts: 80% of its light where proportion would be 67%.
+Exactly proportional choices measured worse (.82 / .34 / .26) through clumping.
+All six modes ran at 48 kHz through PortAudio into a null sink: 59 sweeps/s, 9
+to 17% of a core, no dropouts in 8 s of steady play for the three modes checked
+alone or in pairs; with six players at once three of them had 12 to 43.
+
+Mix gives .87 / .49 / .17 (not measured before). "Before" is this appendix's
+fixed-detail version for raster, stochastic and stipple, D0 for fusion.
+
+With the card's band-limited output modelled as well (8 positions per sample),
+60 sweeps/s stayed best: at 120 raster fell from .93 / .48 to .89 / .36, vector
+from .96 / .94 to .92 / .86 against its own contours. Raster also remembers its
+light over 0.1 s and gives more time to what is missing: .92 / .43 to .93 / .48
+on moving pictures, .93 / .48 to .93 / .51 on still ones.
+
+**Card rate.** The owner's rule: assume 48 kHz. Direct ALSA outputs (`hw:`) open
+at 48 kHz; mixers keep their own. `--scope-rate` overrides. An explicit
+`--scope-samples` keeps the default rate.
+
+**Measured** (four-core host, unrelated work running, `nice`): at 512 px and 15
+pictures/s, raster 8%, vector 7%, stochastic 16%, stipple 8%, fusion 13%, mix
+15%, Y-T 6% (drawing only) of a core, 0-0.2% unwatched. Producer cost per trace at 96 kHz: raster 0.2
+to 0.6 ms, stipple 0.4 to 0.7, walk 0.5 to 1.6. Below about 1,000 samples a
+trace (mix at 120 Hz) the full raster grid smears sideways.
+
+**Checks:** picture sheets of three images inspected for every mode and rate;
+scope, web and GUI suites pass except the three failures listed in A085. The
+PortAudio route was run into a null sink only: no physical output or scope is
+claimed, and direct-output rate selection was tested with a stand-in device.
+
+**Handoff:** where A085 was installed, disable the `vi-scope@` services and run
+`scripts/setup_nginx.sh` again. Closed stages remain closed.

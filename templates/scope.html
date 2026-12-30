@@ -125,13 +125,6 @@
             cursor: pointer;
         }
 
-        #scope-pages { text-align: center; padding: .5em 0; }
-        #scope-pages[hidden] { display: none; }
-        #scope-pages a { display: inline-block; padding: .3em .6em;
-            text-decoration: none; }
-        #scope-pages a:hover { text-decoration: underline; }
-        #scope-pages a[aria-current] { background: #0f0; color: #000; }
-
         /* Mobile browsers count the hidden address bar in 100vh. */
         @supports (height: 100svh) {
             #scope-img { height: 100svh; }
@@ -142,7 +135,6 @@
         @media (pointer: coarse), (max-width: 760px) {
             body { padding: .5em; }
             .scope-meta, .warn { font-size: 1em; }
-            #scope-pages a { padding: .8em .7em; }
             .scope-meta label { display: inline-flex; align-items: center;
                 gap: .35em; min-height: 44px; }
             .scope-meta input[type=checkbox] { width: 1.4em; height: 1.4em; margin: 0; }
@@ -157,6 +149,18 @@
     <img id="scope-img" alt="scope output">
     <div class="scope-meta">
         <label><input type="checkbox" id="preview-on" checked> live preview</label>
+        <label>mode
+            <select id="preview-mode">
+                <option value="">output</option>
+                <option value="raster">raster</option>
+                <option value="vector">vector</option>
+                <option value="stochastic">stochastic</option>
+                <option value="stipple">stipple</option>
+                <option value="fusion">fusion</option>
+                <option value="mix">mix</option>
+                <option value="yt">Y-T (one channel)</option>
+            </select>
+        </label>
         <label>quality
             <select id="preview-size">
                 <option value="256">256</option>
@@ -175,7 +179,6 @@
         </label>
         <span id="preview-note"></span>
     </div>
-    <nav id="scope-pages" aria-label="Scope modes" hidden></nav>
 </div>
 
 <div class="control-panel" id="local-audio">
@@ -214,7 +217,10 @@
     </div>
     <div class="warn">
         For XY, connect left to X and right to Y. For a single-input Y-T scope,
-        select X only and connect the mono output to its input. Turn the volume
+        choose the Y-T mode above: the picture is turned to stand upright.
+        Connect the mono output to the input, trigger on the rising edge near
+        the top of the signal, and set the timebase so one trace
+        (1/60 second) fills the screen. Turn the volume
         up full &mdash; the level is the picture size, and anything the
         operating system does to the signal (EQ, "enhancements", spatial audio)
         will distort it.
@@ -227,14 +233,22 @@
     <img id="luma-src" style="display:none" alt="">
 </div>
 
-<script src="/static/scope_renderer.js?v=scope-prefix-4"></script>
+<script src="/static/scope_renderer.js?v=scope-eye-7"></script>
 <script>
     // ---------------------------------------------------------------- preview
     const img = document.getElementById("scope-img");
     const onBox = document.getElementById("preview-on");
     const sizeSel = document.getElementById("preview-size");
     const expSel = document.getElementById("preview-exposure");
+    const modeSel = document.getElementById("preview-mode");
     let previewRetry = null;
+
+    // The mode is kept in the address: /scope/#stipple opens in stipple.
+    function modeFromAddress() {
+        modeSel.value = ((window.location || {}).hash || "").slice(1);
+        if (modeSel.selectedIndex < 0) modeSel.value = "";
+    }
+    modeFromAddress();
 
     function note(t) {
         document.getElementById("preview-note").textContent = t;
@@ -247,7 +261,8 @@
         const s = sizeSel.value;
         // Relative to /scope/ or /scope2/ behind nginx, and / when direct.
         img.src = "scope/stream.mjpg?size=" + s
-                + "&exposure=" + expSel.value + "&t=" + Date.now();
+                + "&exposure=" + expSel.value + "&mode=" + modeSel.value
+                + "&t=" + Date.now();
         note(Number(s) < 512
                 ? "below 512 the scanlines merge \u2014 expect a blob, not features"
                 : "");
@@ -264,6 +279,14 @@
     sizeSel.onchange = () => {
         if (onBox.checked) startPreview();
     };
+    modeSel.onchange = () => { window.location.hash = modeSel.value; };
+    window.addEventListener("hashchange", () => {
+        modeFromAddress();
+        nameFirstMode();
+        syncLocalOutputMode(lastData);
+        resumeLuma();              // the sound's picture is turned for Y-T
+        if (onBox.checked) startPreview();
+    });
     expSel.onchange = () => {
         if (onBox.checked) startPreview();
     };
@@ -295,12 +318,25 @@
     startPreview();
 
     let lastData = {};
+
+    // "output" is the trace on the sound card. With no card the server draws
+    // the mode it was started in, so show that name instead; with live
+    // pictures the trace is all there is.
+    function nameFirstMode() {
+        const first = lastData.scope_page_mode;
+        if (first === undefined) return;
+        modeSel.parentElement.hidden = first === null;
+        modeSel.options[0].hidden = Boolean(first);
+        if (first && !modeSel.value) modeSel.value = first;
+    }
+
     async function poll() {
         try {
             const response = await fetch("data", {cache: "no-store"});
             if (!response.ok) throw new Error("Monitor unavailable");
             lastData = await response.json();
             syncLocalOutputMode(lastData);
+            nameFirstMode();
         } catch (e) {
             // Retain the last known settings during a monitor interruption.
             note("Monitor unreachable; retaining the last audio settings.");
@@ -308,35 +344,6 @@
     }
     poll();
     setInterval(poll, 1000);
-</script>
-<script>
-    // Links to the other mode pages: /scope/vector/ and so on, each its own
-    // process. Only those that answer are listed, and opened directly on a
-    // port there are none.
-    (async () => {
-        const pages = ["raster", "vector", "stochastic", "stipple", "fusion", "mix"];
-        const at = location.pathname.match(/^(.*)\/scope2?\/(?:([a-z]+)\/)?$/);
-        if (!at) return;
-        const here = at[2] || "raster";
-        const root = at[1] + "/scope/";
-        const running = await Promise.all(pages.map(async page => {
-            if (page === here) return true;
-            try {
-                const reply = await fetch(root + page + "/data", {cache: "no-store"});
-                return reply.ok && "scope_mode" in await reply.json();
-            } catch (e) { return false; }
-        }));
-        const nav = document.getElementById("scope-pages");
-        pages.filter((page, i) => running[i]).forEach(page => {
-            const link = document.createElement("a");
-            link.href = root + page + "/";
-            link.textContent = page;
-            if (page === here) link.setAttribute("aria-current", "page");
-            nav.appendChild(link);
-        });
-        nav.hidden = nav.children.length < 2;
-        if (at[2]) document.title = "Scope: " + here;
-    })();
 </script>
 <script src="/static/scope_audio.js?v=native-scope-3"></script>
 </body>

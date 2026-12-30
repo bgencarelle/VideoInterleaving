@@ -10,7 +10,7 @@ import shutil
 
 # 1. Import Settings FIRST so we can patch them
 import settings
-from server_config import ServerConfig, get_config, MODE_WEB, MODE_LOCAL, MODE_ASCII, MODE_ASCIIWEB, MODE_SCOPE, MODE_ASCIICONSOLE, SCOPE_PAGE_PORTS
+from server_config import ServerConfig, get_config, MODE_WEB, MODE_LOCAL, MODE_ASCII, MODE_ASCIIWEB, MODE_SCOPE, MODE_ASCIICONSOLE
 
 # --- CONSTANTS ---
 # [CHANGE] Updated reserved ports to the new 24xx range
@@ -216,10 +216,6 @@ def configure_runtime():
                         default=None,
                         help="Scope source: baked XY libraries or images decoded "
                              "at runtime (default: bake)")
-    parser.add_argument("--scope-page", choices=tuple(SCOPE_PAGE_PORTS),
-                        help="Run as one of the /scope/<page>/ web pages: picks the "
-                             "renderer and the page's port, with no sound card "
-                             "unless --device names one. Run one process per page")
     parser.add_argument("--scope-channels", default=None, metavar="X,Y",
                         help="1-based PortAudio output channels for XY, e.g. "
                              "18,19 (default: 1,2)")
@@ -290,7 +286,8 @@ def configure_runtime():
                              "and a rail on empty rows")
     parser.add_argument("--scope-yt", action="store_true",
                         help=argparse.SUPPRESS)  # deprecated: = fixed timing
-    parser.add_argument("--scope-fps", type=int, help="Scope trace rate (default: IPS)")
+    parser.add_argument("--scope-fps", type=int, help="Scope trace rate (default: 60, or IPS "
+                             "without persistence)")
     parser.add_argument("--scope-samples", type=int, help="Scope samples per trace")
     parser.add_argument("--scope-geometry-samples", type=int, metavar="N",
                         help="Baked vector/raster/stipple trajectory detail budget independent of DAC samples")
@@ -346,11 +343,15 @@ def configure_runtime():
                         help="Scope stochastic: optional edge probability. "
                              "Default 0 matches Osci-render")
     parser.add_argument("--scope-walk-hz", type=float, metavar="HZ",
-                        help="Scope stochastic target clock (default 48000). "
-                             "Independent of the image rate and of faster DACs")
+                        help="Scope stochastic steps per second (default 384000), "
+                             "independent of the image rate and the card's rate")
     parser.add_argument("--scope-stipple-points", type=int, metavar="N",
                         help="Scope stipple: stable luminance-weighted image "
-                             "positions before proximity ordering (default 768)")
+                             "positions before proximity ordering (default 800)")
+    parser.add_argument("--scope-rate", type=int, metavar="HZ",
+                        help="Sound card sample rate: how finely the beam "
+                             "follows the picture. Default: 48000 on a direct "
+                             "ALSA output (hw:), otherwise the device's own")
     parser.add_argument("--scope-physical-dwell", type=float, metavar="F",
                         help="Redistribute fixed physical XY sample budget toward drawing segments (0=off, 1=strong; does not change preview exposure)")
     parser.add_argument("--scope-rows", type=int)
@@ -515,26 +516,6 @@ def configure_runtime():
     settings.ASCII_CONSOLE = args.mode == "asciiconsole"
     if settings.ASCII_CONSOLE:
         args.mode = "ascii"
-    if args.scope_page:
-        if args.mode == "scopelocal":
-            parser.error("--scope-page is a web page; use it with --mode scope")
-        if args.mode == "scope":
-            if (args.scope_mode or args.scope_raster or args.scope_stochastic
-                    or args.scope_stipple):
-                parser.error("--scope-page already picks the renderer")
-            if args.scope_page == "mix":
-                args.scope_mode = "vector"
-                if args.scope_mix is None:
-                    args.scope_mix = 120.0
-            else:
-                args.scope_mode = args.scope_page
-            if args.scope_page == "raster" and args.scope_fields is None:
-                args.scope_fields = 2          # as run_app.sh --scope
-            if args.scope_device is None and not args.scope_ask:
-                args.scope_device = "null"
-            if args.port is None:
-                args.port = SCOPE_PAGE_PORTS[args.scope_page]
-
     # scopelocal is scope mode (XY on the sound card) with its native trace
     # preview fullscreen and image-only, so the screen shows what the scope
     # draws. Pictures are decoded at runtime unless --scope-source bake or
@@ -1075,6 +1056,10 @@ def configure_runtime():
             settings.SCOPE_FUSION = args.scope_fusion
         if args.scope_walk_edge is not None:
             settings.SCOPE_WALK_EDGE = args.scope_walk_edge
+        if args.scope_rate is not None:
+            if args.scope_rate < 8000:
+                parser.error("--scope-rate must be at least 8000")
+            settings.SCOPE_SAMPLE_RATE = args.scope_rate
         if args.scope_walk_hz is not None:
             settings.SCOPE_WALK_HZ = args.scope_walk_hz
         if args.scope_stipple_points is not None:

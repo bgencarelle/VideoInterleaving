@@ -971,31 +971,6 @@ UNIT
     asciilocal_unit() { gui_unit vi-asciilocal asciilocal "VideoInterleaving (Local ASCII GUI)"; }
     scopelocal_unit() { gui_unit vi-scopelocal scopelocal "VideoInterleaving (Local Scope GUI)"; }
 
-    # vi-scope@PAGE: one process per /scope/PAGE/ web page (raster, vector,
-    # stochastic, stipple, fusion, mix). It uses no sound card.
-    scope_page_unit() {
-        cat <<UNIT
-[Unit]
-StartLimitIntervalSec=0
-Description=VideoInterleaving (Scope page: %i)
-After=network.target
-
-[Service]
-User=$USERNAME
-WorkingDirectory=$PROJECT_DIR
-Environment=PYTHONUNBUFFERED=1
-$ENV_BLOCK
-ExecStart=$VENV_DIR/bin/python -O main.py --mode scope --scope-page %i
-Restart=always
-RestartSec=3
-StandardOutput=append:$PROJECT_DIR/vi-scope-%i.log
-StandardError=append:$PROJECT_DIR/vi-scope-%i.log
-
-[Install]
-WantedBy=multi-user.target
-UNIT
-    }
-
     if [ "$DRY_RUN" = true ]; then
         if [ "$WEB_SERVICE_EXISTS" = true ]; then
             log_info "[DRY-RUN] Would update /etc/systemd/system/vi-web.service"
@@ -1079,11 +1054,6 @@ StandardError=append:$PROJECT_DIR/vi-asciiweb.log
 [Install]
 WantedBy=multi-user.target
 EOF
-        echo "[DRY-RUN] ---"
-        echo ""
-        log_info "[DRY-RUN] Would write /etc/systemd/system/vi-scope@.service"
-        echo "[DRY-RUN] ---"
-        scope_page_unit | sed 's/^/[DRY-RUN] /'
         echo "[DRY-RUN] ---"
         echo ""
         for unit in $LOCAL_UNITS; do
@@ -1207,10 +1177,6 @@ WantedBy=multi-user.target
 EOF
         log_success "vi-asciiweb.service created/updated"
 
-        backup_systemd_service "vi-scope@.service"
-        scope_page_unit | sudo tee "/etc/systemd/system/vi-scope@.service" > /dev/null
-        log_success "vi-scope@.service created/updated"
-
         # Local window modes: user services. An old system unit of the same
         # name is stopped, disabled, backed up and removed; if it was
         # enabled, the user service is enabled in its place.
@@ -1292,18 +1258,6 @@ sudo systemctl daemon-reload
             fi
         fi
 
-        for page in raster vector stochastic stipple fusion mix; do
-            if sudo systemctl is-active --quiet "vi-scope@$page.service" 2>/dev/null; then
-                log_info "Restarting vi-scope@$page.service..."
-                if sudo systemctl restart "vi-scope@$page.service" 2>/dev/null; then
-                    log_success "vi-scope@$page.service restarted"
-                    services_restarted=$((services_restarted + 1))
-                else
-                    log_warning "Failed to restart vi-scope@$page.service"
-                fi
-            fi
-        done
-
         for unit in $LOCAL_UNITS; do
             if user_systemctl is-enabled --quiet "$unit.service" 2>/dev/null; then
                 log_info "Restarting user service $unit.service..."
@@ -1329,8 +1283,6 @@ sudo systemctl daemon-reload
     echo "   👉 Web Mode:      sudo systemctl enable --now vi-web"
     echo "   👉 ASCII Mode:    sudo systemctl enable --now vi-ascii"
     echo "   👉 ASCIIWEB Mode: sudo systemctl enable --now vi-asciiweb"
-    echo "   👉 Scope pages:   sudo systemctl enable --now vi-scope@{raster,vector,stochastic,stipple,fusion,mix}"
-    echo "      An older vi-scope service already is the raster page: leave out raster, or disable vi-scope first."
     echo "   Local window modes (user services, as $USERNAME, without sudo):"
     echo "   👉 Local Mode:    systemctl --user enable --now vi-local"
     echo "   👉 Local ASCII:   systemctl --user enable --now vi-asciilocal"

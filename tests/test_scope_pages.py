@@ -1,84 +1,246 @@
-"""The /scope/<page>/ sites: ports, shared preview, and pausing unwatched."""
-import re
-import subprocess
+"""The scope web page: every mode, shared drawing, and pausing unwatched."""
 import threading
 import time
-from pathlib import Path
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 import numpy as np
 
+import cv2
+import scope_out
+import scope_picture
 import settings
 import web_service
-from scope_bake import PreviewWorkspace, _greedy_nearest_order, preview_frame
+from scope_bake import (PreviewWorkspace, StochasticEmitter, TraceEmitter,
+                        _greedy_nearest_order, calibrate, mode_frame,
+                        preview_frame)
 from scope_frame_scheduler import ScopeFrameScheduler
 from scope_out import Scope
-from server_config import SCOPE_PAGE_PORTS
 from tests.test_scope_yt_cli import YtConfigurationTests
 
-ROOT = Path(__file__).resolve().parents[1]
 
-
-class ScopePageCliTests(YtConfigurationTests):
+class ScopePortTests(YtConfigurationTests):
     """main's real configuration, without its servers."""
 
-    def test_each_page_picks_renderer_port_and_no_sound_card(self):
-        for page, port in SCOPE_PAGE_PORTS.items():
-            with self.subTest(page=page):
-                self.restore_settings()
-                self.configure("--scope-page", page)
-                self.assertEqual(settings.WEB_PORT, port)
-                self.assertEqual(settings.SCOPE_DEVICE, "null")
-                self.assertEqual(settings.SCOPE_RENDER_MODE,
-                                 "vector" if page == "mix" else page)
-                self.assertEqual(bool(settings.SCOPE_MIX), page == "mix")
-                self.assertTrue(settings.LOG_FILE_PATH.endswith(f"_scope_{port}.log"))
-
-    def test_explicit_port_wins_and_plain_scope_keeps_its_own(self):
-        self.configure("--scope-page", "fusion", "--port", "9444")
+    def test_port_is_honoured_and_plain_scope_keeps_its_own(self):
+        self.configure("--device", "null", "--port", "9444")
         self.assertEqual(settings.WEB_PORT, 9444)
         self.restore_settings()
         self.configure("--device", "null")
-        self.assertEqual(settings.WEB_PORT, SCOPE_PAGE_PORTS["raster"])
-
-    def test_page_with_a_second_renderer_is_refused(self):
-        with self.assertRaises(SystemExit):
-            self.configure("--scope-page", "vector", "--scope-raster")
+        self.assertEqual(settings.WEB_PORT, 8890)
 
 
 # Only the new cases run here, not the inherited ones again.
 for _name in dir(YtConfigurationTests):
     if _name.startswith("test_"):
-        setattr(ScopePageCliTests, _name, None)
+        setattr(ScopePortTests, _name, None)
 del YtConfigurationTests
 
 
-class ScopePageRouteTests(unittest.TestCase):
-    def test_nginx_and_services_know_every_page(self):
-        script = (ROOT / "scripts/setup_nginx.sh").read_text()
-        listed = re.search(r"SCOPE_PAGES=\((.*?)\)", script).group(1).split()
-        self.assertEqual({p: int(n) for p, n in (e.split(":") for e in listed)},
-                         SCOPE_PAGE_PORTS)
-        names = " ".join(SCOPE_PAGE_PORTS)
-        self.assertIn(f"for page in {names}; do",
-                      (ROOT / "scripts/setup_app.sh").read_text())
-        page = (ROOT / "templates/scope.html").read_text()
-        self.assertIn(", ".join(f'"{p}"' for p in SCOPE_PAGE_PORTS), page)
+class Bake:
+    """One baked folder of pictures: brightness and full coverage."""
 
-    def test_rendered_routes_keep_nginx_variables(self):
-        script = (ROOT / "scripts/setup_nginx.sh").read_text()
-        start = script.index("SCOPE_PAGES=(")
-        end = script.index("\n}\n", script.index("render_scope_pages()")) + 3
-        out = subprocess.run(
-            ["bash", "-c", "APP_PORTS=()\n" + script[start:end] + "render_scope_pages"],
-            check=True, capture_output=True, text=True).stdout
-        self.assertIn("location = /scope/mix/ {\n"
-                      "        proxy_pass http://127.0.0.1:8895/scope;", out)
-        self.assertIn("proxy_pass http://127.0.0.1:8891/;", out)
-        self.assertEqual(out.count("proxy_set_header Host $host;"),
-                         2 * len(SCOPE_PAGE_PORTS))
+    def __init__(self, picture):
+        self.thumbs = np.stack([picture, np.full_like(picture, 255)], -1)[None]
+
+    def __len__(self):
+        return len(self.thumbs)
+
+    def thumb(self, _index):
+        return self.thumbs[0]
+
+
+def portrait():
+    """Smooth shapes on black, about as busy as a face at bake size."""
+    y, x = np.mgrid[0:128, 0:96].astype(float)
+    def spot(cx, cy, rx, ry):
+        return ((x - cx) / rx) ** 2 + ((y - cy) / ry) ** 2 < 1
+    picture = 200.0 * spot(48, 62, 34, 48)
+    for shape in (spot(35, 48, 8, 5), spot(61, 48, 8, 5), spot(48, 88, 14, 5)):
+        picture[shape] = 30
+    return cv2.GaussianBlur(picture, (0, 0), 1.0).astype(np.uint8)
+
+
+TUNING = scope_picture.Tuning(2.2, 2.0, .02, 0.0, False, 0, False)
+
+
+class ModePictureTests(unittest.TestCase):
+    def draw(self, mode, tuning=TUNING, size=256):
+        library = Bake(portrait())
+        source = scope_picture.PictureSource([library], [None], mode)
+        frame = scope_picture.Frame(library, None, 0, 0, tuning, 0)
+        picture = source.picture(mode, tuning)
+        for _ in range(2):
+            trace = picture.draw(frame)
+        # Y-T parks the beam well below the screen; nothing else leaves it.
+        shown = trace[trace[:, 1] > -1.4] if mode == "yt" else trace
+        self.assertLessEqual(np.abs(shown).max(), 1.001)
+        return mode_frame(trace, size, picture.beam, 1.0,
+                          PreviewWorkspace(size))[:, :, 1].astype(float)
+
+    def likeness(self, image, target):
+        """Correlation once both are softened to what the eye takes in."""
+        full = np.zeros((128, 128))
+        full[:target.shape[0], (128 - target.shape[1]) // 2:][:, :target.shape[1]] = target
+        full = cv2.resize(full, image.shape[::-1])
+        soft = [cv2.GaussianBlur(a, (0, 0), 5.0).ravel() for a in (image, full)]
+        return np.corrcoef(*soft)[0, 1]
+
+    def test_every_filled_mode_looks_like_its_picture(self):
+        for mode, least in (("raster", .95), ("stochastic", .85),
+                            ("stipple", .85), ("fusion", .85), ("mix", .85),
+                            ("yt", .95)):
+            with self.subTest(mode=mode):
+                self.assertGreater(self.likeness(self.draw(mode), portrait()), least)
+
+    def test_vector_draws_the_edges_and_not_the_way_between_them(self):
+        image = self.draw("vector")
+        self.assertGreater((image > 128).mean(), .02)
+        self.assertLess((image > 128).mean(), .25)
+        # Between an eye and the mouth there is no edge to draw.
+        self.assertLess(image[128:160, 100:112].mean(), 60)
+
+    def test_mirror_and_quarter_turn(self):
+        lopsided = portrait()
+        lopsided[:, :40] = 0
+        with patch(f"{__name__}.portrait", return_value=lopsided):
+            flipped = self.draw("raster", TUNING._replace(mirror=True))
+            self.assertGreater(self.likeness(flipped, lopsided[:, ::-1]), .95)
+            turned = self.draw("raster", TUNING._replace(rotation=180))
+            self.assertGreater(self.likeness(turned, lopsided[::-1, ::-1]), .95)
+
+    def test_against_time_the_picture_is_upright(self):
+        # Two unequal patches, so that any wrong turn or flip shows. Raster
+        # draws the same scene without going through the turn.
+        scene = np.zeros((128, 96), np.uint8)
+        scene[8:50, 6:40] = np.linspace(120, 240, 34)
+        scene[90:120, 70:90] = 240
+        def soft(image):
+            return cv2.GaussianBlur(image, (0, 0), 5.0)
+        with patch(f"{__name__}.portrait", return_value=scene):
+            for rotation in (0, 90, 180, 270):
+                for mirror in (False, True):
+                    tuning = TUNING._replace(rotation=rotation, mirror=mirror)
+                    with self.subTest(rotation=rotation, mirror=mirror):
+                        image = soft(self.draw("yt", tuning))
+                        right = soft(self.draw("raster", tuning))
+                        def like(other):
+                            return np.corrcoef(image.ravel(), other.ravel())[0, 1]
+                        self.assertGreater(like(right), .95)
+                        for wrong in (right[::-1], right[:, ::-1], right.T,
+                                      right[::-1, ::-1]):
+                            self.assertLess(like(wrong), .8)
+
+    def test_browser_sound_gets_the_same_turn(self):
+        library = Bake(portrait())
+        source = scope_picture.PictureSource([library], [None], "raster")
+        for mirror in (False, True):
+            frame = scope_picture.Frame(library, None, 0, 0,
+                                        TUNING._replace(mirror=mirror), 0)
+            np.testing.assert_array_equal(source.luma(frame, yt=True),
+                                          np.rot90(source.luma(frame), -1))
+
+    def test_scan_lines_are_even(self):
+        # Every row the same, with a real range for the tone to stretch over.
+        library = Bake(np.tile(np.linspace(40, 220, 96).astype(np.uint8), (128, 1)))
+        frame = scope_picture.Frame(library, None, 0, 0, TUNING, 0)
+        picture = scope_picture.ModePicture("raster", [library], [], TUNING)
+        trace = picture.draw(frame)
+        for size in (512, 700):
+            image = mode_frame(trace, size, picture.beam, .5,
+                               PreviewWorkspace(size))[:, :, 1].astype(float)
+            middle = image[size // 12:-size // 12, size // 2 - 20:size // 2 + 20]
+            rows = middle.mean(axis=1)
+            self.assertLess(np.ptp(rows), .12 * rows.mean(), size)
+
+
+class PictureRequestTests(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(setattr, scope_picture, "current", None)
+        for key in ("scope_page_mode",):
+            self.addCleanup(web_service.monitor_data.pop, key, None)
+
+    def mode(self, query):
+        return web_service._scope_picture_mode("/scope/stream.mjpg?" + query)
+
+    def test_which_picture_a_request_gets(self):
+        self.assertIsNone(self.mode("mode=vector"))            # live pictures
+        scope_picture.current = object()
+        web_service.monitor_data["scope_page_mode"] = "stipple"   # no card
+        self.assertEqual(self.mode("mode=vector"), "vector")
+        self.assertEqual(self.mode(""), "stipple")
+        self.assertEqual(self.mode("mode=../x"), "stipple")
+        web_service.monitor_data["scope_page_mode"] = ""          # a real card
+        self.assertIsNone(self.mode(""))
+        self.assertEqual(self.mode("mode=fusion"), "fusion")
+        self.assertEqual(self.mode("mode=yt"), "yt")
+
+    def test_viewer_wakes_the_loop_and_waits_for_a_fresh_choice(self):
+        wake = threading.Event()
+        library = Bake(portrait())
+        source = scope_picture.PictureSource([library], [None], "raster", wake)
+        feed = web_service._ModeFeed(128, 1.0, "raster", source)
+        source.offer(library, None, 0, (0, 0, 0), TUNING)
+        time.sleep(.25)
+        self.assertIsNone(feed.draw(None))                   # too old to show
+        self.assertFalse(source.wanted)
+        feed.want()
+        self.assertTrue(wake.is_set() and source.wanted)
+        source.offer(library, None, 0, (1, 0, 0), TUNING)
+        shows, jpeg = feed.draw(None)
+        self.assertEqual(shows[0], (1, 0, 0))
+        self.assertEqual(cv2.imdecode(np.frombuffer(jpeg, np.uint8), 1).shape,
+                         (128, 128, 3))
+        self.assertIsNone(feed.draw(shows))
+
+
+class OutputRateTests(unittest.TestCase):
+    """What a sound card's rate decides, and what it does not."""
+
+    def rate(self, name, best, asked=None, **kwargs):
+        def check(device, channels, dtype, samplerate):
+            if samplerate > best:
+                raise ValueError("Invalid sample rate")
+        with patch.object(scope_out, "sd", SimpleNamespace(
+                check_output_settings=check)), \
+                patch.object(settings, "SCOPE_SAMPLE_RATE", asked):
+            return scope_out.output_rate(
+                3, {"name": name, "default_samplerate": 44100.0}, 2, **kwargs)
+
+    def test_direct_outputs_run_at_48_khz_and_mixers_at_their_own(self):
+        self.assertEqual(self.rate("DAC: USB Audio (hw:1,0)", 192000), 48000)
+        self.assertEqual(self.rate("DAC: USB Audio (hw:1,0)", 44100), 44100)
+        self.assertEqual(self.rate("pulse", 384000), 44100)
+        self.assertEqual(self.rate("pulse", 384000, asked=96000), 96000)
+        self.assertEqual(self.rate("DAC (hw:1,0)", 192000, fixed_samples=True), 44100)
+
+    def test_the_picture_does_not_depend_on_the_card(self):
+        picture = portrait() / 255.0
+        points = settings.SCOPE_RASTER_POINTS
+        drawn = []
+        for rate in (44100, 48000, 96000, 192000):
+            samples = rate // 30
+            raster = TraceEmitter(rate, samples, grid=(128, 96),
+                                  geometry_samples=points)
+            trace = raster.emit(picture)
+            self.assertEqual(len(trace), samples)
+            drawn.append(set(np.round((trace[:, 1] / .9 + 1) * 63.5)))
+            walk = StochasticEmitter(rate, samples, seed=1,
+                                     walk_hz=settings.SCOPE_WALK_HZ,
+                                     reseed_ms=settings.SCOPE_WALK_RESEED_MS)
+            for _ in range(3):
+                walk.emit(picture)
+            self.assertAlmostEqual(
+                walk._count, 3 * samples * settings.SCOPE_WALK_HZ / rate, delta=9)
+        # The slowest card visits the same rows of the bake as the fastest.
+        self.assertGreater(len(drawn[0]), 90)
+        for rows in drawn[1:]:
+            self.assertLessEqual(len(rows ^ drawn[0]), 2)
+
+    def test_calibrated_grid_is_the_whole_bake(self):
+        cal = calibrate([Bake(portrait())], [], settings.SCOPE_RASTER_POINTS)
+        self.assertEqual((cal["grid_rows"], cal["grid_cols"]), (128, 96))
 
 
 class PreviewTests(unittest.TestCase):
@@ -98,21 +260,22 @@ class PreviewTests(unittest.TestCase):
 
     def test_viewers_with_the_same_settings_share_each_drawing(self):
         trace = [0]
-        scope = SimpleNamespace(want_tap=lambda _s: None,
-                                read_tap=lambda: (trace[0], object()))
         drawn, got = [], [[] for _ in range(4)]
 
-        def draw(size, pts, **_kwargs):
+        def draw(last):
+            if trace[0] == last:
+                return None
             drawn.append(trace[0])
             time.sleep(.005)
-            return b"%d" % trace[0]
+            return trace[0], b"%d" % trace[0]
 
         def watch(pictures):
-            channel = web_service._ScopePreviewChannel.join(256, 1.0)
+            channel = web_service._ScopePreviewChannel.join(
+                "same", lambda: SimpleNamespace(want=lambda: None, draw=draw))
             number = 0
             try:
                 while number < 6:
-                    number, blob = channel.next(scope, number)
+                    number, blob = channel.next(number)
                     pictures.append(blob)
             finally:
                 channel.leave()
@@ -124,8 +287,7 @@ class PreviewTests(unittest.TestCase):
                 trace[0] += 1
 
         threading.Thread(target=produce, daemon=True).start()
-        with patch.object(web_service, "_scope_jpeg", side_effect=draw), \
-                patch.object(settings, "SCOPE_PREVIEW_FPS", 25):
+        with patch.object(settings, "SCOPE_PREVIEW_FPS", 25):
             viewers = [threading.Thread(target=watch, args=(p,)) for p in got]
             for viewer in viewers:
                 viewer.start()
@@ -137,9 +299,10 @@ class PreviewTests(unittest.TestCase):
         self.assertEqual(web_service._ScopePreviewChannel._open, {})
 
     def test_a_stopped_scope_lets_viewers_go(self):
-        scope = SimpleNamespace(want_tap=lambda _s: None, read_tap=lambda: (0, None))
-        channel = web_service._ScopePreviewChannel.join(128, 1.0)
-        self.assertIsNone(channel.next(scope, 0, idle_limit=.1))
+        channel = web_service._ScopePreviewChannel.join(
+            "stopped", lambda: SimpleNamespace(want=lambda: None,
+                                               draw=lambda _last: None))
+        self.assertIsNone(channel.next(0, idle_limit=.1))
         channel.leave()
 
 

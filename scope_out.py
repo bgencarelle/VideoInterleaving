@@ -526,6 +526,27 @@ def list_output_devices(min_channels=2):
     return out
 
 
+def output_rate(device, info, channels, fixed_samples=False):
+    """Sample rate for a real output: 48 kHz, which the sweeps are tuned for.
+
+    A shared mixer keeps its own, and so does a trace of a fixed number of
+    samples, whose speed the rate would change.
+    """
+    import settings
+    default = int(info["default_samplerate"]) or SAMPLE_RATE
+    asked = getattr(settings, "SCOPE_SAMPLE_RATE", None)
+    if asked:
+        return int(asked)
+    if "hw:" not in str(info.get("name", "")) or fixed_samples:
+        return default
+    try:
+        sd.check_output_settings(device=device, channels=channels,
+                                 dtype="float32", samplerate=SAMPLE_RATE)
+        return SAMPLE_RATE
+    except Exception:
+        return default
+
+
 def default_output_index():
     try:
         d = sd.default.device
@@ -1025,12 +1046,11 @@ class Scope:
     The normal stream is stereo XY. ``x_only=True`` emits just the first
     coordinate through a one-channel stream for a single-input Y-T scope.
 
-    device=None targets the system default output.  The sample rate is taken
-    from that device's own default: on desktops the default output is a shared
-    mixer, and requesting any other rate just makes it resample behind your
-    back, which blurs corners -- and probing support is useless because mixers
-    accept every rate.  Pass samplerate= explicitly only on an exclusive route
-    (raw ALSA hw:, WASAPI exclusive), where higher rates buy real resolution.
+    device=None targets the system default output.  On desktops that is a
+    shared mixer, so its own default rate is used: requesting any other just
+    makes it resample behind your back, which blurs corners, and it accepts
+    every rate when asked.  A direct ALSA output (hw:) answers truthfully, and
+    so there 48 kHz is used if it is accepted (see output_rate).  samplerate= overrides both.
     """
 
     def __init__(self, device=None, samplerate=None, fps=FPS, samples=None,
@@ -1110,7 +1130,8 @@ class Scope:
                 samplerate = NULL_SAMPLE_RATE
             else:
                 info = sd.query_devices(device, "output")
-                samplerate = int(info["default_samplerate"]) or SAMPLE_RATE
+                samplerate = output_rate(device, info, self.output_channels,
+                                         fixed_samples=bool(samples))
         self.source = source
         # Optional band-limit applied to every frame before it reaches the DAC,
         # so hardware sees exactly what the offline comparison shows.

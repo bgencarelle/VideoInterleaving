@@ -173,7 +173,12 @@ SCOPE_CHANNELS = (1, 2)   # 1-based PortAudio X,Y outputs; e.g. (18, 19)
 SCOPE_LIVE_SIZE = 128     # live-image thumbnail width; bake format is unchanged
 SCOPE_LIVE_LINEAR_LIGHT = False  # shrink live thumbnails in linear light: fine
                           # texture keeps its brightness instead of greying
-SCOPE_FPS = None          # None -> follow IPS
+SCOPE_PERSISTENCE = True  # share the picture between sweeps that the eye
+                          # blends: 60 a second, each with other points and
+                          # lines (scope_sweeps.py). Tuned for 48 kHz. Fixed
+                          # Y-T timing, realtime, and explicit samples, fields
+                          # or geometry use the single-trace renderers.
+SCOPE_FPS = None          # None -> 60 sweeps/s with persistence, else IPS
 SCOPE_SAMPLES = None      # explicit samples/trace; incompatible with mix
 SCOPE_GEOMETRY_SAMPLES = None  # opt-in independent trajectory detail budget
 SCOPE_TRAVERSAL_HZ = None     # opt-in geometry traversal clock
@@ -210,17 +215,26 @@ SCOPE_FIELDS_EXPLICIT = False  # main.py sets this for --scope-fields, including
 SCOPE_MIN_FEATURE = 0.02  # vector: shortest stroke kept by the occlusion cull
 SCOPE_TRIM = 0.02         # raster: drop cells dimmer than this from the sweep
 SCOPE_GAMMA = 2.2         # raster luminance exponent
-SCOPE_DENSITY = 1.0       # raster samples per cell (1.0 = finest)
+SCOPE_RASTER_POINTS = 12800  # points the raster path is drawn with: enough for
+                          # every pixel of a 128x96 bake. The card's rate only
+                          # sets how finely the beam follows that path. Not
+                          # used by fixed Y-T timing or realtime, whose rows
+                          # are slots of real samples.
+SCOPE_DENSITY = 1.0       # raster points per cell (1.0 = finest)
 SCOPE_PRECONDITION = 0.0  # natural raster tone; opt in only if a display needs it
 SCOPE_WALK_RADIUS = 10    # stochastic: nearest-neighbour search radius, pixels
 SCOPE_WALK_STRIDE = 0     # stochastic: auto-scale (~width/120; 1 at width 128)
-SCOPE_WALK_RESEED_MS = 5.0  # stochastic: jump to another bright region
+SCOPE_WALK_RESEED_MS = 1.7  # stochastic: jump to another bright region
 SCOPE_WALK_GAMMA = 2.0    # stochastic: useful portrait default. Equivalent to
                           # Osci Image Threshold 0.1 (exponent = UI * 10 + 1).
 SCOPE_WALK_EDGE = 0.0     # stochastic: optional non-Osci edge probability
-SCOPE_WALK_HZ = 48000.0   # stochastic target clock; independent of faster DACs
-SCOPE_STIPPLE_POINTS = 768 # stable weighted image positions; output rate only
-                           # resamples the finished proximity-ordered route
+SCOPE_WALK_HZ = 384000.0  # stochastic steps per second, whatever the card's
+                          # rate; a slower card shows every second or fourth
+SCOPE_STIPPLE_POINTS = 800  # dots per 1/60 s sweep, whatever the card's rate;
+                          # with persistence every sweep has new ones
+SCOPE_SAMPLE_RATE = None  # Hz. None = 48 kHz on a direct ALSA output (hw:);
+                          # the device's own default for shared mixers, which
+                          # would only resample
 SCOPE_LOWPASS = None      # Hz; emulate a softer output chain (Pi headphone
                           # jack, cheap codec, or a physical RC filter).
                           # None = off. See scope_lowpass.py.

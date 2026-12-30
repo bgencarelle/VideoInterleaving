@@ -822,6 +822,35 @@ def _preview_splat_kernel(samples, size, max_split, out):
     return total
 
 
+@njit(cache=True, nogil=True, fastmath=False)
+def _picture_splat_kernel(samples, size, max_split, out):
+    """_preview_splat_kernel for the web page: float32, and shared between the
+    two nearest rows, so evenly spaced scan lines stay even at any size."""
+    out.fill(0.0)
+    scale = np.float32(0.5 * (size - 1))
+    one = np.float32(1.0)
+    px = (samples[0, 0] + one) * scale
+    py = (one - samples[0, 1]) * scale
+    for i in range(1, len(samples)):
+        qx = (samples[i, 0] + one) * scale
+        qy = (one - samples[i, 1]) * scale
+        dx, dy = qx - px, qy - py
+        pieces = min(max_split, max(1, int(np.ceil(np.sqrt(dx * dx + dy * dy)))))
+        weight = one / np.float32(pieces)
+        for j in range(pieces):
+            t = np.float32(j + 0.5) * weight
+            x = min(size - 1, max(0, int(px + dx * t + np.float32(0.5))))
+            y = py + dy * t
+            if y < -one or y > np.float32(size):
+                continue                         # deflected off the screen
+            y = min(np.float32(size - 1), max(np.float32(0.0), y))
+            row = min(size - 2, int(y))
+            low = y - np.float32(row)
+            out[row, x] += weight * (one - low)
+            out[row + 1, x] += weight * low
+        px, py = qx, qy
+
+
 @njit(cache=True, nogil=True, fastmath=False, parallel=True)
 def _preview_tonemap_kernel(acc, gain, out):
     """Fuse preview tone curve, phosphor tint, clip and uint8 conversion."""
@@ -1036,6 +1065,23 @@ def preview_frame(samples, size=384, spot=None, exposure=1.0, max_split=192,
     percentile, count = positive_percentile(acc, 75.0)
     gain = exposure * 2.5 / max(percentile, 1e-6) if count else 1.0
     return _preview_tonemap_kernel(acc, gain, workspace.rgb)
+
+
+def mode_frame(samples, size, beam, exposure, workspace):
+    """The web page's picture of a dense trace (scope_picture), BGR.
+
+    ``beam`` is the spot width on a 512 px picture. The exposure leaves the
+    brightest quarter some range, which a full trace has the points to use.
+    """
+    import cv2
+    _picture_splat_kernel(np.ascontiguousarray(samples, dtype=np.float32),
+                          size, 192, workspace.blur_input)
+    cv2.GaussianBlur(workspace.blur_input, (0, 0), max(0.6, beam * size / 512.0),
+                     dst=workspace.blurred)
+    acc = workspace.blurred
+    return _preview_expose_kernel(
+        acc, acc.view(np.int32), 0.5 * float(exposure), workspace.tone_table,
+        workspace.level_counts, workspace.rgb)
 
 
 def calibrate(main_libs, float_libs, n_samples, density=1.0, trim=0.02,
@@ -1354,11 +1400,9 @@ class StochasticEmitter:
     Three clocks are deliberately separate:
 
     * the image/index clock chooses the current probability field;
-    * ``walk_hz`` chooses new image targets (48 kHz matches Osci's usual
-      one-target-per-sample behaviour at a 48 kHz device);
-    * the DAC rate samples that continuing path.  A 96 kHz DAC therefore gets
-      two samples for each 48 kHz target interval instead of drawing twice as
-      much image merely because the hardware sample rate doubled.
+    * ``walk_hz`` chooses new image targets, at any speed;
+    * the DAC rate samples that continuing path.  It decides how finely the
+      path is followed, never how much of the picture is drawn.
 
     A trace is only an audio buffer.  It is not a stochastic image frame and
     it has no waypoint budget.
@@ -1551,7 +1595,7 @@ class StochasticEmitter:
     def _advance(self, prob, cdf=None):
         h, w = prob.shape
         reseed_targets = max(1, round(
-            min(self.walk_hz, float(self.samplerate))
+            self.walk_hz
             * max(float(self.reseed_ms), 0.0) / 1000.0))
         if self._count % reseed_targets == 0:
             self._pixel = (int(self.rng.integers(w)),
@@ -1624,9 +1668,9 @@ class StochasticEmitter:
             return None
         self._ensure_state(prob.shape)
 
-        # A DAC faster than the walk clock samples the same continuing target
-        # stream more densely.  It does not receive extra image decisions.
-        step = min(self.walk_hz, float(self.samplerate)) / self.samplerate
+        # Steps per output sample: below one the beam rests on a target,
+        # above one it passes over some.
+        step = self.walk_hz / self.samplerate
         h, w = prob.shape
         cumulative, total = (cdf if cdf is not None and not callable(cdf)
                              else (np.empty(0,np.float64), 0.0))
@@ -1637,7 +1681,7 @@ class StochasticEmitter:
         start = self._end if handoff else np.zeros(2,np.float32)
         out, x, y, self._count, self._phase, fallback, searches = stochastic_stream(
             prob, self._visited, self.rng, *self._pixel, self._count, self._phase,
-            self.n, step, max(1, round(min(self.walk_hz,float(self.samplerate))*
+            self.n, step, max(1, round(self.walk_hz*
                 max(float(self.reseed_ms),0.0)/1000.0)),
             max(1,min(int(self.radius),64)), self._stride_for_width(w),
             self.level, np.asarray(start,dtype=np.float32), bool(handoff),

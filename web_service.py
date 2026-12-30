@@ -279,41 +279,35 @@ def _scope_jpeg(size, pts=None, quality=82, exposure=1.0, workspace=None):
         return None
 
 
-class _ScopePreviewChannel:
-    """One drawing of the preview for everyone at the same size and exposure.
+def _scope_pictures():
+    """The display loop's picture source, or None (live images, other modes)."""
+    module = sys.modules.get("scope_picture")
+    return module.current if module is not None else None
 
-    There is no thread of its own: whichever viewer asks first once a picture
-    is due draws it, on its request thread, and the others are handed the
-    same JPEG. A slow viewer simply misses pictures.
+
+def _scope_picture_mode(path):
+    """The mode to draw for this request, or None to show the real trace.
+
+    Without ?mode= a real output shows what it is playing, and a scope with
+    no sound card draws the mode it was started in.
     """
+    source = _scope_pictures()
+    if source is None:
+        return None
+    asked = parse_qs(urlparse(path).query).get("mode", [""])[0]
+    if asked in sys.modules["scope_picture"].MODES:
+        return asked
+    try:
+        return monitor_data["scope_page_mode"] or None
+    except KeyError:
+        return None
 
-    _open = {}
-    _open_lock = threading.Lock()
 
-    @classmethod
-    def join(cls, size, exposure):
-        with cls._open_lock:
-            channel = cls._open.setdefault((size, exposure), None)
-            if channel is None:
-                channel = cls._open[(size, exposure)] = cls(size, exposure)
-            channel.viewers += 1
-            return channel
+class _TraceFeed:
+    """The preview of the trace the scope output is playing."""
 
-    def leave(self):
-        with self._open_lock:
-            self.viewers -= 1
-            if self.viewers <= 0:
-                self._open.pop((self.size, self.exposure), None)
-
-    def __init__(self, size, exposure):
-        self.size, self.exposure = size, exposure
-        self.viewers = 0
-        self.changed = threading.Condition()
-        self.number = 0             # pictures drawn so far
-        self.blob = None
-        self.trace = -1             # tap sequence the picture came from
-        self.due = 0.0
-        self.drawing = False
+    def __init__(self, size, exposure, scope):
+        self.size, self.exposure, self.scope = size, exposure, scope
         self.workspace = None
         try:
             from scope_bake import PreviewWorkspace, _warm_preview_kernels
@@ -324,12 +318,94 @@ class _ScopePreviewChannel:
             # compatibility renderer still supplies the same JPEG stream.
             pass
 
-    def next(self, scope, after, idle_limit=30.0):
+    def want(self):
+        self.scope.want_tap(3.0)          # holding the connection IS the ask
+
+    def draw(self, last):
+        """(what it shows, jpeg), or None if that is still ``last``."""
+        seq, pts = self.scope.read_tap()
+        if pts is None or seq == last:
+            return None
+        return seq, _scope_jpeg(self.size, pts, exposure=self.exposure,
+                                workspace=self.workspace)
+
+
+class _ModeFeed:
+    """A whole picture in one mode, whatever the output is doing."""
+
+    def __init__(self, size, exposure, mode, source):
+        from scope_bake import PreviewWorkspace, _warm_preview_kernels
+        _warm_preview_kernels()
+        self.size, self.exposure = size, exposure
+        self.mode, self.source = mode, source
+        self.workspace = PreviewWorkspace(size)
+        self.picture = None
+
+    def want(self):
+        self.source.want(3.0)
+
+    def draw(self, last):
+        import cv2
+        from scope_bake import mode_frame
+        frame = self.source.frame()
+        # A held picture is still sent once a second, so the page can tell
+        # a stopped clock from a lost connection.
+        shows = frame and (frame.key, frame.tuning, int(time.monotonic()))
+        if frame is None or shows == last:
+            return None
+        if self.picture is None or self.picture.tuning != frame.tuning:
+            self.picture = self.source.picture(self.mode, frame.tuning)
+        trace = self.picture.draw(frame)
+        if trace is None:
+            return shows, None
+        image = mode_frame(trace, self.size, self.picture.beam, self.exposure,
+                           self.workspace)
+        ok, blob = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 82])
+        return shows, (blob.tobytes() if ok else None)
+
+
+class _ScopePreviewChannel:
+    """One drawing of the preview for everyone who asked for the same one.
+
+    There is no thread of its own: whichever viewer asks first once a picture
+    is due draws it, on its request thread, and the others are handed the
+    same JPEG. A slow viewer simply misses pictures.
+    """
+
+    _open = {}
+    _open_lock = threading.Lock()
+
+    @classmethod
+    def join(cls, key, make_feed):
+        with cls._open_lock:
+            channel = cls._open.get(key)
+            if channel is None:
+                channel = cls._open[key] = cls(key, make_feed())
+            channel.viewers += 1
+            return channel
+
+    def leave(self):
+        with self._open_lock:
+            self.viewers -= 1
+            if self.viewers <= 0:
+                self._open.pop(self.key, None)
+
+    def __init__(self, key, feed):
+        self.key, self.feed = key, feed
+        self.viewers = 0
+        self.changed = threading.Condition()
+        self.number = 0             # pictures drawn so far
+        self.blob = None
+        self.shows = None           # what the feed drew it from
+        self.due = 0.0
+        self.drawing = False
+
+    def next(self, after, idle_limit=30.0):
         """(number, jpeg) newer than ``after``, or None if none is coming."""
         give_up = time.monotonic() + idle_limit
         period = 1.0 / max(getattr(settings, "SCOPE_PREVIEW_FPS", 12), 1)
         while True:
-            scope.want_tap(3.0)          # holding the connection IS the ask
+            self.feed.want()
             now = time.monotonic()
             with self.changed:
                 if self.number > after:
@@ -343,11 +419,9 @@ class _ScopePreviewChannel:
                 self.drawing = True
             blob = None
             try:
-                trace, pts = scope.read_tap()
-                if pts is not None and trace != self.trace:
-                    self.trace = trace
-                    blob = _scope_jpeg(self.size, pts, exposure=self.exposure,
-                                       workspace=self.workspace)
+                drawn = self.feed.draw(self.shows)
+                if drawn is not None:
+                    self.shows, blob = drawn
             finally:
                 with self.changed:
                     self.drawing = False
@@ -359,7 +433,7 @@ class _ScopePreviewChannel:
                         self.due = max(self.due + period, now)
                     self.changed.notify_all()
             if blob is None:
-                time.sleep(0.02)         # no new trace yet
+                time.sleep(0.005)        # nothing new selected yet
 
 
 class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
@@ -403,7 +477,17 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
         elif self.path.startswith("/scope/frame.jpg"):
             # Single still, for anything that will not hold a connection open.
             _sz, _ex = _scope_opts(self.path)
-            blob = _scope_jpeg(_sz, exposure=_ex)
+            _mode = _scope_picture_mode(self.path)
+            if _mode is None:
+                blob = _scope_jpeg(_sz, exposure=_ex)
+            else:
+                channel = _ScopePreviewChannel.join(
+                    (_mode, _sz, _ex),
+                    lambda: _ModeFeed(_sz, _ex, _mode, _scope_pictures()))
+                try:
+                    blob = (channel.next(0, idle_limit=3.0) or (0, None))[1]
+                finally:
+                    channel.leave()
             if blob is None:
                 self.send_response(204); self.end_headers(); return
             self.send_response(200)
@@ -497,10 +581,24 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
         # which flips them from drawn to undrawn and reroutes the serpentine.
         # Visually harmless but it is a cliff, not a slope, so stay above it.
         enc = [cv2.IMWRITE_JPEG_QUALITY, 88]
+        source = _scope_pictures()
+        yt = _scope_picture_mode(self.path) == "yt"
+
+        def brightness():
+            """(sequence, picture). From the bake when there is one, so that
+            listening does not need a trace to be drawn."""
+            if source is None:
+                Scope.want_tap(3.0)
+                return Scope.read_luma()
+            source.want(3.0)
+            frame = source.frame()
+            if frame is None or (frame.key, frame.tuning) == last:
+                return last, frame
+            return (frame.key, frame.tuning), source.luma(frame, yt)
+
         try:
             while True:
-                Scope.want_tap(3.0)
-                seq, lum = Scope.read_luma()
+                seq, lum = brightness()
                 if lum is None or seq == last:
                     time.sleep(0.01); idle += 0.01
                     if idle > 30.0:
@@ -552,11 +650,19 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
         except Exception:
             return
         writer = _MjpegWriter(self.wfile)
-        channel = _ScopePreviewChannel.join(size, exposure)
+        mode = _scope_picture_mode(self.path)
+        try:
+            channel = _ScopePreviewChannel.join(
+                (mode, size, exposure),
+                (lambda: _TraceFeed(size, exposure, Scope)) if mode is None else
+                (lambda: _ModeFeed(size, exposure, mode, _scope_pictures())))
+        except Exception as e:
+            print(f"[Scope preview] {e}", file=sys.stderr)
+            return
         sent = 0
         try:
             while True:
-                picture = channel.next(Scope, sent)
+                picture = channel.next(sent)
                 if picture is None:              # nothing is producing; let go
                     return
                 sent, blob = picture

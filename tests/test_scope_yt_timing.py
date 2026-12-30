@@ -171,12 +171,13 @@ class FixedYtTests(unittest.TestCase):
         page=Path(__file__).resolve().parents[1].joinpath("static", "scope_renderer.js").read_text()
         functions="\n".join(_extract_fn(page,name) for name in
                             ("boxGrid","buildTrace","buildYtTrace","addYtTrigger",
-                             "markerWindow","prependMarker","renderFromLuma"))
+                             "markerWindow","prependMarker","ytSweep",
+                             "renderFromLuma"))
         raw=(self.a*255).astype(np.uint8)
         with tempfile.TemporaryDirectory() as tmp:
             fixed=Path(tmp)/"fixed.f32"
             script=functions+f"""
-const fs=require('fs');
+const fs=require('fs'),GOLDEN=0.618;let sweepTurn=0,drawnLight=null;
 const raw={json.dumps(raw.ravel().tolist())};
 const px=new Uint8ClampedArray(32*32*4);
 for(let i=0;i<raw.length;i++){{px[4*i]=raw[i];px[4*i+3]=255;}}
@@ -194,7 +195,8 @@ renderFromLuma();
 if(messages.length!==1||messages[0].length!==(1600+48)*2)throw Error('fixed entry did not emit expected budget: '+messages[0].length);
 fs.writeFileSync({json.dumps(str(fixed))},Buffer.from(messages[0].buffer));
 lastData.scope_yt_timing='dwell';renderFromLuma();
-if(messages.length!==2||messages[1].length!==(3200+48)*2)throw Error('dwell entry changed: '+messages[1].length);
+// two sweeps of half the lines, each with its own marker
+if(messages.length!==2||messages[1].length!==2*(1600+48)*2)throw Error('dwell entry changed: '+messages[1].length);
 """
             result = subprocess.run(["node","-e",script],capture_output=True,text=True)
             self.assertEqual(result.returncode,0,result.stderr)

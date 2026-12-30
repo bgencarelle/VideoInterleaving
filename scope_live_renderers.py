@@ -67,12 +67,16 @@ def _band_mask(lum, threshold, gamma, trim):
 
 
 @njit(cache=True, nogil=True, fastmath=False)
-def _contour_trace(points, offsets, width, height, count, start):
-    """Order closed contours from the beam, then sample by arc length."""
+def _contour_trace(points, offsets, width, height, count, start, travel):
+    """Order closed contours from the beam, then sample by arc length.
+
+    ``travel`` scales the time spent moving from one contour to the next.
+    """
     paths = len(offsets) - 1
     route = np.empty((len(points) + paths + 2, 2), np.float32)
     route[0] = start
     used = np.zeros(paths, np.bool_)
+    arrives = np.zeros(len(route), np.bool_)
     length = 1
     scale = max(width, height) / 2.0
     for _ in range(paths):
@@ -89,6 +93,7 @@ def _contour_trace(points, offsets, width, height, count, start):
         if best < 0:
             break
         used[best] = True
+        arrives[length] = True
         begin, end = offsets[best], offsets[best + 1]
         for k in range(end - begin + 1):
             j = begin + (vertex - begin + k) % (end - begin)
@@ -103,7 +108,10 @@ def _contour_trace(points, offsets, width, height, count, start):
     cumulative = np.zeros(length, np.float64)
     for i in range(1, length):
         dx, dy = route[i, 0] - route[i-1, 0], route[i, 1] - route[i-1, 1]
-        cumulative[i] = cumulative[i-1] + max(1e-7, (dx*dx + dy*dy) ** .5)
+        distance = (dx*dx + dy*dy) ** .5
+        if arrives[i]:
+            distance *= travel
+        cumulative[i] = cumulative[i-1] + max(1e-7, distance)
     out = np.empty((count, 2), np.float32)
     segment = 1
     for i in range(count):
@@ -124,6 +132,7 @@ class LiveVectorEmitter:
         self.samplerate = samplerate
         self.dc_comp = _options.get("dc_comp")
         self.border = _options.get("border", 0.0)
+        self.travel = float(_options.get("travel", 1.0))
         self.n = int(samples)
         self._idle = rasterize([], self.n)
         self.gamma, self.trim = gamma, trim
@@ -133,7 +142,7 @@ class LiveVectorEmitter:
         _band_mask(lum, .5, float(gamma), float(trim))
         _band_mask(lum.astype(np.float64), .5, float(gamma), float(trim))
         _contour_trace(np.zeros((0, 2), np.float32), np.zeros(1, np.int64),
-                       8, 8, self.n, np.zeros(2, np.float32))
+                       8, 8, self.n, np.zeros(2, np.float32), self.travel)
 
     def reset(self):
         self._end = None
@@ -172,7 +181,8 @@ class LiveVectorEmitter:
             # Retain the source itself so Python cannot reuse its id for a new frame.
             self._source, self._key = lum, key
         start = np.zeros(2, np.float32) if self._end is None else self._end
-        frame = (_contour_trace(self._points, self._offsets, lum.shape[1], lum.shape[0], self.n, start)
+        frame = (_contour_trace(self._points, self._offsets, lum.shape[1], lum.shape[0], self.n, start,
+                                self.travel)
                  if len(self._points) else self._idle.copy())
         if self.border:
             frame = apply_trace_border(frame, self.border, aspect=lum.shape[0]/float(lum.shape[1]))

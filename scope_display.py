@@ -718,9 +718,9 @@ def run_scope(clock_source=None):
     walk_reseed_ms = max(0.1, float(getattr(settings, "SCOPE_WALK_RESEED_MS", 5.0)))
     walk_gamma = max(0.01, float(getattr(settings, "SCOPE_WALK_GAMMA", 2.0)))
     walk_edge = max(0.0, float(getattr(settings, "SCOPE_WALK_EDGE", 0.0)))
-    walk_hz = max(1.0, float(getattr(settings, "SCOPE_WALK_HZ", 48000.0)))
+    walk_hz = max(1.0, float(getattr(settings, "SCOPE_WALK_HZ", 384000.0)))
     stipple_points = max(8, int(getattr(
-        settings, "SCOPE_STIPPLE_POINTS", 768)))
+        settings, "SCOPE_STIPPLE_POINTS", 800)))
     rows = getattr(settings, "SCOPE_ROWS", None)
     autofit = getattr(settings, "SCOPE_AUTOFIT", True)
     lowpass = getattr(settings, "SCOPE_LOWPASS", None)
@@ -744,6 +744,19 @@ def run_scope(clock_source=None):
         raise ValueError("independent geometry controls cannot be combined with fixed Y-T timing")
     if (geometry_samples is not None or traversal_hz is not None) and realtime:
         raise ValueError("scope geometry/traversal controls cannot be used in realtime mode")
+    persistence = (bool(getattr(settings, "SCOPE_PERSISTENCE", True))
+                   and yt_timing != "fixed" and not realtime
+                   and geometry_samples is None and traversal_hz is None
+                   and samples is None
+                   and not getattr(settings, "SCOPE_FIELDS_EXPLICIT", False))
+    if persistence and not getattr(settings, "SCOPE_FPS", None):
+        fps = max(1, round(60 / IPS)) * IPS
+    # The raster's grid comes from the picture, not from the sample rate: the
+    # path is laid out with this many points and the output follows it.
+    raster_samples = geometry_samples or (
+        3200 if traversal_hz is not None else
+        None if yt_timing == "fixed" or realtime else
+        max(2, int(getattr(settings, "SCOPE_RASTER_POINTS", 12800))))
     fields_explicit = bool(getattr(settings, "SCOPE_FIELDS_EXPLICIT", False))
     dc_comp = getattr(settings, "SCOPE_DC_COMP", None)
     border = float(getattr(settings, "SCOPE_BORDER", 0.0) or 0.0)
@@ -1150,7 +1163,8 @@ def run_scope(clock_source=None):
                       f"Rebake with --thumb-width {int(rows * cap_cols / cap_rows)} "
                       "for more scanlines.")
             else:
-                cells = scope.samples_per_frame * fields / max(density, 0.25)
+                cells = ((raster_samples or scope.samples_per_frame)
+                         * fields / max(density, 0.25))
                 want = int(round((cells * cap_rows / cap_cols) ** 0.5))
                 if want > cap_rows:
                     print(f"[SCOPE] the sample budget could resolve ~{want} "
@@ -1175,8 +1189,7 @@ def run_scope(clock_source=None):
     if (use_raster or mix_hz) and not cal:
         try:
             cal = calibrate(main_libs, float_libs,
-                            (geometry_samples or (3200 if traversal_hz is not None
-                                                  else scope.samples_per_frame)),
+                            raster_samples or scope.samples_per_frame,
                             density=density, trim=trim, rows=rows,
                             fields=fields, row_bias=row_bias, autofit=autofit,
                             invert=invert)
@@ -1185,7 +1198,7 @@ def run_scope(clock_source=None):
                     cal["grid_rows"] * cal["grid_cols"], 1)
                 print(f"[SCOPE] grid {cal['grid_cols']}x{cal['grid_rows']} "
                       f"({spc:.2f} samples/cell), calibrated once")
-                if spc < 0.3:
+                if spc < 0.3 and raster_samples is None:
                     print(f"[SCOPE] note: below ~0.3 samples/cell the lit "
                           "pattern shifts frame to frame and reads as moving "
                           "black flecks. Raise --scope-density toward 1.0.")
@@ -1284,7 +1297,7 @@ def run_scope(clock_source=None):
                         grid=((cal["grid_rows"], cal["grid_cols"])
                               if cal else None),
                         levels=(cal.get("levels") if cal else None),
-                        geometry_samples=geometry_samples,
+                        geometry_samples=raster_samples,
                         traversal_hz=traversal_hz)
                     _measure("raster", lambda k: _raster_probe.emit(
                         composite_luma(ml0, k, fl0, k, invert=invert)))
@@ -1325,7 +1338,7 @@ def run_scope(clock_source=None):
                         grid=((cal["grid_rows"], cal["grid_cols"])
                               if cal else None),
                         levels=(cal.get("levels") if cal else None),
-                        geometry_samples=geometry_samples,
+                        geometry_samples=raster_samples,
                         traversal_hz=traversal_hz)
                     _fusion_stochastic = StochasticEmitter(
                         scope.samplerate, scope.samples_per_frame,
@@ -1438,6 +1451,8 @@ def run_scope(clock_source=None):
     # The web page is the only display many people will have, so its preview
     # must show a whole picture, not one interlaced field.
     try:
+        if persistence:
+            tap_traces = max(1, round(fps / 10))      # what the eye blends
         scope.set_tap_fields(tap_traces)
     except Exception:
         pass
@@ -1461,6 +1476,11 @@ def run_scope(clock_source=None):
                         channel_pair, x_only))]
         except Exception:
             monitor_data["scope_devices"] = []
+        # The page's first choice: the real output if there is one to show.
+        monitor_data["scope_page_mode"] = (
+            None if live_images is not None else
+            "" if not getattr(scope, "null", False) else
+            "mix" if mix_hz else render_mode)
         monitor_data["scope_mode"] = mode_name + (" REALTIME" if realtime else "")
         monitor_data["scope_samplerate"] = int(scope.samplerate)
         monitor_data["scope_samples_per_trace"] = int(scope.samples_per_frame)
@@ -1539,7 +1559,7 @@ def run_scope(clock_source=None):
         yt_trigger_samples=0,   # Scope prepends the marker its own window
         grid=_rotation_grid(cal, rotation),
         levels=(cal.get("levels") if cal else None),
-        geometry_samples=geometry_samples, traversal_hz=traversal_hz)
+        geometry_samples=raster_samples, traversal_hz=traversal_hz)
     _configure_raster_emitter_fields(emitter, render_mode, fields)
     vector_trajectory = (VectorTrajectory(
         geometry_samples or (3200 if traversal_hz is not None else None),
@@ -1560,6 +1580,21 @@ def run_scope(clock_source=None):
     fusion_multiplexer = PositionMultiplexer()
 
     prepared_cache = PreparedImageCache()
+
+    from scope_sweeps import Sweeps, fusion_order, warm as warm_sweeps
+    if persistence:
+        warm_sweeps()
+    SWEEP_NAMES = {"r": "raster", "v": "vector", "s": "stochastic"}
+    sweeps, sweep_state = Sweeps(), {"turn": 0}
+
+    # Web viewers draw their own pictures, in any mode, from what this loop
+    # selects. Live images have no fixed library to calibrate from; their
+    # page shows the trace itself.
+    import scope_picture
+    pictures = scope_picture.current = (
+        None if live_images is not None else scope_picture.PictureSource(
+            main_libs, float_libs, "mix" if mix_hz else render_mode,
+            wake=Scope._tap_wake))
 
     field_group = FieldGroupLatch(fields)
     mix_field_group = FieldGroupLatch(fields)
@@ -1618,7 +1653,7 @@ def run_scope(clock_source=None):
             main_libs, float_libs, density, trim, rows, next_fields,
             row_bias, autofit, invert, x_only=x_only,
             channel_pair=channel_pair, resolved_device=True,
-            geometry_budget=(geometry_samples or (3200 if traversal_hz is not None else None)))
+            geometry_budget=raster_samples)
         scope, cal, sweep = new_scope, new_cal, new_sweep
         fps, samples, fields, IPS = next_fps, next_samples, next_fields, next_ips
         settings.IPS = IPS
@@ -1631,6 +1666,8 @@ def run_scope(clock_source=None):
         except Exception:
             pass
         tap_traces = fields if use_raster else 1
+        if persistence:
+            tap_traces = max(1, round(fps / 10))      # what the eye blends
         scope.set_tap_fields(tap_traces)
         tick = 1.0 / max(2 * IPS, 4 * fps)
 
@@ -1644,7 +1681,7 @@ def run_scope(clock_source=None):
             close_frame=not scope.trigger,
             grid=_rotation_grid(cal, rotation),
             levels=(cal.get("levels") if cal else None),
-            geometry_samples=geometry_samples, traversal_hz=traversal_hz)
+            geometry_samples=raster_samples, traversal_hz=traversal_hz)
         _configure_raster_emitter_fields(emitter, render_mode, fields)
         if vector_trajectory is not None:
             vector_trajectory.reset()
@@ -1755,9 +1792,72 @@ def run_scope(clock_source=None):
         for renderer, checkpoint in reversed(checkpoints):
             renderer.restore(checkpoint)
 
+    def render_sweep(request):
+        """One sweep of scope_sweeps: any mode, fusion and mix in turns."""
+        nonlocal beam_end
+        target, mode = request["scope"], request["mode"]
+        component = mode
+        if request["mix"]:
+            component = mix_scheduler.peek_next_mode()
+        elif mode == "fusion":
+            order = fusion_order(request["fusion_components"])
+            component = SWEEP_NAMES[order[sweep_state["turn"] % len(order)]]
+        pair = None
+        if live_images is not None:
+            pair = live_images.ready_pair(
+                request["index"], request["key"][1], request["key"][2])
+            if pair is None:
+                return
+
+        def luma(raw):
+            return prepared_cache.luma(
+                request["ml"], request["index"], request["fl"],
+                request["index"], raw=raw, invert=request["invert"],
+                rotation=request["rotation"],
+                thumbnails=(pair.main, pair.floating) if pair else None)
+
+        picture, frame = luma(component != "raster"), None
+        if picture is not None:
+            if Scope._tap_until > time.monotonic():
+                Scope.publish_luma(luma(False))
+            tones = request["cal"] or {}
+            frame = sweeps.emit(
+                component, picture, target.samples_per_frame,
+                target.samplerate / target.samples_per_frame,
+                key=(request["version"], pair.ready_at_ns if pair else None),
+                gamma=(request["gamma"] if component == "raster"
+                       else request["stochastic_gamma"]),
+                trim=request["trim"], edge_gain=request["stochastic_edge"],
+                grid=_rotation_grid(request["cal"], request["rotation"]),
+                levels=tones.get("levels"), dots=stipple_points)
+        if frame is None:
+            frame = rasterize([], target.samples_per_frame)   # a safe circle
+        elif request["border"]:
+            frame = apply_trace_border(
+                frame, request["border"],
+                aspect=picture.shape[0] / float(picture.shape[1]))
+        if request["dc_comp"]:
+            frame = precompensate_hpf(frame, request["dc_comp"],
+                                      target.samplerate)
+        if request["lowpass"] and lowpass_circular is not None:
+            frame = lowpass_circular(frame, request["lowpass"],
+                                     target.samplerate)
+        accepted = target.frames_accepted
+        end = _queue_presented_frame(
+            target, frame,
+            presentation=presentation_identity(request, component, 0, pair))
+        if target.frames_accepted > accepted:
+            beam_end = np.asarray(frame[-1] if end is None else end,
+                                  dtype=np.float32)[:2].copy()
+            sweep_state["turn"] += 1
+            if request["mix"]:
+                mix_scheduler.advance()
+
     def render_frame_request(request):
         """Render latest state; progression commits only on queueing."""
 
+        if persistence:
+            return render_sweep(request)
         if request["mix"]:
             mix_mode = mix_scheduler.peek_next_mode()
             active = request
@@ -1887,7 +1987,7 @@ def run_scope(clock_source=None):
             "stochastic_gamma": walk_gamma, "stochastic_edge": walk_edge,
             "fields": fields, "rotation": rotation,
         })
-        repeat = bool(mix_hz or render_mode != "vector")
+        repeat = bool(mix_hz or persistence or render_mode != "vector")
         version = (
             render_generation, key, render_mode, bool(mix_hz), sweep_mode,
             gamma, trim, density, rows, min_feature, bool(autofit),
@@ -2036,7 +2136,7 @@ def run_scope(clock_source=None):
                         main_libs, float_libs, density, trim, rows, fields,
                         row_bias, autofit, invert, x_only=x_only,
                         channel_pair=channel_pair,
-                        geometry_budget=(geometry_samples or (3200 if traversal_hz is not None else None)))
+                        geometry_budget=raster_samples)
                     dev = ("null" if getattr(scope, "null", False)
                            else scope.stream.device)
                     # The emitter owns the chain and the geometry, so it has to
@@ -2055,7 +2155,7 @@ def run_scope(clock_source=None):
                         yt_trigger_samples=0,   # Scope prepends the marker its own window
                         grid=_rotation_grid(cal, rotation),
                         levels=(cal.get("levels") if cal else None),
-                        geometry_samples=geometry_samples,
+                        geometry_samples=raster_samples,
                         traversal_hz=traversal_hz)
                     _configure_raster_emitter_fields(emitter, render_mode, fields)
                     if vector_trajectory is not None:
@@ -2222,7 +2322,8 @@ def run_scope(clock_source=None):
                     use_fusion = render_mode == "fusion"
                     fusion_components = next_fusion
                     if mode_changed:
-                        tap_traces = fields if use_raster else 1
+                        if not persistence:
+                            tap_traces = fields if use_raster else 1
                         try:
                             scope.set_tap_fields(tap_traces)
                         except Exception:
@@ -2230,9 +2331,7 @@ def run_scope(clock_source=None):
                     if _recalibrate and (use_raster or mix_hz):
                         try:
                             cal = calibrate(main_libs, float_libs,
-                                            (geometry_samples or
-                                             (3200 if traversal_hz is not None
-                                              else scope.samples_per_frame)),
+                                            raster_samples or scope.samples_per_frame,
                                             density=density, trim=trim,
                                             rows=rows, fields=fields,
                                             row_bias=row_bias,
@@ -2328,8 +2427,11 @@ def run_scope(clock_source=None):
                          and gui is None and source is None
                          and time.monotonic() > max(Scope._tap_until,
                                                     pause_after))
+            if pictures is not None:
+                pictures.offer(ml, fl, index, key, scope_picture.Tuning(
+                    gamma, walk_gamma, trim, walk_edge, bool(invert),
+                    int(rotation) % 360, bool(mirror)))
             if unwatched and not scope.output_paused:
-                Scope._tap_wake.clear()
                 clear_frame_requests(wait=True)
                 _configure_field_groups(field_group, mix_field_group, fields)
                 scope.pause_output()
@@ -2393,7 +2495,8 @@ def run_scope(clock_source=None):
                         scope.frames_adopted > last_monitor_adopted)
                     last_monitor_adopted = scope.frames_adopted
                     # trim/density/gamma are live-tunable, so re-publish them
-                    _md["scope_paused"] = bool(unwatched)
+                    _md["scope_paused"] = bool(unwatched and not (
+                        pictures is not None and pictures.wanted))
                     _md["scope_trim"] = round(trim, 3)
                     _md["scope_density"] = round(density, 3)
                     _md["scope_raster_gamma"] = round(gamma, 2)
@@ -2570,7 +2673,12 @@ def run_scope(clock_source=None):
                           "generator is not keeping up; raise "
                           "SCOPE_BUFFER_BLOCKS or use frame mode")
             if unwatched:
-                Scope._tap_wake.wait(0.25)     # set by the next viewer
+                # The next viewer sets this. While pictures are being drawn
+                # from here, only the choice of picture has to keep up.
+                Scope._tap_wake.clear()
+                Scope._tap_wake.wait(
+                    1.0 / (2 * IPS) if pictures is not None and pictures.wanted
+                    else 0.25)
             else:
                 time.sleep(tick)
     finally:

@@ -18,18 +18,6 @@ MODE_SCOPE = "scope"
 MODE_ASCIICONSOLE = "asciiconsole"
 
 
-# One scope process per page, each with its own port. "raster" is the page that
-# /scope/ has always been. scripts/setup_nginx.sh maps /scope/<page>/ to these.
-SCOPE_PAGE_PORTS = {
-    "raster": 8890,
-    "vector": 8891,
-    "stochastic": 8892,
-    "stipple": 8893,
-    "fusion": 8894,
-    "mix": 8895,
-}
-
-
 @dataclass
 class PortConfig:
     """Port configuration for a server mode."""

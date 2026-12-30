@@ -91,17 +91,22 @@ cd /Users/ben/PycharmProjects/VideoInterleaving   # CWD must be the repo root
 # web preview: http://127.0.0.1:8890/scope
 ```
 
-One web page per mode, with no sound card, one process each:
+The page's mode menu shows every mode from the one process; `/scope/#stipple`
+opens in stipple. Y-T (`/scope/#yt`) is one channel against time, with the
+picture turned to stand upright; the page's own sound is turned with it, for a
+single-input scope. These pictures are drawn for the page, 15 a second, with as
+many points as the bake has detail for. "output" (only with a sound card) is
+the trace the card is playing. With `--device null` a page nobody is watching
+uses almost no CPU.
 
-```bash
-.venv/bin/python main.py --mode scope --xy-dir ./images_xy --scope-page vector
-# raster 8890, vector 8891, stochastic 8892, stipple 8893, fusion 8894, mix 8895
-```
+Sound is tuned for 48 kHz and for the eye: 60 sweeps a second, each with other
+lines and points, which the eye blends into one picture (`scope_sweeps.py`).
+For mix use `--scope-mix 60`. `SCOPE_PERSISTENCE = False` in `settings.py`
+returns to one whole picture per trace.
 
-- `scripts/setup_nginx.sh` serves them as `/scope/vector/` and so on;
-  `scripts/setup_app.sh` writes the services:
-  `sudo systemctl enable --now vi-scope@vector`.
-- A page nobody is watching pauses and uses almost no CPU, about 130 MB each.
+With a sound card, the picture sets its own detail and the card's rate only
+sets how finely the beam follows it. A direct ALSA output (`--device hw:1`)
+runs at 48 kHz; other outputs keep their own default. `--scope-rate 96000` sets it.
 
 - Scope binds nothing (skips `require_ports()` deliberately).
 - **Audio safety is the whole game here:** scope tests/tools can block on an
