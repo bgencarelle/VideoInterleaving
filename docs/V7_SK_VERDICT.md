@@ -369,7 +369,8 @@ per picture (+0.3%).
 
 ## Torture matrix against stock
 
-`tools/v7_sk_torture.py` runs the repository's own 25 impairment cases
+`tools/v7_sk_torture.py` (removed on 30 December 2026; tools/audio_damage.py is
+used now) ran the repository's own 25 impairment cases
 (`tools/v7_torture_matrix.py`) on streams of 12 real packets per picture, nine
 pictures (three Kodak held-out, three fixture-movie frames, three line
 patterns), production receiver. Cells are effective luma coefficients over the

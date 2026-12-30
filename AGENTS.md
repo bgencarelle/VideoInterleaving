@@ -124,6 +124,11 @@ The last line is local mode end to end (under Xvfb): the window, and which
 pictures the V7 sender gets from it and how often. Run it after any change to
 `image_display.py`, `renderer.py`, `cpu_composite.py` or the frame bridge.
 
+How pictures come through damaged sound is compared with one tool for V7 and V8,
+`tools/audio_damage.py` (published test suites; its docstring says how). Look at
+its picture sheets before the numbers. Do not write other damage mixes for that;
+`tools/v7_torture_matrix.py` only feeds functional tests such as the sound guard's.
+
 `research_tests/` covers experiments and benches under `tools/` that neither
 the application nor the live sender/receiver runs. It takes about as long as
 the rest of the modem suite, so run it only when changing those tools:

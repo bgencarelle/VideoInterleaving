@@ -545,16 +545,13 @@ clean, hiss, wow and flutter, the Type I model and dropouts.
 
 ### Comparing designs
 
-A comparison of two designs runs every situation of
-`tools/v7_torture_matrix.py` plus one channel alone, channel dropouts and MP3,
-reports every situation, and treats a situation that gets worse as a
-regression. Report luma error, colour error (CIEDE2000), flicker on stills
+A comparison of two designs runs every kind of damage of
+`tools/audio_damage.py` (two published test suites; V7 and V8 alike), looks at
+its picture sheets, reports every kind, and treats one that gets worse as a
+regression. For stereo profiles add one channel alone and channel dropouts. Report luma error, colour error (CIEDE2000), flicker on stills
 and motion error on a moving source, as change against the shipped profile.
 Noisy situations are run with several seeds and a difference counts only when
 it clears their spread. SSIMULACRA2 is for gross ranking only.
-
-Hiss situations are named by noise level in dB below full scale, so `hiss-35`
-is louder noise than `hiss-45`.
 
 A difference counts only when the measurement can resolve it. One run on a
 few pictures cannot resolve a change of a few percent: score per picture and
@@ -577,7 +574,7 @@ pictures shown, out of those sent, in each situation, and no picture skipped
 between the first two and the last on a clean link.
 
 All evidence for this wire is synthetic: unit tests, in-memory loopback and
-simulated impairments (`tools/v7_torture_matrix.py`,
+simulated impairments (`tools/audio_damage.py`, `tools/v7_torture_matrix.py`,
 `tools/v7_timing_bench.py`, `test_modem_v7/`). None of it is tape validation.
 Real tape and deck playback is unvalidated. The `type-i` and `type-ii`
 situations are not faithful tape models: their saturation is the same at all
