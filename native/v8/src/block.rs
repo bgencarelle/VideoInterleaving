@@ -32,6 +32,17 @@ impl Block {
         for r in 0..mb - 1 { for z in 0..Z { let mut v = la[r][z] ^ p[z]; if r == 0 { v ^= p0[(z + 1) % Z]; } if r == mid { v ^= p0[z]; } p[z] = v; } x[(kb + 1 + r) * Z..(kb + 2 + r) * Z].copy_from_slice(&p); }
         for i in 0..self.n { out[i] = x[self.perm[i] as usize]; }
     }
+    /// How well these bits agree with this code's checks: around 0 for another code's bits, far above for its own, long
+    /// before they can be corrected.
+    pub fn agrees(&self, llr: &[f32], w: &mut Work) -> f32 {
+        let q = &mut w.q; for (&p, &x) in self.perm.iter().zip(llr) { let (c, z) = (p as usize / Z, p as usize % Z); q[c][z] = x; q[c][z + Z] = x; }
+        for i in 8 * self.bytes..self.kb * Z { q[i / Z][i % Z] = 25.0; q[i / Z][i % Z + Z] = 25.0; }
+        let (mut sum, mut all) = (0f32, 1e-9f32);
+        for row in &self.rows { let (mut least, mut sign) = ([25f32; Z], [0u32; Z]);
+            for &(c, s) in row { let q: &[f32; Z] = q[c][s..s + Z].try_into().unwrap(); for z in 0..Z { least[z] = least[z].min(q[z].abs()); sign[z] ^= q[z].to_bits(); } }
+            for z in 0..Z { sum += f32::from_bits(least[z].to_bits() | sign[z] & 0x8000_0000); all += least[z] * least[z]; } }
+        sum / all.sqrt()
+    }
     /// certainty per bit in, corrected bits out (sign of q). True when every check holds.
     pub fn decode(&self, llr: &[f32], w: &mut Work, tries: usize) -> bool {
         let q = &mut w.q; let mut put = |p: usize, x: f32| { let q = &mut q[p / Z]; let z = p % Z; q[z] = x; q[z + Z] = x; q[z + 2 * Z] = x; }; for i in 0..self.n { put(self.perm[i] as usize, llr[i]); } for i in 8 * self.bytes..self.kb * Z { put(i, 25.0); }

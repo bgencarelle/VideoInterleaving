@@ -44,19 +44,22 @@ const TOUCH: f32 = 0.16;
 /// What the finest bits look like while they are not known.
 pub const QUIET: f32 = STEP / 2.0 * 0.288_675;
 
-struct Grid { code: Block, slots: Vec<u32> }     // coded bit -> 16 x value + bit
+struct Grid { codes: Vec<Block>, slots: Vec<u32> }     // one code for each of SIZES; coded bit -> 16 x value + bit
 pub struct Grids { grids: Vec<Grid>, work: Work, llr: Vec<f32>, values: Vec<Value>, tables: Tables }
 /// What does not change about a value: its cells, the distance of two places and its inverse, whether it is a guard.
 #[derive(Clone, Copy)]
 struct Value { cells: usize, unit: f32, inverse: f32, guard: bool }
 /// What is known of a packet's values: coded parts read, their bytes, each value's strong level, and its place on top.
+/// `which`: the size of each part, once it is beyond doubt.
 /// `lean`: how sure the error correction is of the next part's bits where it could not finish. Worth a better look.
-pub struct Known { pub got: usize, pub data: Vec<u8>, strong: Vec<f32>, at: Vec<u16>, pub settled: bool, lean: Vec<[f32; BITS]> }
+pub struct Known { pub got: usize, pub data: [Vec<u8>; GRIDS], strong: Vec<f32>, at: Vec<u16>, pub settled: bool, lean: Vec<[f32; BITS]>, which: [Option<usize>; GRIDS] }
 impl Known {
     /// A guard's step, once the base is read.
     fn step(&self, i: usize) -> Option<usize> { (self.got > 0 && guard()[i]).then(|| self.at[i] as usize / (cells(i) * INNER)) }
 }
 fn crc(b: &[u8], tag: u8) -> u16 { let mut c: u16 = 0x1d0f; for &x in b.iter().chain(std::iter::once(&tag)) { c ^= (x as u16) << 8; for _ in 0..8 { c = if c & 0x8000 != 0 { (c << 1) ^ 0x1021 } else { c << 1 }; } } c }
+/// A size whose checks agree so well (Block::agrees; a wrong one: about 0, plus or minus 1) is not looked for again.
+const CERTAIN: f32 = 12.0;
 /// neighbours differ in one bit
 fn gray(i: usize) -> usize { i ^ i >> 1 }
 fn ungray(g: usize) -> usize { let g = g ^ g >> 1; let g = g ^ g >> 2; g ^ g >> 4 }
@@ -120,17 +123,17 @@ impl Grids {
     pub fn new() -> Grids {
         let grids = (0..GRIDS).map(|g| { let mut slots: Vec<u32> = (SPAN[g].0..SPAN[g].1).flat_map(|b| (0..if b < 2 { FREE } else { ALL }).map(move |i| (16 * i + b) as u32)).collect();
             if g == 0 { slots.extend((0..FREE).filter(|&i| guard()[i]).flat_map(|i| (2..5).map(move |b| (16 * i + b) as u32))); }
-            let mut r = Rng::new((2000 + g) as u64); for i in (1..slots.len()).rev() { slots.swap(i, r.below(i + 1)); } let cols = slots.len() / Z; slots.truncate(cols * Z); Grid { code: Block::new(GRID_BYTES[g], cols, (3000 + g) as u64), slots } }).collect();
+            let mut r = Rng::new((2000 + g) as u64); for i in (1..slots.len()).rev() { slots.swap(i, r.below(i + 1)); } let cols = slots.len() / Z; slots.truncate(cols * Z); Grid { codes: SIZES[g].iter().map(|n| Block::new(n + 2, cols, (3000 + g) as u64)).collect(), slots } }).collect();
         let values = (0..ALL).map(|i| Value { cells: cells(i), unit: unit(cells(i)), inverse: 1.0 / unit(cells(i)), guard: guard()[i] }).collect(); Grids { grids, work: Work::new(), llr: vec![], values, tables: Tables::new() }
     }
     /// Bytes of the coded parts, the map's step of every value, and the details' coded bits -> the values by place.
-    pub fn values(&self, data: &[u8], steps: &[u8], touches: &[f32], details: &[u8]) -> Vec<f32> {
-        let mut o = vec![0usize; ALL]; let mut p = 0;
-        for (j, g) in self.grids.iter().enumerate() { let n = g.code.bytes - 2; let mut by = data[p..p + n].to_vec(); p += n; let k = crc(&by, j as u8).to_be_bytes(); by.extend_from_slice(&k);
-            let mut bits = vec![0u8; g.code.n]; g.code.encode(&by, &mut bits); for (&s, &b) in g.slots.iter().zip(&bits) { o[s as usize / 16] |= (b as usize) << (BITS - 1 - s as usize % 16); } }
+    pub fn values(&self, data: [&[u8]; GRIDS], steps: &[u8], touches: &[f32], details: &[u8]) -> Vec<f32> {
+        let mut o = vec![0usize; ALL];
+        for (j, g) in self.grids.iter().enumerate() { let code = g.codes.iter().find(|c| c.bytes >= data[j].len() + 2).expect("a part is too long"); let mut by = data[j].to_vec(); by.resize(code.bytes - 2, 0); let k = crc(&by, j as u8).to_be_bytes(); by.extend_from_slice(&k);
+            let mut bits = vec![0u8; code.n]; code.encode(&by, &mut bits); for (&s, &b) in g.slots.iter().zip(&bits) { o[s as usize / 16] |= (b as usize) << (BITS - 1 - s as usize % 16); } }
         o.iter().zip(steps).enumerate().map(|(i, (&g, &m))| if i < FREE { strong(ungray(g >> (BITS - 2))) } else { bit(details[i - FREE]) } + { let m = if guard()[i] { ungray(g >> 7 & 7) } else { m as usize }; let c = if second()[i] { cell(m, steps[ALL + i] as usize) } else { m }; on_top((c * INNER + ungray(g & 31)) as f32 + TOUCH * touches.get(i).copied().unwrap_or(0.0), cells(i)) }).collect()
     }
-    pub fn start(&self, details: &[u8]) -> Known { Known { got: 0, data: vec![], strong: (0..ALL).map(|i| if i < FREE { 0.0 } else { bit(details[i - FREE]) }).collect(), at: vec![0; ALL], settled: false, lean: vec![] } }
+    pub fn start(&self, details: &[u8]) -> Known { Known { got: 0, data: Default::default(), strong: (0..ALL).map(|i| if i < FREE { 0.0 } else { bit(details[i - FREE]) }).collect(), at: vec![0; ALL], settled: false, lean: vec![], which: [None; GRIDS] } }
     /// Where a value's place is, when its strong level is known.
     fn off(&self, y: f32, known: &Known, i: usize) -> f32 { let c = &self.values[i]; (y - known.strong[i]) * c.inverse + 0.5 * (STEPS * c.cells * INNER - 1) as f32 }
     /// One coded part: how sure each bit is, error correction, check.
@@ -144,9 +147,11 @@ impl Grids {
             let l = how(&std::array::from_fn(|b| if b < FINE { sum(&one[b]) } else { 0.0 }), sum(&all)); for b in 0..FINE.min(BITS - e.shift - SPAN[1].0) { sure[i][SPAN[1].0 + b] = l[b]; } } }
         self.llr.clear(); self.llr.extend(g.slots.iter().map(|&s| sure[s as usize / 16][s as usize % 16])); let mut worth = [0f32; W];
         for x in self.llr.chunks_exact(W) { let a: Eight = std::array::from_fn(|j| x[j].abs()); let e = fast::exp(&a.map(|a| -a)); let l = fast::ln(&e.map(|e| 1.0 + e)); for j in 0..W { worth[j] += 1.0 - (l[j] + a[j] * e[j] / (1.0 + e[j])) * std::f32::consts::LOG2_E; } } let worth = sum(&worth);
-        let c = &g.code; known.lean.clear(); let share = worth / (8.0 * c.bytes as f32); if share < 0.85 { return false; }
+        known.lean.clear(); if worth < 0.85 * 8.0 * g.codes[0].bytes as f32 { return false; }
+        let which = known.which[j].unwrap_or_else(|| { let mut best = (f32::MIN, 0); for (k, c) in g.codes.iter().enumerate() { let a = c.agrees(&self.llr, &mut self.work); if a > best.0 { best = (a, k); } } if best.0 > CERTAIN { known.which[j] = Some(best.1); } best.1 });
+        let c = &g.codes[which]; let share = worth / (8.0 * c.bytes as f32); if share < 0.85 { return false; }
         if !c.decode(&self.llr, &mut self.work, if share < 1.02 { 12 } else { 50 }) { known.lean.resize(ALL, [0.0; BITS]); for (k, &s) in g.slots.iter().enumerate() { let p = c.perm[k] as usize; known.lean[s as usize / 16][s as usize % 16] = self.work.sure(p).clamp(-12.0, 12.0); } return false; }
-        let mut by = vec![0u8; c.bytes]; for i in 0..8 * c.bytes { by[i / 8] = by[i / 8] << 1 | (self.work.bit(i) as u8 ^ c.wh[i]); } let n = c.bytes - 2; if crc(&by[..n], j as u8).to_be_bytes() != by[n..] { return false; } known.data.extend_from_slice(&by[..n]);
+        let mut by = vec![0u8; c.bytes]; for i in 0..8 * c.bytes { by[i / 8] = by[i / 8] << 1 | (self.work.bit(i) as u8 ^ c.wh[i]); } let n = c.bytes - 2; if crc(&by[..n], j as u8).to_be_bytes() != by[n..] { return false; } by.truncate(by[..n].iter().rposition(|&b| b != 0).map_or(0, |i| i + 1)); known.data[j] = by;
         let mut o = vec![0usize; ALL]; for (k, &s) in g.slots.iter().enumerate() { o[s as usize / 16] |= (self.work.bit(c.perm[k] as usize) as usize) << (BITS - 1 - s as usize % 16); }
         if j == 0 { for i in 0..FREE { known.strong[i] = strong(ungray(o[i] >> (BITS - 2))); if guard()[i] { known.at[i] = (ungray(o[i] >> 7 & 7) * cells(i) * INNER) as u16; } } }
         // the finest bits also settle which step it was: the same bits come only once in each

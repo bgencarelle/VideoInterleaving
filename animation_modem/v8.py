@@ -20,7 +20,7 @@ from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
-VERSION = 13                     # must match VERSION in native/v8/src/lib.rs
+VERSION = 14                     # must match VERSION in native/v8/src/lib.rs
 PACKET = 3920
 META = 5
 # Loop details take turns, one kind per packet (the length, then the phase).

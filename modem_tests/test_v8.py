@@ -318,6 +318,43 @@ class PacketTests(unittest.TestCase):
                 self.assertIsNone(receiver.picture(audio, start, scale))
         self.assertIsNotNone(self._read(self.packets[0], receiver=receiver))
 
+    def test_every_size_of_packet_is_told_apart(self):
+        """The bytes a picture takes choose the error correction, and nothing
+        in the packet says which: plain to busy pictures, all sizes."""
+        sizes = ((225, 245, 262, 278, 295), (660, 700, 740, 780, 820))
+        used = (set(), set())
+        noise = np.random.default_rng(5).normal(0, 1, (240, 320, 3))
+        sender, receiver = v8.Sender(1e6), v8.Receiver()
+        for index in range(60):
+            source = np.uint8(np.clip(
+                scenery(index)*(.3+.7*(index % 7)/6)+noise*(index % 11)*3, 0, 255))
+            packet = sender.packet(source, v8.pack_details(1, index))
+            for part, room, count in zip(used, sizes, sender.info['bytes']):
+                self.assertLessEqual(count, room[-1])
+                part.add(min(size for size in room if size >= count))
+            picture = self._read(packet, receiver=receiver)
+            self.assertTrue(picture.finest, sender.info)
+            self.assertEqual(picture.details, v8.unpack_details(v8.pack_details(1, index)))
+        for part, room in zip(used, sizes):
+            self.assertEqual(part, set(room))
+
+    def test_packets_of_version_13_are_still_read(self):
+        """Every packet had 295 and 780 bytes then."""
+        from scipy.io import wavfile
+        sound = wavfile.read(Path(__file__).parent/'fixtures/v8_version13.wav')[1]
+        for index, packet in enumerate(sound.reshape(-1, PACKET)/32767):
+            picture = self._read(packet)
+            self.assertTrue(picture.finest)
+            self.assertLess(error(picture, scenery(index)), 12)
+
+    def test_a_picture_is_compressed_only_a_few_times(self):
+        """Two parts, so two is the least; empty and noisy ones included."""
+        noise = np.random.default_rng(6).integers(0, 256, (240, 320, 3), np.uint8)
+        sender = v8.Sender(1e6)
+        for source in (*self.sources, np.zeros_like(noise), noise):
+            sender.packet(source, v8.pack_details(1, 0))
+            self.assertLessEqual(sender.info['tries'], 6)
+
     def test_hard_and_odd_pictures_are_sent(self):
         rng = np.random.default_rng(2)
         noise = rng.integers(0, 256, (480, 640, 3), np.uint8)

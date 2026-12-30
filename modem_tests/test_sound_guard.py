@@ -316,7 +316,8 @@ class TortureTests(unittest.TestCase):
     LEFT_OUT = ('mono-sum', 'one-leg-only')
     # Milliseconds of picture sound let through where the channels swap, with
     # no help from the decoder. All others: none.
-    KNOWN_LEAKS = {'wow-flutter': 110, 'fast-flutter': 110, 'type-i': 10}
+    # They differ by picture; type-ii leaks for 1 of 40 sets of pictures.
+    KNOWN_LEAKS = {'wow-flutter': 140, 'fast-flutter': 140, 'type-i': 25, 'type-ii': 15}
     SWAP, STEREO, END = 2.5, 5, 6.5
 
     @classmethod

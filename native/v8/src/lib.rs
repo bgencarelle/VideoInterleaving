@@ -25,7 +25,7 @@ use picture::Source;
 use pictures::{Compressor, Restorer};
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, from_raw_parts_mut}, time::Instant};
 
-pub const VERSION: u32 = 13;
+pub const VERSION: u32 = 14;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 
@@ -45,8 +45,7 @@ impl Sender {
     fn packet(&mut self, src: &Source, meta: &[u8], budget: f32, out: &mut [f32], info: &mut [f32]) -> Result<(), String> {
         let start = Instant::now(); let ms = move || start.elapsed().as_secs_f32() * 1e3; let coder = self.coder((meta[0] >> 5) as usize);
         self.coders[coder].1.keep = self.keep; let mut c = self.coders[coder].1.picture(src, &|share| ms() > budget * share)?;
-        let mut data = c.base.clone(); data.resize(ROOM[0], 0); data.extend_from_slice(&c.finest); data.resize(ROOM[0] + ROOM[1], 0);
-        let mut meta = meta.to_vec(); meta[0] = meta[0] & !PLAN | (c.plan as u8) << 2; let mut values = vec![0f32; 2 * CELLS]; for (&p, x) in self.l.places.iter().zip(self.grids.values(&data, &c.steps, &c.touches, &layout::coded(&meta))) { values[p as usize] = x; }
+        let mut meta = meta.to_vec(); meta[0] = meta[0] & !PLAN | (c.plan as u8) << 2; let mut values = vec![0f32; 2 * CELLS]; for (&p, x) in self.l.places.iter().zip(self.grids.values([&c.base, &c.finest], &c.steps, &c.touches, &layout::coded(&meta))) { values[p as usize] = x; }
         send::packet(&self.f, &values, out); for (o, x) in info.iter_mut().zip([c.plan as f32, c.base.len() as f32, c.finest.len() as f32, c.tries as f32, ms()]) { *o = x; } self.shown = c.shown.take(); Ok(())
     }
 }
@@ -145,8 +144,8 @@ pub unsafe extern "C" fn v8_receive(r: *mut Receiver, audio: *const f64, n: usiz
             let Some(mut q) = r.rx.packet(&r.l, &x, start - a as f64, scale, looks) else { continue }; if q.meta != p.meta { continue; } let k = read(&mut r.grids, &mut r.rx, &r.l, &mut q, looks); if k.0.got > known.got || k.0.got == known.got && noise(&k.1.1) < noise(&values.1) { (known, values) = k; p = q; }
         }
         info[2] = noise(&values.1) as f64; if known.got == 0 { return None; }
-        let end = |s: &[u8]| s.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1); let (base, finest) = known.data.split_at(ROOM[0]); let steps = r.grids.steps(&values.0, &values.1, &known); let plan = ((p.meta[0] & PLAN) >> 2) as usize;
-        let (there, whole, x) = r.pictures.picture((p.meta[0] >> 5) as usize, plan, &base[..end(base)], &steps, if known.got == GRIDS && end(finest) > 0 { Some(&finest[..end(finest)]) } else { None }, &if known.got == GRIDS { r.grids.touches(&values.0, &values.1, &known) } else { vec![] })?; let x = pictures::whole(&x);
+        let [base, finest] = &known.data; let steps = r.grids.steps(&values.0, &values.1, &known); let plan = ((p.meta[0] & PLAN) >> 2) as usize;
+        let (there, whole, x) = r.pictures.picture((p.meta[0] >> 5) as usize, plan, base, &steps, if finest.is_empty() { None } else { Some(finest) }, &if known.got == GRIDS { r.grids.touches(&values.0, &values.1, &known) } else { vec![] })?; let x = pictures::whole(&x);
         info[0] = x.h as f64; info[1] = x.w as f64; info[3] = plan as f64; info[6] = there as f64; info[7] = whole as u8 as f64; let n = x.h * x.w;
         for (i, (o, x)) in from_raw_parts_mut(planes, x.data.len()).iter_mut().zip(&x.data).enumerate() { *o = if i < n { (*x as f32 / picture::LUMA).min(1023.0) } else { ((*x as f32 - 511.5) / picture::colour(1) + 511.5).clamp(0.0, 1023.0) } * (2.0 / 1023.0) - 1.0; } Some(())
     }));
