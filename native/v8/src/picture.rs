@@ -113,7 +113,8 @@ impl Source {
         Source { rough: Rough { h: s.0, w: s.1, high: s.0 as f64, wide: s.1 as f64, c } }
     }
     /// The picture at a size for the coder: 10 bits, colour at half size (cut = 2) or full.
-    pub fn planes(&self, s: (usize, usize), cut: usize) -> Planes {
-        let mut o = Planes::new(s.0, s.1, cut); for p in 0..3 { let (h, w) = o.shape(p); let (k, mid) = if p == 0 { (511.5 * LUMA, 511.5 * LUMA) } else { (511.5 * colour(cut), 511.5) }; for (o, x) in o.plane_mut(p).iter_mut().zip(self.plane(p, h, w)) { *o = (x * k + mid + 0.5) as u16; } } o
+    pub fn planes(&self, s: (usize, usize), cut: usize) -> Planes { self.planes_at(s, cut, colour(cut)) }
+    pub fn planes_at(&self, s: (usize, usize), cut: usize, share: f32) -> Planes {
+        let mut o = Planes::new(s.0, s.1, cut); o.share = share; for p in 0..3 { let (h, w) = o.shape(p); let (k, mid) = if p == 0 { (511.5 * LUMA, 511.5 * LUMA) } else { (511.5 * share, 511.5) }; for (o, x) in o.plane_mut(p).iter_mut().zip(self.plane(p, h, w)) { *o = (x * k + mid + 0.5) as u16; } } o
     }
 }

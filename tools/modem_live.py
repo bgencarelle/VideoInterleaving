@@ -691,6 +691,7 @@ def _run_send_session(args):
         if info:
             LOAD.count('tries', info['tries'])
             LOAD.count('finest', bool(info['bytes'][1]))
+            LOAD.count('deep', bool(info['bytes'][2]))
             LOAD.took('encode', info['ms']/1000)
         output = P.speed_pulse_stream(audio, args.speed, rate=output_rate)
         stats = {'frames_encoded': len(frames)}
@@ -1042,8 +1043,9 @@ def _run_send_session(args):
                     packets = max(1, counts['packets'])
                     return [f'{counts["packets"]} pictures '
                             f'({counts["packets"]/seconds:.1f}/s), '
-                            f'{counts["finest"]} with finest detail, compressed '
-                            f'{counts["tries"]/packets:.1f} times each (2 is least)',
+                            f'{counts["finest"]} with finest and {counts["deep"]} '
+                            f'with clean-line detail, compressed '
+                            f'{counts["tries"]/packets:.1f} times each (3 is least)',
                             f'{batches.qsize()} packets waiting']
 
                 def write(line):
@@ -2166,6 +2168,7 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
                 'last_elapsed_ms')
             LOAD.count('packets')
             LOAD.count('finest', bool(result.diag.get('finest')))
+            LOAD.count('deep', bool(result.diag.get('deep')))
             if displayable:
                 LOAD.count('pictures')
                 LOAD.count('signal', result.diag.get('signal_db') or 0.0)
@@ -2340,7 +2343,8 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
             fields = [
                 f'{counts["pictures"]} pictures of {counts["packets"]} packets '
                 f'({counts["pictures"]/seconds:.1f}/s), '
-                f'{counts["finest"]} with finest detail, sound quality '
+                f'{counts["finest"]} with finest and {counts["deep"]} with '
+                f'clean-line detail, sound quality '
                 f'{counts["signal"]/max(1, counts["pictures"]):.0f} dB',
                 f'input {20*np.log10(max(1e-9, float(np.max(meter["rms"])))):.0f} dB, '
                 f'{capture_rate:g} Hz, {lost[0]} blocks dropped',

@@ -6,13 +6,7 @@
 
 Every picture is sent through the real base coder, for every plan and at three
 shapes. What the base is missing is added up by kind: plane, how busy the base
-is there, and place in the 8 x 8 square (see src/detail.rs). Build again after,
-run once more with --touches in front, for the last touches, and build again.
-The last touches in
-the file are still version 11's, at that size: learned anew with version 12's
-coder a few busy pictures made them twice as large. Version 13 was tried with
-0.7 to 3 times the size: larger ones are a little better on a clean line and add
-noise on one with slight hiss.
+is there, and place in the 8 x 8 square (see src/detail.rs). Build again after.
 Only these averages are kept. The --snow pictures are frames of TV snow
 (pytvProject's make_static.py makes them); some pictures get mixed with them.
 """
@@ -86,34 +80,6 @@ def pictures(paths, snow):
             yield ((1-share)*rgb+share*field).astype(np.uint8)
 
 
-def touches(paths, snow):
-    """The second pass, with the map's table built in: what finished pictures
-    still lack in brightness."""
-    from animation_modem import v8
-    lib = v8.library()
-    lib.v8_touch_count.argtypes = [ctypes.c_void_p]*2+[ctypes.c_size_t]*2+[ctypes.c_void_p]*2
-    sender = v8.Sender(1e6)
-    kinds = 8*64
-    sums, counts = np.zeros((PLANS, kinds)), np.zeros((PLANS, kinds))
-    for index, rgb in enumerate(pictures(paths, snow)):
-        aspect = SHAPES[index % len(SHAPES)]
-        source = v8.Source(rgb, aspect)
-        for plan in range(PLANS):
-            lib.v8_touch_count(sender._sender, source._source, aspect, plan,
-                               sums[plan].ctypes.data, counts[plan].ctypes.data)
-    whole = sums.sum(0)/np.maximum(counts.sum(0), 1)
-    typical = np.sqrt((sums+200*whole)/(counts+200))
-    out = []
-    for plan in range(PLANS):
-        order = np.argsort(-typical[plan], kind='stable')
-        rows = np.empty(kinds, [('kind', '<u2'), ('size', '<f4')])
-        rows['kind'], rows['size'] = order, np.maximum(typical[plan][order], .5)
-        out.append(rows.tobytes())
-    file = HERE/'src'/'detail.bin'
-    file.write_bytes(file.read_bytes()[:PLANS*KINDS*6]+b''.join(out))
-    print('last touches:', int(counts.sum()), 'numbers')
-
-
 def main(paths, snow):
     from animation_modem import v8
     lib = v8.library()
@@ -127,13 +93,11 @@ def main(paths, snow):
                 lib.v8_detail_count(sender._sender, source._source, aspect, plan,
                                     sums[plan].ctypes.data, counts[plan].ctypes.data)
     file = HERE/'src'/'detail.bin'
-    file.write_bytes(settled(table(sums, counts), file.read_bytes()) +
-                     bytes(PLANS*8*64*6))
+    file.write_bytes(settled(table(sums, counts), file.read_bytes()))
     print(len(paths), 'pictures;', int(counts.sum()), 'numbers')
 
 
 if __name__ == '__main__':
-    last = '--touches' in sys.argv
-    given = [name for name in sys.argv[1:] if name != '--touches']+['--snow']
+    given = sys.argv[1:]+['--snow']
     cut = given.index('--snow')
-    (touches if last else main)(given[:cut], [name for name in given[cut:] if name != '--snow'])
+    main(given[:cut], [name for name in given[cut:] if name != '--snow'])

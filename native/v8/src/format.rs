@@ -21,16 +21,16 @@ pub const META: usize = 5;
 
 /// Coded parts of a packet (grids.rs), and which of a value's twelve bits, coarse to fine, each is made of. The five bits
 /// between them are not coded: they are the numbers of the map (detail.rs).
-pub const GRIDS: usize = 2;
-pub const SPAN: [(usize, usize); GRIDS] = [(0, 2), (7, 12)];
+pub const GRIDS: usize = 3;
+pub const SPAN: [(usize, usize); 2] = [(0, 2), (7, 12)];
 /// Bytes of picture each may hold: the base, and the finest detail. A picture is compressed once, and the smallest size
 /// that holds the outcome is taken: more bytes leave a little less error correction, fewer a little more. The receiver
 /// sees by itself which one it is (`Block::agrees`). Version 13 had 295 and 780: the base,
 /// which every picture needs, is never less safe than it was then, the finest detail hardly ever.
 /// The numbers are part of the format.
-pub const SIZES: [[usize; 5]; GRIDS] = [[225, 245, 262, 278, 295], [660, 700, 740, 780, 820]];
+pub const SIZES: [[usize; 5]; GRIDS] = [[225, 245, 262, 278, 295], [660, 700, 740, 780, 820], [620, 680, 730, 780, 830]];
 /// Bytes to aim at.
-pub const AIM: [usize; GRIDS] = [278, 790];
+pub const AIM: [usize; GRIDS] = [278, 790, 740];
 
 /// Turn of every tone cell, the filtered header, and the AV1 openings (see `openings`); made by make_tables.
 static TABLES: &[u8] = include_bytes!("tables.bin");
@@ -57,13 +57,15 @@ impl Format {
 /// width over height for the eight aspect codes
 const ASPECT: [(usize, usize); 8] = [(1, 1), (4, 3), (3, 2), (16, 9), (1, 1), (3, 4), (2, 3), (9, 16)];
 /// Kinds of picture: the base (AV1), the finest (AV1, starting from the two others), and the map's (detail.rs).
-pub const KINDS: usize = 2;
+pub const KINDS: usize = 3;
 pub const BASE: usize = 0;
 pub const FINEST: usize = 1;
-pub const MAP: usize = 2;
+/// One more AV1 picture on top of the finest, larger: for clean lines (grids.rs, the deep bits).
+pub const DEEP: usize = 2;
+pub const MAP: usize = 3;
 /// Short side of each kind. Busier pictures get smaller ones, so that what is there looks soft and even, like a weak
 /// TV picture, and not squeezed.
-pub const PLANS: [[usize; KINDS + 1]; 4] = [[64, 144, 80], [48, 96, 64], [40, 88, 64], [32, 80, 48]];
+pub const PLANS: [[usize; KINDS + 1]; 4] = [[64, 144, 240, 80], [48, 96, 160, 64], [40, 88, 144, 64], [32, 80, 128, 48]];
 /// (height, width) of a kind's picture: multiples of 8, the map's of 16
 pub fn size(aspect: usize, plan: usize, kind: usize) -> (usize, usize) {
     let (w, h) = ASPECT[aspect & 7]; let short = PLANS[plan & 3][kind]; let m = w.min(h); let of = if kind == MAP { 16 } else { 8 }; let side = |x: usize| (2 * short * x + of * m) / (2 * of * m) * of; (side(h), side(w))

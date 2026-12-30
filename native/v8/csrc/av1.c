@@ -57,7 +57,7 @@ void *v8_enc_open(int w, int h, int full, int speed, int usage, int tune) {
     const int first[][2] = {{AV1E_SET_ENABLE_RECT_PARTITIONS, 0}};
     const int later[][2] = {{AV1E_SET_ENABLE_ANGLE_DELTA, 0}, {AV1E_SET_COEFF_COST_UPD_FREQ, 3},
                             {AV1E_SET_MODE_COST_UPD_FREQ, 3}, {AV1E_SET_MV_COST_UPD_FREQ, 3}};
-    if (full) for (size_t i = 0; i < sizeof later / sizeof *later; i++) aom_codec_control(&e->codec, later[i][0], later[i][1]);
+    if (usage == 1) for (size_t i = 0; i < sizeof later / sizeof *later; i++) aom_codec_control(&e->codec, later[i][0], later[i][1]);
     else for (size_t i = 0; i < sizeof first / sizeof *first; i++) aom_codec_control(&e->codec, first[i][0], first[i][1]);
     return e;
 }

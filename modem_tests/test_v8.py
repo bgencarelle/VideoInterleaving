@@ -14,6 +14,7 @@ import unittest
 from unittest import mock
 
 import numpy as np
+from scipy.signal import resample_poly
 
 from animation_modem import transport3, wire, v8
 
@@ -87,11 +88,10 @@ class PacketTests(unittest.TestCase):
             packet = sender.send(source, v8.pack_details(1, 1))
             got = self._read(packet)
             shown = np.concatenate([p.ravel() for p in sender.shown()])
-            self.assertEqual(got.finest, budget > 0)
+            self.assertEqual((got.finest, got.deep), (budget > 0,)*2)
             error = np.abs(shown/127.5-1-got.values)*127.5
             self.assertLess(error.mean(), 0.7)
-            # (the last touches are sent as they are, so they arrive nearly right)
-            self.assertLess(np.quantile(error, .999), 5.5)
+            self.assertLess(np.quantile(error, .999), 1.5)
             before = np.concatenate([p.ravel() for p in source.planes()])
             if got.finest:                  # after coding, not before
                 self.assertGreater(np.abs(shown-before.astype(float)).mean(), .5)
@@ -220,6 +220,28 @@ class PacketTests(unittest.TestCase):
             self.assertIsNotNone(got, parts)
             self.assertTrue(got.finest, parts)
 
+    def test_a_clean_line_gives_the_large_picture(self):
+        """Also through 16 bits at half the level, a device that starts between
+        two samples, and one that runs at 44.1 kHz. With some hiss it is the
+        finest detail's picture, as if the rest had not been sent."""
+        rng = np.random.default_rng(8)
+        packet = np.concatenate([np.zeros(960), self.packets[0], np.zeros(960)])
+        turn = np.exp(-2j*np.pi*np.fft.rfftfreq(len(packet))*.37)
+        ways = {'as it is': (packet, 1.),
+                '16 bits': (np.round(packet*.5*32767+rng.random(len(packet)) -
+                                     rng.random(len(packet)))/32767, 1.),
+                'later': (np.fft.irfft(np.fft.rfft(packet)*turn, len(packet)), 1.),
+                '44.1 kHz': (resample_poly(packet, 147, 160,
+                                       window=('kaiser', 12.)), 147/160)}
+        for name, (sound, scale) in ways.items():
+            picture = v8.Receiver().picture(sound, 960*scale, scale)
+            self.assertTrue(picture.deep, name)
+            self.assertEqual(picture.shapes[0], (240, 320))
+        noisy = packet+rng.normal(0, 1e-4, len(packet))
+        picture = v8.Receiver().picture(noisy, 960., 1.)
+        self.assertEqual((picture.finest, picture.deep), (True, False))
+        self.assertEqual(picture.shapes[0], (144, 192))
+
     def test_a_start_that_is_a_little_off_costs_no_detail(self):
         """A packet is found to a fraction of a sample, sometimes only to a few."""
         sound = np.concatenate([np.zeros(600), self.packets[0], np.zeros(600)])
@@ -321,11 +343,12 @@ class PacketTests(unittest.TestCase):
     def test_every_size_of_packet_is_told_apart(self):
         """The bytes a picture takes choose the error correction, and nothing
         in the packet says which: plain to busy pictures, all sizes."""
-        sizes = ((225, 245, 262, 278, 295), (660, 700, 740, 780, 820))
-        used = (set(), set())
+        sizes = ((225, 245, 262, 278, 295), (660, 700, 740, 780, 820),
+                 (620, 680, 730, 780, 830))
+        used = (set(), set(), set())
         noise = np.random.default_rng(5).normal(0, 1, (240, 320, 3))
         sender, receiver = v8.Sender(1e6), v8.Receiver()
-        for index in range(60):
+        for index in range(200):
             source = np.uint8(np.clip(
                 scenery(index)*(.3+.7*(index % 7)/6)+noise*(index % 11)*3, 0, 255))
             packet = sender.packet(source, v8.pack_details(1, index))
@@ -333,27 +356,24 @@ class PacketTests(unittest.TestCase):
                 self.assertLessEqual(count, room[-1])
                 part.add(min(size for size in room if size >= count))
             picture = self._read(packet, receiver=receiver)
-            self.assertTrue(picture.finest, sender.info)
+            self.assertTrue(picture.deep, sender.info)
             self.assertEqual(picture.details, v8.unpack_details(v8.pack_details(1, index)))
+            if all(part == set(room) for part, room in zip(used, sizes)):
+                break
         for part, room in zip(used, sizes):
             self.assertEqual(part, set(room))
 
-    def test_packets_of_version_13_are_still_read(self):
-        """Every packet had 295 and 780 bytes then."""
-        from scipy.io import wavfile
-        sound = wavfile.read(Path(__file__).parent/'fixtures/v8_version13.wav')[1]
-        for index, packet in enumerate(sound.reshape(-1, PACKET)/32767):
-            picture = self._read(packet)
-            self.assertTrue(picture.finest)
-            self.assertLess(error(picture, scenery(index)), 12)
-
     def test_a_picture_is_compressed_only_a_few_times(self):
-        """Two parts, so two is the least; empty and noisy ones included."""
+        """Three parts, so three is the least; noise fits only when blurred."""
         noise = np.random.default_rng(6).integers(0, 256, (240, 320, 3), np.uint8)
         sender = v8.Sender(1e6)
+        tries = []
         for source in (*self.sources, np.zeros_like(noise), noise):
             sender.packet(source, v8.pack_details(1, 0))
-            self.assertLessEqual(sender.info['tries'], 6)
+            tries.append(sender.info['tries'])
+        self.assertLessEqual(max(tries[:-1]), 6, tries)
+        self.assertLessEqual(np.mean(tries[:-1]), 3.8, tries)
+        self.assertLessEqual(tries[-1], 9)
 
     def test_hard_and_odd_pictures_are_sent(self):
         rng = np.random.default_rng(2)

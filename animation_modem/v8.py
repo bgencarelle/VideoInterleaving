@@ -20,7 +20,7 @@ from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
-VERSION = 14                     # must match VERSION in native/v8/src/lib.rs
+VERSION = 15                     # must match VERSION in native/v8/src/lib.rs
 PACKET = 3920
 META = 5
 # Loop details take turns, one kind per packet (the length, then the phase).
@@ -289,7 +289,7 @@ class Sender:
         if self._lib.v8_send(self._sender, source._source, _address(meta),
                              self.budget_ms, _address(audio), _address(info)):
             self._fail()
-        self.info = {'plan': int(info[0]), 'bytes': (int(info[1]), int(info[2])),
+        self.info = {'plan': int(info[0]), 'bytes': (int(info[1]), int(info[2]), int(info[5])),
                      'tries': int(info[3]), 'ms': float(info[4])}
         return audio
 
@@ -300,6 +300,7 @@ class Picture:
     shapes: tuple                 # their (rows, columns)
     detail: float                 # 0..1: how much of the mapped detail arrived
     finest: bool                  # did the finest detail arrive too
+    deep: bool                    # and the deep detail, on a clean line
     signal_db: float              # sound quality: signal over noise in the values
     details: Details
     info: dict
@@ -360,6 +361,6 @@ class Receiver:
             return None
         rows, cols = int(info[0]), int(info[1])
         return Picture(self._planes[:3*rows*cols].copy(), ((rows, cols),)*3,
-                       float(info[6]), bool(info[7]),
+                       float(info[6]), info[7] > 0, info[7] > 1,
                        float(-10*np.log10(max(info[2], 1e-9))),
                        unpack_details(bytes(meta)), self.info)

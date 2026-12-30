@@ -13,9 +13,10 @@ extern "C" {
 
 /// Brightness and two colour planes, half as large (cut = 2) or as large (1), one after the other, 10 bits.
 #[derive(Clone)]
-pub struct Planes { pub h: usize, pub w: usize, pub cut: usize, pub data: Vec<u16> }
+/// `share`: how much of its range colour is coded at (picture::colour).
+pub struct Planes { pub h: usize, pub w: usize, pub cut: usize, pub share: f32, pub data: Vec<u16> }
 impl Planes {
-    pub fn new(h: usize, w: usize, cut: usize) -> Planes { Planes { h, w, cut, data: vec![512; h * w + 2 * (h / cut) * (w / cut)] } }
+    pub fn new(h: usize, w: usize, cut: usize) -> Planes { Planes { h, w, cut, share: crate::picture::colour(cut), data: vec![512; h * w + 2 * (h / cut) * (w / cut)] } }
     pub fn shape(&self, p: usize) -> (usize, usize) { if p == 0 { (self.h, self.w) } else { (self.h / self.cut, self.w / self.cut) } }
     fn start(&self, p: usize) -> usize { let n = self.h * self.w; [0, n, n + (self.h / self.cut) * (self.w / self.cut)][p] }
     pub fn plane(&self, p: usize) -> &[u16] { let (h, w) = self.shape(p); let s = self.start(p); &self.data[s..s + h * w] }
@@ -49,16 +50,16 @@ fn whole(frame: &[u8], seq: &[u8]) -> Vec<u8> {
 pub struct Encoder { p: *mut c_void, buffer: Vec<u8>, pub seq: Vec<u8>, pub grey: Vec<u8> }
 unsafe impl Send for Encoder {}
 #[derive(Clone, Copy, PartialEq)]
-pub enum Role { First, Later }
+pub enum Role { First, Later, Deep }
 impl Role {
     /// Colour goes at half size in the base, where every byte counts, and at full size in the later part.
-    pub fn cut(self) -> usize { if self == Role::First { 2 } else { 1 } }
+    pub fn cut(self) -> usize { if self == Role::Later { 1 } else { 2 } }
 }
 impl Encoder {
     pub fn open(h: usize, w: usize, role: Role) -> Option<Encoder> {
         // Plain error for the later part: judged by structure it leaves out whole letters. In this mode (real time)
         // speed 6 is as close to the picture as 5; 7 and up lose colour. The base loses visibly from 7 on.
-        let (speed, usage, tune) = match role { Role::First => (6, 2, 1), Role::Later => (6, 1, 0) };
+        let (speed, usage, tune) = match role { Role::First => (6, 2, 1), Role::Later | Role::Deep => (6, 1, 0) };
         let p = unsafe { v8_enc_open(w as c_int, h as c_int, (role.cut() == 1) as c_int, speed, usage, tune) };
         if p.is_null() { return None; }
         let mut e = Encoder { p, buffer: vec![0; 1 << 18], seq: vec![], grey: vec![] };

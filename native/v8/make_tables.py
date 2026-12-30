@@ -18,7 +18,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 TABLE = HERE/'src'/'tables.bin'
 BLOCKS, TONES, HEADER = 13, 95, 288
-PLANS, KINDS = 4, 2              # in src/format.rs
+PLANS, KINDS = 4, 3              # in src/format.rs
 
 
 def numbers():

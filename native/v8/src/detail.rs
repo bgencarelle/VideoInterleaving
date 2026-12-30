@@ -82,39 +82,6 @@ impl Map {
         m
     }
 }
-/// The last touches: on a clean line there is room below the finest bits, and what is there needs no code. Every value
-/// has one more number, of what the finished picture still lacks in brightness, just as it is and not in steps. Which
-/// ones, both ends tell from the finished picture, as for the map. Values that carry only one number of the map first.
-pub struct Touches(Vec<Option<Place>>);
-pub const KINDS_TOUCH: usize = CLASSES * 64;
-const MOST: f32 = 2.5;
-fn touch_table(plan: usize) -> &'static [(u16, f32)] {
-    static T: std::sync::OnceLock<Vec<(u16, f32)>> = std::sync::OnceLock::new(); const FROM: usize = crate::format::PLANS.len() * KINDS * 6;
-    &T.get_or_init(|| TABLE[FROM..].chunks_exact(6).map(|b| (u16::from_le_bytes([b[0], b[1]]), f32::from_le_bytes([b[2], b[3], b[4], b[5]]))).collect())[plan * KINDS_TOUCH..(plan + 1) * KINDS_TOUCH]
-}
-fn touch_places() -> &'static [u16] {
-    static P: std::sync::OnceLock<Vec<u16>> = std::sync::OnceLock::new();
-    P.get_or_init(|| { let mut p: Vec<u16> = (0..ALL as u16).collect(); let mut r = Rng::new(4002); for i in (1..p.len()).rev() { p.swap(i, r.below(i + 1)); } p.sort_by_key(|&i| second()[i as usize]); p })
-}
-impl Touches {
-    pub fn new(done: &Planes, plan: usize) -> Touches {
-        let mut of: Vec<Vec<u32>> = vec![vec![]; CLASSES]; for (i, &c) in busy_squares(done).iter().enumerate() { of[c as usize].push(i as u32); }
-        let mut m = Touches((0..ALL).map(|_| None).collect()); let mut free = touch_places().iter();
-        for &(kind, size) in touch_table(plan) { let kind = kind as usize; for &q in &of[kind / 64] { let Some(&p) = free.next() else { return m }; m.0[p as usize] = Some(Place { number: 64 * q + (kind % 64) as u32, size }); } } m
-    }
-    pub fn take(&self, src: &Planes, done: &Planes) -> Vec<f32> { let d = lacking(src, done); self.0.iter().map(|p| p.as_ref().map_or(0.0, |p| (d[p.number as usize] / p.size).clamp(-MOST, MOST))).collect() }
-    pub fn put(&self, done: &mut Planes, x: &[f32]) {
-        let (h, w) = (done.h, done.w); let n = h * w; let mut d = vec![0f32; n]; for (p, &x) in self.0.iter().zip(x) { if let Some(p) = p { d[p.number as usize] = p.size * x.clamp(-MOST, MOST); } }
-        let mut o = vec![0f32; n]; for i in 0..n / 64 { let s = (i / (w / 8)) * 8 * w + i % (w / 8) * 8; let a = back(d[64 * i..64 * i + 64].try_into().unwrap()); for y in 0..8 { o[s + y * w..s + y * w + 8].copy_from_slice(&a[8 * y..8 * y + 8]); } }
-        overlap_plane(&mut o, h, w, true); for (p, o) in done.data[..n].iter_mut().zip(&o) { *p = (*p as f32 + o + 0.5).clamp(0.0, 1023.0) as u16; }
-    }
-}
-fn lacking(src: &Planes, done: &Planes) -> Vec<f32> {
-    let (h, w) = (src.h, src.w); let n = h * w; let mut d: Vec<f32> = src.data[..n].iter().zip(&done.data[..n]).map(|(&a, &b)| a as f32 - b as f32).collect(); overlap_plane(&mut d, h, w, false); let mut o = Vec::with_capacity(n);
-    for i in 0..n / 64 { let s = (i / (w / 8)) * 8 * w + i % (w / 8) * 8; let mut a = [0f32; 64]; for y in 0..8 { a[8 * y..8 * y + 8].copy_from_slice(&d[s + y * w..s + y * w + 8]); } o.extend_from_slice(&forward(&a)); } o
-}
-/// For learn_detail.py, as `count`.
-pub fn count_touches(src: &Planes, done: &Planes, sums: &mut [f64], n: &mut [f64]) { let d = lacking(src, done); for (i, &c) in busy_squares(done).iter().enumerate() { let k = 64 * c as usize; for j in 0..64 { sums[k + j] += (d[64 * i + j] as f64).powi(2); n[k + j] += 1.0; } } }
 fn square(a: &Planes, i: usize) -> (usize, usize) {     // square -> (its first pixel, pixels in a row of its plane)
     let n = a.h * a.w; let (start, w, i) = if i < n / 64 { (0, a.w, i) } else { let i = i - n / 64; let m = n / 256; (n + (i / m) * (n / 4), a.w / 2, i % m) };
     (start + (i / (w / 8)) * 8 * w + i % (w / 8) * 8, w)
