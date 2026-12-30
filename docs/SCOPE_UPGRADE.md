@@ -6495,6 +6495,8 @@ including Y-T. The page only plays them, with a cushion of about 0.1 s; it holds
 the last two sweeps through a gap and skips pairs when behind. The JavaScript
 renderer, `/scope/luma.mjpg` and `tests/test_scope_web.py` are removed. Fixed Y-T
 timing and the border apply to a sound card, no longer to the page's sound.
+Y-T in stereo puts time on the left and height on the right, so an XY scope shows
+it upright and in proportion like the other modes; mono is the height alone.
 
 Recorded in headless Chromium against a local server: 60 changed sweeps a second
 in all modes and in a hidden tab. One listener costs 5% (raster) to 9% (mix) of a

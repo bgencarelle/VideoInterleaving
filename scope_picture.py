@@ -294,8 +294,13 @@ class Sound:
             points = np.zeros((count, 2), np.float32)       # an empty picture
         elif not yt:
             points = mirror_frame(points, tuning.mirror)
-        return pcm(self.marker, np.ascontiguousarray(points, dtype=np.float32),
-                   self.channels)
+        marker = self.marker
+        if yt and self.channels == 2:
+            # Left is across and right is up, as in every other mode, so an XY
+            # scope shows the picture upright. One channel alone is the height.
+            points, marker = points[:, ::-1], marker[:, ::-1]
+        return pcm(np.ascontiguousarray(marker, dtype=np.float32),
+                   np.ascontiguousarray(points, dtype=np.float32), self.channels)
 
 
 current = None       # set by the display loop when it draws from a bake

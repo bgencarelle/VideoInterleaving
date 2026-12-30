@@ -19,8 +19,8 @@
       });
     }
 
-    // The page's Y-T mode: one channel carries the picture. Stereo's left
-    // channel is that same signal.
+    // The page's Y-T mode: one channel carries the picture. In
+    // stereo that is the right one, with time on the left, so XY works too.
     function ytPage() {
       return typeof modeSel !== "undefined" && modeSel.value === "yt";
     }

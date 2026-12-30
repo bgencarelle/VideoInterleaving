@@ -10,6 +10,7 @@ import numpy as np
 import scope_picture
 import web_service
 from scope_out import Scope, marker_window
+from scope_sweeps import warm
 from tests.test_scope_pages import Bake, portrait
 
 TUNING = scope_picture.Tuning(2.2, 2.0, 0.02, 0.0, False, 0, False)
@@ -21,6 +22,10 @@ def lit_x(sweeps):
 
 
 class SoundTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        warm()                      # a picture goes stale while code compiles
+
     def setUp(self):
         self.bake = Bake(portrait())
         self.source = scope_picture.PictureSource([self.bake], [None], "raster")
@@ -39,7 +44,7 @@ class SoundTests(unittest.TestCase):
             with self.subTest(mode):
                 for sweep in sweeps:
                     self.assertEqual((sweep.shape, sweep.dtype), ((800, 2), np.int16))
-                    x = sweep[:, 0] / 32767.0
+                    x = sweep[:, int(mode == "yt")] / 32767.0
                     self.assertEqual(np.count_nonzero((x[:-1] < .95) & (x[1:] >= .95)), 1)
                 self.assertFalse(np.array_equal(sweeps[0], sweeps[1]))
 
@@ -69,11 +74,30 @@ class SoundTests(unittest.TestCase):
         self.bake = Bake(top_left)
         self.source = scope_picture.PictureSource([self.bake], [None], "yt")
         self.show()
-        sound = self.sound("yt")
+        sound = self.sound("yt", channels=1)
         for _ in range(4):
             x = lit_x([sound.sweep()])[:, 0]
             self.assertGreater((x[20:374] > -.02).mean(), .95)     # up, on the left
             self.assertTrue((x[414:] < -.9).all())                 # dark, on the right
+
+    def test_y_t_in_stereo_is_the_same_picture_as_raster_on_an_xy_scope(self):
+        picture = portrait().copy()
+        picture[:64, 48:] = 0                   # nothing like its mirror image
+        self.bake = Bake(picture)
+        self.source = scope_picture.PictureSource([self.bake], [None], "raster")
+
+        def screen(mode):
+            self.show()
+            sound = self.sound(mode, trim=.02)
+            at = lit_x([sound.sweep() for _ in range(12)])
+            at = at[np.abs(at[:, 1]) < .901]
+            return np.histogram2d(at[:, 1], at[:, 0], bins=24, range=[[-.9, .9]] * 2)[0]
+
+        raster, yt = screen("raster"), screen("yt")
+        likeness = lambda picture: np.corrcoef(raster.ravel(), picture.ravel())[0, 1]
+        self.assertGreater(likeness(yt), .7)
+        for other in (yt.T, yt[::-1], yt[:, ::-1], np.rot90(yt), np.rot90(yt, -1)):
+            self.assertGreater(likeness(yt), likeness(other) + .1)
 
     def test_no_picture_is_none_and_a_dark_one_is_silence(self):
         self.assertIsNone(self.sound("raster").sweep())

@@ -244,18 +244,19 @@ def fusion_order(components):
 
 
 @njit(cache=True, nogil=True, fastmath=False)
-def _yt_sweep(light, samples, fields, field, backwards, shift, top):
+def _yt_sweep(light, samples, fields, field, backwards, shift, top, across):
     """One screen of every ``fields``-th picture column for a Y-T scope.
 
     ``light`` has the picture's columns as rows, left to right in time, and
     height along each. Every column gets equal time. A later field starts half
-    a slot later, where its columns belong between the first field's.
+    a slot later, where its columns belong between the first field's. Returns
+    (height, time): the one channel first, and what an XY scope needs with it.
     """
     rows, cols = light.shape
     out = np.empty((samples, 2), np.float32)
     for i in range(samples):
         out[i, 0] = -0.936                      # below the picture
-        out[i, 1] = 0.9 * (2.0 * (i + 0.5) / samples - 1.0)
+        out[i, 1] = across * (2.0 * (i + 0.5) / samples - 1.0)
     step = samples / (rows + fields - 1)
     slot = fields * step
     for r in range(field, rows, fields):
@@ -350,7 +351,8 @@ class Sweeps:
             backwards = bool(turn // fields % 2)
             if mode == "yt":
                 return _yt_sweep(made, samples, fields, field, backwards,
-                                 shift, LEVEL * min(1.0, cols / rows))
+                                 shift, LEVEL * min(1.0, cols / rows),
+                                 LEVEL * min(1.0, rows / cols))
             if self._drawn is None or self._drawn.shape != made.shape:
                 self._drawn = np.zeros(made.shape)
             points = _raster_sweep(
