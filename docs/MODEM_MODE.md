@@ -109,6 +109,13 @@ the same device, by name and audio system, has been there at the same rate for f
 picture. A lost sound input at the sender or sound output at the receiver does not stop the
 pictures.
 
+**The load log.** While the sender or receiver window runs, a line every five seconds goes to
+the terminal it was started from: processor time by part (in % of one core), milliseconds for
+reading, enlarging and drawing or for encoding, pictures received, with and without finest detail,
+sound quality, gaps and memory. **Copy** at the bottom right of either window copies the last two
+minutes of it along with the message there. Without a window, `--log` prints it
+(`tools/modem_load.py`).
+
 **For diagnosis**, `MODEM_AUDIO_OUTPUT_MODE=callback` plays through a Python callback instead
 of PortAudio's own thread, and `MODEM_AUDIO_OUTPUT_LATENCY` / `MODEM_AUDIO_OUTPUT_BLOCKSIZE`
 replace the receiver's output buffering. `MODEM_BLAS_THREADS` sets the matrix library's

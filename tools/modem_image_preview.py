@@ -10,6 +10,7 @@ from io import BytesIO
 import numpy as np
 from PIL import Image, ImageOps, PngImagePlugin
 
+from tools.modem_load import LOAD
 from tools.modem_preview_protocol import pack_preview_datagram, split_message
 
 
@@ -123,6 +124,7 @@ class ImagePreviewWorker:
                     if self.stop.is_set():
                         break
                     continue
+                LOAD.mark('preview')
                 try:
                     counter, aspect, source, resized, sent, handoff_ns = item
                     for stage, frame in (('source', source),

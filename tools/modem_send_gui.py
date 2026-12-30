@@ -7,6 +7,7 @@ the same picture in a pop-out window (tools/modem_preview_popout.py, a small
 process this GUI forwards the pictures to). For a video file the Live page
 also has transport controls, sent to the sender over its control pipe.
 """
+from collections import deque
 import errno
 import json
 import math
@@ -1456,6 +1457,8 @@ class SenderGui:
         self.editing = False
         self.edit_buffer = ''
         self.lines = []
+        self.load_lines = deque(maxlen=25)      # the sender's last two minutes
+        self._load_before = None
         self.events = queue.Queue()
         self.process = None
         self.reader = None
@@ -2779,6 +2782,19 @@ class SenderGui:
             args=(process, self.events, self._wake),
             name='modem-send-gui-stop-timeout', daemon=True).start()
 
+    def _load_report(self, line):
+        """The sender's load log, with what this window takes: to the terminal,
+        and kept for Copy."""
+        now = (time.monotonic(), time.process_time())
+        if self._load_before is not None and now[0] > self._load_before[0]:
+            share = 100*((now[1]-self._load_before[1]) /
+                         (now[0]-self._load_before[0]))
+            line += f' | sender window {share:.0f}%'
+        self._load_before = now
+        self.load_lines.append(line)
+        if sys.stdout is not None:
+            print(line, flush=True)
+
     def _drain_events(self):
         changed = False
         while True:
@@ -2797,6 +2813,9 @@ class SenderGui:
                 if status == 'playback':
                     # Several a second: the transport bar, not the log.
                     self._playback_report(status_record)
+                    continue
+                if status == 'load':
+                    self._load_report(str(status_record.get('line', '')))
                     continue
                 self.lines.append(value)
                 self.lines = self.lines[-12:]
@@ -3504,8 +3523,9 @@ class SenderGui:
         self.dirty = True
 
     def _copy_notice(self, glfw, window):
-        """All of the message at the bottom, also what did not fit there."""
-        text = self._footer_content()[0]
+        """All of the message at the bottom, also what did not fit there, and
+        the load log's last two minutes."""
+        text = '\n'.join((self._footer_content()[0], *self.load_lines))
         try:
             glfw.set_clipboard_string(window, text)
         except Exception as exc:

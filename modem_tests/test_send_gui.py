@@ -1,4 +1,6 @@
 """The sender GUI builds valid CLI settings without opening an audio stream."""
+import contextlib
+import io
 import unittest
 import signal
 import json
@@ -790,6 +792,17 @@ class SenderGuiTests(unittest.TestCase):
         self._click(gui, 'copy_notice', glfw)
         gui._on_key(glfw, None, glfw.KEY_C, 0, glfw.PRESS, glfw.MOD_SUPER)
         self.assertEqual(copied, [gui.failure]*2)
+        # The sender's load log goes to the terminal and along with a copy, and
+        # leaves the message alone.
+        gui.events.put(('line', json.dumps({
+            'status': 'load', 'line': '12:00:00 sender: processor 40%'})))
+        with contextlib.redirect_stdout(io.StringIO()) as terminal:
+            gui._drain_events()
+        self.assertIn('processor 40%', terminal.getvalue())
+        self.assertEqual(gui.notice, gui.failure)
+        gui._copy_notice(glfw, None)
+        self.assertEqual(copied[-1],
+                         gui.failure+'\n12:00:00 sender: processor 40%')
         self.assertEqual(gui.page, 'live')
 
     def test_right_click_pastes_into_video_source_field(self):

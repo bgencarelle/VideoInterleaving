@@ -199,6 +199,7 @@ class V8PacketReader:
                     aspect_screen=details.screen_aspect,
                     picture_ratio=details.ratio,
                     direction=details.direction, loop=self._loop(details),
+                    finest=bool(picture.finest),
                     display_grids=picture.shapes, v8_detail=round(picture.detail+picture.finest, 2))
         return [P.Result(details.source_index+1, 'received', picture.values,
                          diag)], info

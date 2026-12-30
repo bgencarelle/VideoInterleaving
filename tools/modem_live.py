@@ -685,6 +685,13 @@ def _run_send_session(args):
             frames, aspects, counter, indexes,
             {} if stamps is None else
             {index: (loop, way) for index, loop, way in stamps})
+        from tools.modem_load import LOAD
+        LOAD.count('packets', len(frames))
+        info = getattr(getattr(encoder, 'sender', None), 'info', None)
+        if info:
+            LOAD.count('tries', info['tries'])
+            LOAD.count('finest', bool(info['bytes'][1]))
+            LOAD.took('encode', info['ms']/1000)
         output = P.speed_pulse_stream(audio, args.speed, rate=output_rate)
         stats = {'frames_encoded': len(frames)}
         if args.log and not args.no_log:
@@ -696,6 +703,7 @@ def _run_send_session(args):
 
     def produce():
         nonlocal total, buffered_audio_seconds, started
+        from tools.modem_load import LOAD
         if getattr(args, '_sender_started_at', None) is None:
             started = time.monotonic()
             args._sender_started_at = started
@@ -744,6 +752,7 @@ def _run_send_session(args):
                     # in its picture queue; preparation also holds this object.
                     capture_token = ('soundtrack', id(frame))
                 report_playback()
+                LOAD.mark('pictures')
                 current_tones = tone_controls.snapshot()
                 source_preview = (getattr(frame, 'rgb', frame)
                                    if image_preview_port is not None else None)
@@ -1026,6 +1035,23 @@ def _run_send_session(args):
                     first_packet_samples/output_rate+.2)
             worker.start()
             worker_started = True
+            if args.log or getattr(args, 'gui_control', False):
+                from tools.modem_load import LOAD
+
+                def describe(counts, seconds):
+                    packets = max(1, counts['packets'])
+                    return [f'{counts["packets"]} pictures '
+                            f'({counts["packets"]/seconds:.1f}/s), '
+                            f'{counts["finest"]} with finest detail, compressed '
+                            f'{counts["tries"]/packets:.1f} times each (2 is least)',
+                            f'{batches.qsize()} packets waiting']
+
+                def write(line):
+                    print(json.dumps({'status': 'load', 'line': line})
+                          if getattr(args, 'gui_control', False) else line,
+                          flush=True)
+                LOAD.run('sender', ('pictures', 'preview', 'sound out'),
+                         ('encode',), describe, stop, write)
             # Start playback only after a small encoded cushion exists. This
             # absorbs transient frame/encoder stalls; the bounded queue limits
             # latency and memory if capture runs faster than the output clock.
@@ -1062,7 +1088,9 @@ def _run_send_session(args):
                 if recording is not None:
                     recording.write(audio)
 
+            from tools.modem_load import LOAD
             while True:
+                LOAD.mark('sound out')
                 if device_lost.is_set():
                     raise SenderDeviceLost(device_lost_reason[0])
                 try:
@@ -1399,6 +1427,7 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
     select_and_measure(np.zeros((1, max(selected_channels)+1), np.float32),
                        selected_channels)
     RECEIVER_GUI_STATUS.clear()
+    from tools.modem_load import LOAD
     # The standalone configuration GUI can cancel setup before the capture
     # stream is opened. The CLI keeps the original self-owned lifecycle.
     stop = threading.Event()
@@ -1517,6 +1546,7 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
     def callback(indata, frames, timing, status):
         if input_paused.is_set():
             return
+        LOAD.mark('sound in')
         block, peak, rms, has_data = select_and_measure(indata, selected_channels)
         if status and passthrough is not None:
             passthrough.note_input_status(status)
@@ -2078,6 +2108,7 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
         decode_cpu_seconds = time.thread_time()-decode_cpu_start
         decode_cpu_times.append((time.monotonic(), decode_cpu_seconds))
         meter['decode_cpu_ms'] = decode_cpu_seconds*1000.0
+        LOAD.took('read', decode_cpu_seconds)
         if results:
             result = results[-1]
             validated = bool(
@@ -2133,7 +2164,11 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
                     meter['aspect_streak'] = 0
             meter['decode_ms'] = (info.get('diagnostics') or {}).get(
                 'last_elapsed_ms')
+            LOAD.count('packets')
+            LOAD.count('finest', bool(result.diag.get('finest')))
             if displayable:
+                LOAD.count('pictures')
+                LOAD.count('signal', result.diag.get('signal_db') or 0.0)
                 values = result.coeffs
                 if values is not None:
                     latest = values
@@ -2262,6 +2297,7 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
                 break
             try:
                 decode_available()
+                LOAD.mark('decoder')
             except Exception as exc:
                 # A damaged window must not terminate either the decoder or
                 # the UI.  The next retained pulse history can reacquire.
@@ -2288,6 +2324,38 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
     for thread in audio_threads:
         thread.start()
     decoder_thread.start()
+
+    # The window redirects this session's output to its own message line; the
+    # load log goes to the terminal it was started from.
+    log_stream = getattr(args, 'audio_diagnostics_stream', None)
+    if log_stream is not None or args.log:
+        dropped = [0, 0]
+
+        def describe(counts, seconds):
+            audio = meter['audio_runtime']
+            now = (meter['dropped'], audio['underflow_events'])
+            lost = [new-old for new, old in zip(now, dropped)]
+            dropped[:] = now
+            view = getattr(args, 'load_view', None)
+            fields = [
+                f'{counts["pictures"]} pictures of {counts["packets"]} packets '
+                f'({counts["pictures"]/seconds:.1f}/s), '
+                f'{counts["finest"]} with finest detail, sound quality '
+                f'{counts["signal"]/max(1, counts["pictures"]):.0f} dB',
+                f'input {20*np.log10(max(1e-9, float(np.max(meter["rms"])))):.0f} dB, '
+                f'{capture_rate:g} Hz, {lost[0]} blocks dropped',
+                f'sound {"on" if passthrough is not None and passthrough.is_open else "off"}'
+                f', guard {"on" if runtime_options.snapshot()["noise_guard"] else "off"}'
+                f', {audio["buffered_ms"]:.0f} ms waiting, {lost[1]} gaps']
+            if view is not None:
+                fields.append(f'{view()}, {counts["drawn"]} pictures and '
+                              f'{counts["panels"]} panels drawn')
+            return fields
+
+        LOAD.run('receiver', ('window', 'decoder', 'sound in', 'sound out'),
+                 ('read', 'enlarge', 'panels'), describe, stop,
+                 lambda line: print(line, file=log_stream or sys.stdout,
+                                    flush=True))
 
     def picture_presented(frame):
         if passthrough is not None and frame.capture_end is not None:

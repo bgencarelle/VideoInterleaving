@@ -9,6 +9,7 @@ import numpy as np
 
 from animation_modem.input_kernels import any_sound, write_output
 from tools.modem_device_recovery import device_identity, resolve_device_index
+from tools.modem_load import LOAD
 
 DEFAULT_AUDIO_VOLUME = 1.0  # VLC's default 100% volume (unity gain).
 
@@ -1118,6 +1119,7 @@ class AudioPassthrough:
                     self._late_ms_total += (gap-period)*1000.0
 
     def _callback(self, outdata, frames, _timing, status):
+        LOAD.mark('sound out')
         self._note_callback_timing(
             frames, self.output_rate or self.input_rate)
         if status:

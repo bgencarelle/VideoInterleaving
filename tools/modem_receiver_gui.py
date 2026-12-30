@@ -647,6 +647,7 @@ class ReceiverGui:
         self.width, self.height = 960, 720
         self.output = queue.Queue()
         self.lines = deque(maxlen=500)
+        self._framebuffer_size = None
         self.latest_report = None
         self.live_diagnostics = None
         self.live_packet = None
@@ -1147,6 +1148,10 @@ class ReceiverGui:
         # The receiver's ordinary output is captured for the GUI's message
         # view. The Show diagnostics button controls terminal audio snapshots.
         args.audio_diagnostics_stream = sys.stdout
+        args.load_view = lambda: (
+            f'window {"x".join(map(str, self._framebuffer_size))} '
+            f'{"exact pixels" if self.pixel_display else "TV"}'
+            if self._framebuffer_size else 'no window')
         start_image_only = any(
             field.value for field in self.fields
             if field.dest == 'image_only')
@@ -1722,7 +1727,8 @@ class ReceiverGui:
                           self._footer_content()[0])
 
     def _render_copy(self, draw, small, top, width, height, text):
-        """The message line can be clicked: that copies all of it."""
+        """The message line can be clicked: that copies all of it, and the load
+        log's last two minutes."""
         self._copy_text = text
         copied = time.monotonic()-self._copied_at < 2.0
         draw.text((width-46, top+8), 'Copied' if copied else 'Copy',
@@ -1731,8 +1737,10 @@ class ReceiverGui:
         self.hits['copy_notice'] = (0, top, width, height)
 
     def _copy_notice(self, glfw, window):
+        from tools.modem_load import LOAD
         try:
-            glfw.set_clipboard_string(window, self._copy_text)
+            glfw.set_clipboard_string(
+                window, '\n'.join(filter(None, (self._copy_text, LOAD.text()))))
         except Exception as exc:
             self.notice = f'Copying failed: {exc}'
         else:
@@ -2715,8 +2723,10 @@ class ReceiverGui:
                 name='modem-receiver-device-watch', daemon=True)
             self.device_watch_thread.start()
 
+            from tools.modem_load import LOAD
             first_iteration = True
             while not glfw.window_should_close(window):
+                LOAD.mark('window')
                 # Frame publication and window callbacks wake GLFW immediately.
                 # Timed waits are reserved for visible status, toolbar, and
                 # profiler refreshes; a stopped, idle window blocks in GLFW.
@@ -2743,6 +2753,7 @@ class ReceiverGui:
                 window_size = (max(320, int(window_size[0])),
                                max(240, int(window_size[1])))
                 framebuffer_size = glfw.get_framebuffer_size(window)
+                self._framebuffer_size = framebuffer_size
                 if window_size != self.last_ui_size:
                     self.width, self.height = window_size
                     self.last_ui_size = window_size
@@ -2772,7 +2783,10 @@ class ReceiverGui:
                 if picture_needs_draw:
                     if self.current_frame is not None:
                         picture.view = 'pixels' if self.pixel_display else 'tv'
+                        began = time.thread_time()
                         picture.upload(self.current_frame)
+                        LOAD.took('enlarge', time.thread_time()-began)
+                        LOAD.count('drawn')
                     self.picture_dirty = False
 
                 if self.image_only:
@@ -2795,6 +2809,7 @@ class ReceiverGui:
 
                 ui_needs_draw = self.dirty
                 if ui_needs_draw:
+                    began = time.thread_time()
                     rgba = self._canvas(window_size)
                     ui_size = (rgba.shape[1], rgba.shape[0])
                     if ui_texture is None or ui_texture.size != ui_size:
@@ -2809,6 +2824,8 @@ class ReceiverGui:
                     ui_texture.repeat_x = False
                     ui_texture.repeat_y = False
                     self.dirty = False
+                    LOAD.took('panels', time.thread_time()-began)
+                    LOAD.count('panels')
 
                 if ui_needs_draw or picture_needs_draw:
                     if (self.page == 'info' and self.current_frame is not None
