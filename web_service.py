@@ -467,12 +467,8 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
         elif self.path.startswith("/scope/stream.mjpg"):
             self._scope_mjpeg()
 
-        elif self.path.startswith("/scope/luma.mjpg"):
-            # The LUMINANCE the trace was built from, as MJPEG. The browser
-            # renders its own trace from this, at its own AudioContext rate,
-            # and plays it on its own sound card -- which is the only place it
-            # can reach the visitor's scope from.
-            self._scope_luma_stream()
+        elif self.path.startswith("/scope/sound"):
+            self._scope_sound()
 
         elif self.path.startswith("/scope/frame.jpg"):
             # Single still, for anything that will not hold a connection open.
@@ -559,70 +555,76 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
         else:
             self.send_error(404)
 
-    def _scope_luma_stream(self):
-        """multipart JPEG of the source luminance, not the rendered trace."""
-        _tight_stream_socket(self.connection)
+    def _scope_sound(self):
+        """Finished sweeps as raw 16-bit samples, X first, for the page to play.
+
+        Sound made here is the same compiled drawing a sound card gets, in any
+        mode, and does not depend on the viewer's page being in front. The
+        first few sweeps go out at once: they are the page's cushion against
+        network jitter.
+        """
         try:
-            import cv2
-            from scope_out import Scope
+            import scope_picture
+            from scope_out import marker_window
         except Exception:
             self.send_error(503); return
+        q = parse_qs(urlparse(self.path).query)
+
+        def number(name, default, low, high):
+            try:
+                value = float(q[name][0])
+            except (KeyError, ValueError):
+                return default
+            return min(high, max(low, value)) if value == value else default
+
+        source = _scope_pictures() or scope_picture.OutputPictures()
+        mode = q.get("mode", [""])[0]
+        if mode not in scope_picture.MODES:
+            mode = source.mode
+        rate = int(number("rate", 48_000, 8_000, 96_000))
+        marker = None
+        if mode == "yt" or monitor_data.get("scope_trigger", True):
+            wide = float(monitor_data.get("scope_yt_trigger_us") or 250.0)
+            marker = marker_window(
+                max(4, min(rate // 480, round(rate * wide * 1e-6))),
+                shape=monitor_data.get("scope_trigger_shape") or "ramp")
+        sound = scope_picture.Sound(
+            source, mode, rate, channels=1 if q.get("x") else 2,
+            gamma=number("gamma", 2.2, 0.5, 4.0),
+            trim=round(number("trim", 0.1, 0.0, 0.5), 2), marker=marker)
+        _tight_stream_socket(self.connection)
         try:
             self.send_response(200)
-            self.send_header("Content-Type",
-                             "multipart/x-mixed-replace; boundary=frame")
-            self.send_header("Cache-Control", "no-store, no-cache, must-revalidate")
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
             self.end_headers()
+            ahead = 8 / scope_picture.SWEEP_HZ
+            begun, sent = None, 0
+            asked = time.monotonic()
+            while True:
+                now = time.monotonic()
+                if begun is not None:
+                    due = begun + sent / scope_picture.SWEEP_HZ - ahead
+                    if now < due:
+                        time.sleep(due - now)
+                    elif now - due > 0.5:       # a stall: carry on from now
+                        begun += now - due
+                samples = sound.sweep()
+                if samples is None:
+                    if now - asked > 10.0:
+                        return                  # nothing is choosing pictures
+                    time.sleep(0.01)
+                    continue
+                if begun is None:
+                    begun = time.monotonic()
+                self.wfile.write(samples.tobytes())
+                self.wfile.flush()
+                sent += 1
         except (OSError, AttributeError):
             return
-        last, idle = -1, 0.0
-        writer = _MjpegWriter(self.wfile)
-        # q88: below about q80 the compression pushes cells across `trim`,
-        # which flips them from drawn to undrawn and reroutes the serpentine.
-        # Visually harmless but it is a cliff, not a slope, so stay above it.
-        enc = [cv2.IMWRITE_JPEG_QUALITY, 88]
-        source = _scope_pictures()
-        yt = _scope_picture_mode(self.path) == "yt"
-
-        def brightness():
-            """(sequence, picture). From the bake when there is one, so that
-            listening does not need a trace to be drawn."""
-            if source is None:
-                Scope.want_tap(3.0)
-                return Scope.read_luma()
-            source.want(3.0)
-            frame = source.frame()
-            if frame is None or (frame.key, frame.tuning) == last:
-                return last, frame
-            return (frame.key, frame.tuning), source.luma(frame, yt)
-
-        try:
-            while True:
-                seq, lum = brightness()
-                if lum is None or seq == last:
-                    time.sleep(0.01); idle += 0.01
-                    if idle > 30.0:
-                        # Nothing is producing. Returning frees the thread and
-                        # the client reconnects; holding the socket open would
-                        # look healthy to the browser while delivering nothing,
-                        # which is the failure that hides itself.
-                        return
-                    continue
-                idle = 0.0; last = seq
-                ok, buf = cv2.imencode(".jpg", lum, enc)
-                if not ok:
-                    continue
-                try:
-                    writer.write(buf.tobytes())
-                except (BrokenPipeError, ConnectionResetError,
-                        ConnectionAbortedError, OSError):
-                    return
-                time.sleep(1.0 / max(getattr(settings, "IPS", 30), 1))
-        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError,
-                socket.timeout, OSError):
-            return
         except Exception as e:
-            print(f"[Scope luma] {e}", file=sys.stderr)
+            print(f"[Scope sound] {e}", file=sys.stderr)
 
     def _scope_mjpeg(self):
         """multipart/x-mixed-replace, same shape as StreamHandler.

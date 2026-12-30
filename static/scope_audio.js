@@ -84,11 +84,10 @@
       try {
         if (localRunning) {
           localRunning = false;
-          stopLumaLoop();
+          stopSound();
           if (actx) await actx.close();
           actx = null;
           worklet = null;
-          lumImg.removeAttribute("src");
           document.getElementById("local-btn").textContent = "Start audio";
           document.getElementById("local-status").textContent = "Not running.";
           return;
@@ -98,7 +97,8 @@
           if (!devices.some(d => d.kind === "audiooutput" && d.deviceId === selectedSinkId))
             throw new Error("Selected output unavailable. Choose an output again.");
         }
-        actx = new (window.AudioContext || window.webkitAudioContext)();
+        actx = new (window.AudioContext || window.webkitAudioContext)(
+          {sampleRate: SOUND_RATE, latencyHint: "playback"});
         // No source is connected until the chosen destination is applied.
         // A missing/denied device fails startup rather than playing elsewhere.
         if (selectedSinkId !== null) await actx.setSinkId(selectedSinkId);
@@ -110,22 +110,19 @@
         worklet = new AudioWorkletNode(actx, "scope-out", {
           outputChannelCount: [xOnly ? 1 : 2]
         });
+        worklet.port.onmessage = e => showSound(e.data);
         worklet.connect(actx.destination);
-        lumCanvas = document.createElement("canvas");
-        lumCtx = lumCanvas.getContext("2d", {willReadFrequently: true});
         localRunning = true;
-        resumeLuma();
-        startLumaLoop();
+        setStatus("Starting\u2026");
+        void playSound();
         document.getElementById("local-btn").textContent = "Stop audio";
-        setStatus();
       } catch (e) {
         localRunning = false;
-        stopLumaLoop();
+        stopSound();
         if (worklet) worklet.disconnect();
         if (actx) { try { await actx.close(); } catch (_) {} }
         actx = null;
         worklet = null;
-        lumImg.removeAttribute("src");
         document.getElementById("local-btn").textContent = "Start audio";
         document.getElementById("local-status").textContent = "Failed: " + e;
       } finally { setAudioBusy(false); }
@@ -143,12 +140,11 @@
         const devices = await navigator.mediaDevices.enumerateDevices();
         if (devices.some(d => d.kind === "audiooutput" && d.deviceId === selectedSinkId)) return;
         localRunning = false;
-        stopLumaLoop();
+        stopSound();
         if (worklet) worklet.disconnect();
         if (actx) { try { await actx.close(); } catch (_) {} }
         actx = null;
         worklet = null;
-        lumImg.removeAttribute("src");
         document.getElementById("local-btn").textContent = "Start audio";
         document.getElementById("local-status").textContent = "Stopped: selected output disconnected.";
         document.getElementById("output-label").textContent = "Selected output unavailable";

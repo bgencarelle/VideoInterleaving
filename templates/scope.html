@@ -230,10 +230,9 @@
         select the output in system sound settings before starting.
         This page never requests microphone access.
     </div>
-    <img id="luma-src" style="display:none" alt="">
 </div>
 
-<script src="/static/scope_renderer.js?v=scope-eye-7"></script>
+<script src="/static/scope_renderer.js?v=sound-1"></script>
 <script>
     // ---------------------------------------------------------------- preview
     const img = document.getElementById("scope-img");
@@ -284,7 +283,7 @@
         modeFromAddress();
         nameFirstMode();
         syncLocalOutputMode(lastData);
-        resumeLuma();              // the sound's picture is turned for Y-T
+        void playSound();          // the sound follows the mode
         if (onBox.checked) startPreview();
     });
     expSel.onchange = () => {
@@ -305,13 +304,9 @@
 
     document.addEventListener("visibilitychange", () => {
         if (document.hidden) {
-            stopPreview();
-            cancelLumaReconnect();
-            lumImg.removeAttribute("src");
+            stopPreview();             // the sound plays on
         } else {
             if (onBox.checked) startPreview();
-            lastChange = Date.now();
-            resumeLuma();
         }
     });
 
@@ -345,6 +340,6 @@
     poll();
     setInterval(poll, 1000);
 </script>
-<script src="/static/scope_audio.js?v=native-scope-3"></script>
+<script src="/static/scope_audio.js?v=sound-1"></script>
 </body>
 </html>

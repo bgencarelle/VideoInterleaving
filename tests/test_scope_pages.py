@@ -132,15 +132,6 @@ class ModePictureTests(unittest.TestCase):
                                       right[::-1, ::-1]):
                             self.assertLess(like(wrong), .8)
 
-    def test_browser_sound_gets_the_same_turn(self):
-        library = Bake(portrait())
-        source = scope_picture.PictureSource([library], [None], "raster")
-        for mirror in (False, True):
-            frame = scope_picture.Frame(library, None, 0, 0,
-                                        TUNING._replace(mirror=mirror), 0)
-            np.testing.assert_array_equal(source.luma(frame, yt=True),
-                                          np.rot90(source.luma(frame), -1))
-
     def test_scan_lines_are_even(self):
         # Every row the same, with a real range for the tone to stretch over.
         library = Bake(np.tile(np.linspace(40, 220, 96).astype(np.uint8), (128, 1)))

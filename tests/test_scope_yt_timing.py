@@ -11,7 +11,6 @@ import numpy as np
 from scope_bake import TraceEmitter, render_luma, render_yt_grid, yt_timeline
 from scope_out import (Scope, clip_for_trigger, marker_window,
                        yt_trigger_frame)
-from tests.test_scope_web import _extract_fn
 
 
 class FixedYtTests(unittest.TestCase):
@@ -148,63 +147,6 @@ class FixedYtTests(unittest.TestCase):
                 out = yt_trigger_frame(out, marker)
                 crossings = np.count_nonzero((out[:-1,0]<.95)&(out[1:,0]>=.95))
                 self.assertEqual(crossings, 1)
-
-    @unittest.skipUnless(shutil.which("node"), "Node is needed for browser parity")
-    def test_browser_fixed_timing_matches_python(self):
-        page = Path(__file__).resolve().parents[1].joinpath("static", "scope_renderer.js").read_text()
-        js = _extract_fn(page, "buildYtTrace")
-        g = self.a.copy(); g[:4] = 0.; g[7] = 0.; g[7, 12] = .9
-        for n, marker in ((3200,48),(1600,24)):
-            with self.subTest(n=n), tempfile.TemporaryDirectory() as tmp:
-                path = Path(tmp)/"trace.f32"
-                source = js + "\nconst fs=require('fs');\n" + (
-                    f"const out=buildYtTrace({json.dumps(g.ravel().tolist())},32,32,"
-                    f"{n},.02,2.2,32,32,{marker},.09);\n"
-                    f"fs.writeFileSync({json.dumps(str(path))},Buffer.from(out.buffer));")
-                subprocess.run(["node","-e",source],check=True,capture_output=True)
-                actual = np.fromfile(path,np.float32).reshape(-1,2)
-                expected = render_yt_grid(g,n,trigger_samples=marker,border=.09)
-                np.testing.assert_allclose(actual,expected,atol=2e-6,rtol=0.)
-
-    @unittest.skipUnless(shutil.which("node"), "Node is needed for browser integration")
-    def test_browser_render_entry_uses_timing_rate_and_marker_settings(self):
-        page=Path(__file__).resolve().parents[1].joinpath("static", "scope_renderer.js").read_text()
-        functions="\n".join(_extract_fn(page,name) for name in
-                            ("boxGrid","buildTrace","buildYtTrace","addYtTrigger",
-                             "markerWindow","prependMarker","ytSweep",
-                             "renderFromLuma"))
-        raw=(self.a*255).astype(np.uint8)
-        with tempfile.TemporaryDirectory() as tmp:
-            fixed=Path(tmp)/"fixed.f32"
-            script=functions+f"""
-const fs=require('fs'),GOLDEN=0.618;let sweepTurn=0,drawnLight=null;
-const raw={json.dumps(raw.ravel().tolist())};
-const px=new Uint8ClampedArray(32*32*4);
-for(let i=0;i<raw.length;i++){{px[4*i]=raw[i];px[4*i+3]=255;}}
-const localRunning=true,actx={{sampleRate:96000}},messages=[];
-const worklet={{port:{{postMessage:a=>messages.push(a)}}}};
-const lumImg={{naturalWidth:32,naturalHeight:32}},lumCanvas={{width:32,height:32}};
-const lumCtx={{drawImage:()=>{{}},getImageData:()=>({{data:px}})}};
-let lastHash=0,lastChange=Date.now(),backoff=0,tracesBuilt=0;
-const STALL_MS=6000,frameHash=()=>1;
-const document={{getElementById:id=>({{value:id==='local-gamma'?'2.2':'0.02'}})}};
-const lastData={{scope_yt:true,scope_yt_timing:'fixed',scope_refresh_hz:58.3,scope_samplerate:96000,scope_samples_per_trace:1600,
-  scope_yt_grid:[32,32],scope_yt_levels:[0,1],scope_border:.09,scope_yt_trigger_us:500}};
-renderFromLuma();
-// picture + marker: the window is reserved, not carved out of the picture
-if(messages.length!==1||messages[0].length!==(1600+48)*2)throw Error('fixed entry did not emit expected budget: '+messages[0].length);
-fs.writeFileSync({json.dumps(str(fixed))},Buffer.from(messages[0].buffer));
-lastData.scope_yt_timing='dwell';renderFromLuma();
-// two sweeps of half the lines, each with its own marker
-if(messages.length!==2||messages[1].length!==2*(1600+48)*2)throw Error('dwell entry changed: '+messages[1].length);
-"""
-            result = subprocess.run(["node","-e",script],capture_output=True,text=True)
-            self.assertEqual(result.returncode,0,result.stderr)
-            actual=np.fromfile(fixed,np.float32).reshape(-1,2)
-            expected=np.vstack((marker_window(48),
-                                clip_for_trigger(render_yt_grid(
-                                    raw/255.,1600,trigger_samples=0,border=.09))))
-            np.testing.assert_allclose(actual,expected,atol=2e-6,rtol=0.)
 
 
 if __name__ == "__main__":

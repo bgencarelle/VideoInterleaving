@@ -6481,3 +6481,21 @@ claimed, and direct-output rate selection was tested with a stand-in device.
 
 **Handoff:** where A085 was installed, disable the `vi-scope@` services and run
 `scripts/setup_nginx.sh` again. Closed stages remain closed.
+
+### A087: the page's sound is made by the server
+
+The owner found the page's sound nowhere near real-time video. Recorded from the
+live site in Chromium: with fixed Y-T timing set, one coarse 74 x 55 trace every
+1/30 s; raster whatever mode was chosen; and frozen while the tab was hidden or
+covered, because the page drew the sound itself from an MJPEG feed.
+
+`/scope/sound` now streams finished sweeps (16-bit, X first, 60 a second, 800
+samples at 48 kHz with the trigger marker) from `scope_sweeps.py`, in every mode
+including Y-T. The page only plays them, with a cushion of about 0.1 s; it holds
+the last two sweeps through a gap and skips pairs when behind. The JavaScript
+renderer, `/scope/luma.mjpg` and `tests/test_scope_web.py` are removed. Fixed Y-T
+timing and the border apply to a sound card, no longer to the page's sound.
+
+Recorded in headless Chromium against a local server: 60 changed sweeps a second
+in all modes and in a hidden tab. One listener costs 5% (raster) to 9% (mix) of a
+core and up to 192 kB/s; eight cost 39%. No real scope or slow network was tested.

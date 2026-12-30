@@ -60,7 +60,7 @@ test('web MJPEG drops hidden stream and rejects old status replies',async()=>{
 });
 
 for(const page of ['scope.html']) {
-    test(`${page}: fresh preview/luma on return, no stale retry`,()=>{
+    test(`${page}: fresh preview on return, and the sound plays on while hidden`,()=>{
         const b=browser();
         b.context.LiveImageStream=class {constructor(){throw Error('Scope must use native MJPEG');}};
         b.run(fs.readFileSync(path.join(root,'static/scope_renderer.js'),'utf8'));
@@ -70,26 +70,20 @@ for(const page of ['scope.html']) {
         const end=html.indexOf('\n    startPreview();',start)+'\n    startPreview();'.length;
         assert(start>0&&end>start);
         b.run(html.slice(start,end));
-        const img=b.element('scope-img'),luma=b.element('luma-src');
+        const img=b.element('scope-img');
         assert.match(img.src,/scope\/stream/);
-        b.run('localRunning=true;lumImg.src="old-luma"');
+        b.run('localRunning=true;listening={abort(){throw Error("hiding stopped the sound");}}');
         img.onerror();img.onerror();
         assert.equal(b.timers.size,1,'preview errors accumulated retries');
-        b.run('reconnectLuma("test");reconnectLuma("test")');
-        assert.equal(b.timers.size,2,'luma errors accumulated retries');
-        b.hide();assert.equal(img.src,'');assert.equal(luma.src,'');assert.equal(b.timers.size,0);
-        b.run('startPreview();reconnectLuma("hidden")');
+        b.hide();assert.equal(img.src,'');assert.equal(b.timers.size,0);
+        b.run('startPreview()');
         assert.equal(img.src,'');assert.equal(b.timers.size,0);
         b.show();assert.match(img.src,/scope\/stream/);
-        assert.match(luma.src,/scope\/luma/);
-        assert.notEqual(luma.src,'old-luma');
         assert.equal(b.run('localRunning'),true,'visibility changed audio ownership');
-        b.run('reconnectLuma("test");stopLumaLoop()');
-        assert.equal(b.timers.size,0,'stopping left a pending luma reconnect');
     });
 }
 
-test('scope preview, luma, retries and data retain the public proxy prefix',async()=>{
+test('scope preview, sound and data retain the public proxy prefix',async()=>{
     const html=fs.readFileSync(path.join(root,'templates/scope.html'),'utf8');
     const inline=html.match(/<script>([\s\S]*?)<\/script>/)[1];
     for(const [base,prefix] of [
@@ -111,14 +105,10 @@ test('scope preview, luma, retries and data retain the public proxy prefix',asyn
         };
         assert.equal(upstream(b.element('scope-img').src),'/scope/stream.mjpg',base);
         assert.equal(upstream(fetches[0]),'/data',base);
-        b.run('localRunning=true;resumeLuma()');
-        assert.equal(upstream(b.element('luma-src').src),'/scope/luma.mjpg',base);
-        b.run('reconnectLuma("test")');
-        for(const callback of [...b.timers.values()])callback();
-        assert.equal(upstream(b.element('luma-src').src),'/scope/luma.mjpg',base);
+        b.run('actx={sampleRate:48000}');
+        assert.equal(upstream(b.run('soundUrl()')),'/scope/sound',base);
         b.hide();b.show();
         assert.equal(upstream(b.element('scope-img').src),'/scope/stream.mjpg',base);
-        assert.equal(upstream(b.element('luma-src').src),'/scope/luma.mjpg',base);
         await new Promise(resolve=>setImmediate(resolve));
     }
 });
@@ -155,48 +145,54 @@ test('one scope page shows every mode',async()=>{
     assert.equal(page.mode.parentElement.hidden,true);
 });
 
-test('Y-T sound: one channel, one upright picture per trace, at any rate',()=>{
-    for(const sampleRate of [44100,48000,96000]) {
-        const b=browser(),sent=[];
-        // The feed as the server turns it: rows are the picture's columns from
-        // the left, and along a row is up. Lit: the top left quarter.
-        const w=128,h=96,px=new Uint8ClampedArray(w*h*4);
-        for(let r=0;r<h/2;r++)for(let c=w/2;c<w;c++)px[4*(r*w+c)]=220;
-        b.run(fs.readFileSync(path.join(root,'static/scope_renderer.js'),'utf8'));
-        b.context.modeSel={value:'yt'};b.context.lastData={scope_x_only:false,scope_trigger:false};
-        Object.assign(b.element('luma-src'),{naturalWidth:w,naturalHeight:h});
-        b.element('local-trim').value='0.10';b.element('local-gamma').value='2.2';
-        b.context.test={sampleRate,canvas:{},ctx:{drawImage(){},getImageData:()=>({data:px})},
-            worklet:{port:{postMessage:t=>sent.push(t)}}};
-        b.run('syncLocalOutputMode(lastData)');
-        assert.equal(b.element('local-output-mode').value,'x');
-        assert.match(b.run('lumaUrl()'),/^scope\/luma\.mjpg\?mode=yt&/);
-        b.run('actx=test;lumCanvas=test.canvas;lumCtx=test.ctx;worklet=test.worklet;localRunning=true;renderFromLuma()');
-        const marker=Math.round(sampleRate*250e-6),half=Math.floor(Math.round(sampleRate/30)/2);
-        assert.equal(sent.length,1);assert.equal(sent[0].length,2*(marker+half));
-        for(const sweep of [0,1]) {              // two sweeps, half the columns each
-            const one=[...sent[0]].slice(sweep*(marker+half),(sweep+1)*(marker+half));
-            const picture=one.slice(marker),middle=half/2;
-            const left=picture.slice(20,middle-20),right=picture.slice(middle+20);
-            assert(left.filter(v=>v>-0.02).length>.95*left.length,'top left is not lit');
-            assert(right.every(v=>v<-0.9),'light where the picture is dark');
-            assert(Math.max(...one.slice(0,marker))>Math.max(...picture),'no trigger above the picture');
-        }
-        b.context.modeSel.value='raster';b.run('localRunning=false;syncLocalOutputMode(lastData)');
-        assert.equal(b.element('local-output-mode').value,'xy');
-        assert.doesNotMatch(b.run('lumaUrl()'),/mode=/);
-    }
-});
-
-test('the sound changes picture only between sweeps',()=>{
+function player(channels) {
     const source=fs.readFileSync(path.join(root,'static/scope_renderer.js'),'utf8')
         .match(/const WORKLET_SRC = `([\s\S]*?)`;/)[1];
     let Player;
-    vm.runInNewContext(source,{registerProcessor:(_,c)=>{Player=c;},Math,
-        AudioWorkletProcessor:class{constructor(){this.port={};}}});
-    const player=new Player(),heard=[];
-    const play=()=>{const out=[[new Float32Array(4)]];player.process([],out);heard.push(...out[0][0]);};
-    player.port.onmessage({data:[1,2,3,4,5,6]});play();
-    player.port.onmessage({data:[7,8,9]});play();play();
-    assert.deepEqual(heard,[1,2,3,4,5,6,7,8,9,7,8,9]);
+    const said=[];
+    vm.runInNewContext(source,{registerProcessor:(_,c)=>{Player=c;},Math,sampleRate:48,
+        AudioWorkletProcessor:class{constructor(){this.port={postMessage:m=>said.push(m)};}}});
+    const it=new Player();
+    return {it,said,send:data=>it.port.onmessage({data}),
+        play(n){const out=[Array.from({length:channels},()=>new Float32Array(n))];
+            it.process([],out);return out[0].map(c=>[...c]);}};
+}
+
+test('the player keeps whole sweeps in order, holds the last two, and stays live',()=>{
+    const p=player(2);
+    assert.deepEqual(p.play(2),[[0,0],[0,0]]);
+    for(let i=1;i<=6;i++)p.send([i,-i,i,-i]);            // two samples a sweep
+    assert.deepEqual(p.play(5),[[1,1,2,2,3],[-1,-1,-2,-2,-3]]);
+    assert.deepEqual(p.play(7)[0],[3,4,4,5,5,6,6]);
+    assert.deepEqual(p.play(6)[0],[5,5,6,6,5,5],'a gap repeats both halves of the picture');
+    for(let i=7;i<=10;i++)p.send([i,-i,i,-i]);
+    assert.deepEqual(p.play(4)[0],[7,7,8,8]);
+    for(let i=11;i<=40;i++)p.send([i,-i,i,-i]);          // far behind: skip to now
+    assert(p.play(2)[0][0]>=26);
+    p.play(48);assert(p.said.length>0&&p.said[0].fresh>0);
+    const mono=player(1);for(let i=1;i<=6;i++)mono.send([i,i]);
+    assert.deepEqual(mono.play(4),[[1,1,2,2]]);
+});
+
+test('sound arrives whole however the network cuts it, and follows the mode',async()=>{
+    const b=browser(),got=[],asked=[];
+    const sweeps=new Int16Array(2*2*800).map((_,i)=>i%30000);
+    b.run(fs.readFileSync(path.join(root,'static/scope_renderer.js'),'utf8'));
+    Object.assign(b.context,{AbortController,Uint8Array,Int16Array,encodeURIComponent,Promise,
+        modeSel:{value:'stipple'},test:{port:{postMessage:m=>got.push(m)}}});
+    b.element('local-trim').value='0.10';b.element('local-gamma').value='2.2';b.element('local-output-mode').value='xy';
+    b.context.fetch=async url=>{asked.push(url);const bytes=new Uint8Array(sweeps.buffer);let at=0;
+        return {ok:true,body:{getReader:()=>({read:async()=>{
+            if(at>=bytes.length)return {done:true};
+            const value=bytes.slice(at,at+=777);return {done:false,value};}})}};};
+    b.run('actx={sampleRate:48000};worklet=test;localRunning=true;playSound()');
+    for(let i=0;i<60;i++)await new Promise(resolve=>setImmediate(resolve));
+    assert.match(asked[0],/^scope\/sound\?mode=stipple&rate=48000&trim=0\.10&gamma=2\.2$/);
+    assert.equal(got[0],'restart');assert.equal(got.length,3);
+    assert.equal(got[1].length,1600);
+    assert(Math.abs(got[2][7]-sweeps[1607]/32767)<1e-6);
+    assert.match(b.element('local-status').textContent,/Reconnecting/);
+    b.context.modeSel.value='yt';b.element('local-output-mode').value='x';b.run('playSound()');
+    assert.match(asked.at(-1),/mode=yt&.*&x=1$/);
+    b.run('stopSound()');assert.equal(b.run('listening'),null);
 });

@@ -1582,8 +1582,7 @@ def run_scope(clock_source=None):
     prepared_cache = PreparedImageCache()
 
     from scope_sweeps import Sweeps, fusion_order, warm as warm_sweeps
-    if persistence:
-        warm_sweeps()
+    warm_sweeps()              # web listeners use them whatever the output does
     SWEEP_NAMES = {"r": "raster", "v": "vector", "s": "stochastic"}
     sweeps, sweep_state = Sweeps(), {"turn": 0}
 

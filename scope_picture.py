@@ -15,10 +15,12 @@ import numpy as np
 from numba import njit
 
 from scope_bake import (StippleEmitter, StochasticEmitter, TraceEmitter,
-                        calibrate, composite_luma, prepare_render_grid)
+                        TriangleMixScheduler, calibrate, composite_luma,
+                        prepare_render_grid)
 from scope_live_renderers import LiveVectorEmitter
-from scope_numeric import luma_bytes, scale_float32
-from scope_out import LEVEL, mirror_frame
+from scope_numeric import scale_float32
+from scope_out import LEVEL, Scope, mirror_frame
+from scope_sweeps import SWEEP_HZ, Sweeps, fusion_order, pcm
 
 MODES = ("raster", "vector", "stochastic", "stipple", "fusion", "mix", "yt")
 
@@ -42,6 +44,8 @@ NOMINAL_RATE = 15            # only relates the emitters' clocks to a picture
 
 Tuning = namedtuple("Tuning", "gamma walk_gamma trim edge_gain invert rotation mirror")
 Frame = namedtuple("Frame", "main floating index key tuning at")
+LiveFrame = namedtuple("LiveFrame", "luma key tuning")
+PASS_NAMES = {"v": "vector", "r": "raster", "s": "stochastic"}
 
 
 def frame_luma(frame, raw, yt=False):
@@ -51,6 +55,9 @@ def frame_luma(frame, raw, yt=False):
     left to right and the position along a row is height. ``yt`` turns the
     picture a further quarter clockwise, so that it stands upright there.
     """
+    if isinstance(frame, LiveFrame):            # already turned and mirrored
+        luma = scale_float32(np.asarray(frame.luma, np.float32), 1.0 / 255.0)
+        return np.ascontiguousarray(np.rot90(luma, -1)) if yt else luma
     luma = composite_luma(frame.main, frame.index, frame.floating, frame.index,
                           raw=raw, invert=frame.tuning.invert)
     if luma is not None and frame.tuning.rotation:
@@ -184,6 +191,7 @@ class PictureSource:
         self._wake = wake or threading.Event()
         self._wanted_until = 0.0
         self._frame = None
+        self._tones = {}
 
     def want(self, seconds=3.0):
         asleep = not self.wanted
@@ -208,13 +216,86 @@ class PictureSource:
     def picture(self, mode, tuning):
         return ModePicture(mode, *self.libraries, tuning)
 
-    def luma(self, frame, yt=False):
-        """uint8 brightness for the browser's own renderer."""
-        luma = frame_luma(frame, raw=False, yt=yt)
-        if luma is None:
+    def tones(self, tuning, trim, turned):
+        """(grid, levels) shared by the whole library, so nothing pumps."""
+        key = (trim, tuning.invert)
+        if key not in self._tones:
+            self._tones[key] = calibrate(*self.libraries, 12_800, trim=trim,
+                                         invert=tuning.invert) or {}
+        found = self._tones[key]
+        grid = (found["grid_rows"], found["grid_cols"]) if found else None
+        return (grid[::-1] if grid and turned else grid), found.get("levels")
+
+
+class OutputPictures:
+    """The same for live images: the brightness the output last drew."""
+
+    mode = "raster"
+    tuning = Tuning(2.2, 2.0, 0.02, 0.0, False, 0, False)
+
+    def want(self, seconds=3.0):
+        Scope.want_tap(seconds)
+
+    def frame(self):
+        key, luma = Scope.read_luma()
+        return None if luma is None else LiveFrame(luma, key, self.tuning)
+
+    def tones(self, tuning, trim, turned):
+        return None, None
+
+
+class Sound:
+    """One listener's sound: 60 finished sweeps a second, in any mode.
+
+    The page only plays these. Each sweep is of the picture showing when it is
+    made, so the sound is as live as the clock that chooses the pictures.
+    """
+
+    def __init__(self, source, mode, rate=48_000, channels=2, gamma=2.2,
+                 trim=0.1, marker=None):
+        self.source, self.mode = source, mode
+        self.samples = rate // SWEEP_HZ
+        self.channels, self.gamma, self.trim = channels, gamma, trim
+        self.marker = np.empty((0, 2), np.float32) if marker is None else marker
+        self.sweeps, self.turn = Sweeps(), 0
+        self.mix = TriangleMixScheduler() if mode == "mix" else None
+        self.frame = None
+
+    def _component(self):
+        if self.mix is not None:
+            return self.mix.next_mode()
+        if self.mode == "fusion":
+            order = fusion_order("vrs")
+            return PASS_NAMES[order[self.turn % len(order)]]
+        return self.mode
+
+    def sweep(self):
+        """The next sweep as 16-bit samples, or None before any picture."""
+        self.source.want(3.0)
+        self.frame = frame = self.source.frame() or self.frame
+        if frame is None:
             return None
-        luma = luma_bytes(np.asarray(luma, dtype=np.float32))
-        return np.ascontiguousarray(luma[:, ::-1]) if frame.tuning.mirror and not yt else luma
+        name = self._component()
+        self.turn += 1
+        toned, yt = name in ("raster", "yt"), name == "yt"
+        tuning = frame.tuning
+        luma = frame_luma(frame, raw=not toned, yt=yt)
+        points = None
+        count = self.samples - len(self.marker)
+        if luma is not None:
+            trim = self.trim if toned else tuning.trim
+            grid, levels = self.source.tones(
+                tuning, trim, bool(tuning.rotation % 180) != yt)
+            points = self.sweeps.emit(
+                name, luma, count, SWEEP_HZ, key=(frame.key, tuning),
+                gamma=self.gamma if toned else tuning.walk_gamma, trim=trim,
+                edge_gain=tuning.edge_gain, grid=grid, levels=levels)
+        if points is None:
+            points = np.zeros((count, 2), np.float32)       # an empty picture
+        elif not yt:
+            points = mirror_frame(points, tuning.mirror)
+        return pcm(self.marker, np.ascontiguousarray(points, dtype=np.float32),
+                   self.channels)
 
 
 current = None       # set by the display loop when it draws from a bake

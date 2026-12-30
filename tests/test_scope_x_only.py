@@ -11,7 +11,6 @@ import numpy as np
 import scope_out
 from scope_out import (Scope, beam_is_parked, parse_channel_pair,
                        required_output_channels)
-from tests.test_scope_web import _extract_fn
 
 
 class XOnlyNativeOutputTests(unittest.TestCase):
@@ -140,46 +139,6 @@ class XOnlyNativeOutputTests(unittest.TestCase):
 
         with patch.object(scope_out, "sd", FakeAudio):
             self.assertEqual(scope_out.choose_device(min_channels=19), 1)
-
-
-@unittest.skipUnless(shutil.which("node"), "Node is needed for browser parity")
-class XOnlyBrowserOutputTests(unittest.TestCase):
-    def test_browser_reduces_interleaved_xy_to_the_x_channel(self):
-        page = (Path(__file__).resolve().parents[1] / "static" /
-                "scope_renderer.js").read_text()
-        helper = _extract_fn(page, "xOnlyTrace")
-        script = helper + "\n" + (
-            "const x=xOnlyTrace(new Float32Array([1,10,2,20,-3,30]));"
-            "process.stdout.write(JSON.stringify(Array.from(x)));"
-        )
-        result = subprocess.run(["node", "-e", script], check=True,
-                                capture_output=True, text=True)
-        self.assertEqual(result.stdout, "[1,2,-3]")
-
-    def test_audio_worklet_accepts_mono_and_stereo_buffers(self):
-        page = (Path(__file__).resolve().parents[1] / "static" /
-                "scope_renderer.js").read_text()
-        source = re.search(r"const WORKLET_SRC = `([\s\S]*?)`;", page).group(1)
-        script = """
-          class AudioWorkletProcessor { constructor(){ this.port = {}; } }
-          let Processor;
-          function registerProcessor(_name, klass){ Processor = klass; }
-        """ + source + """
-          const mono = new Processor();
-          mono.buf = new Float32Array([3,-2,7]);
-          const m = [[new Float32Array(4)]];
-          mono.process([], m);
-          const stereo = new Processor();
-          stereo.buf = new Float32Array([1,10,2,20]);
-          const s = [[new Float32Array(3),new Float32Array(3)]];
-          stereo.process([], s);
-          process.stdout.write(JSON.stringify({mono:Array.from(m[0][0]),
-            left:Array.from(s[0][0]),right:Array.from(s[0][1])}));
-        """
-        result = subprocess.run(["node", "-e", script], check=True,
-                                capture_output=True, text=True)
-        self.assertEqual(result.stdout,
-                         '{"mono":[3,-2,7,3],"left":[1,2,1],"right":[10,20,10]}')
 
 
 if __name__ == "__main__":

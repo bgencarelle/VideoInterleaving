@@ -601,7 +601,7 @@ ${CUSTOM_DIRECTIVES:-}
     location = /monitor { return 301 /monitor/; }
 
     # /scope MUST redirect to /scope/. The page fetches "data" and
-    # "scope/luma.mjpg" relatively, so without the slash the browser resolves
+    # "scope/sound" relatively, so without the slash the browser resolves
     # them against / and they land on the STREAM server, which serves the
     # template happily and has no scope data behind it.
     location = /scope { return 301 /scope/; }
@@ -665,12 +665,12 @@ ${CUSTOM_DIRECTIVES:-}
         proxy_read_timeout 3600s;
     }
 
-    # --- Scope (XY audio, browser-rendered) ---
+    # --- Scope (XY audio, played by the browser) ---
     # Trailing slash on proxy_pass strips the prefix:
     #   /scope/data              -> 8890/data
-    #   /scope/scope/luma.mjpg   -> 8890/scope/luma.mjpg
-    # proxy_buffering off is not optional: the preview and the luminance feed
-    # are both infinite multipart responses, and a buffering proxy waits for
+    #   /scope/scope/sound       -> 8890/scope/sound
+    # proxy_buffering off is not optional: the preview and the sound
+    # are both endless responses, and a buffering proxy waits for
     # an end that never comes, hanging with nothing in any log.
     # The PAGE itself lives at /scope on the backend, not at the backend's
     # root. Without this exact-match block /scope/ maps to 8890/ and serves

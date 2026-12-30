@@ -243,14 +243,68 @@ def fusion_order(components):
     return [c for other in others for c in ("r", other)]
 
 
+@njit(cache=True, nogil=True, fastmath=False)
+def _yt_sweep(light, samples, fields, field, backwards, shift, top):
+    """One screen of every ``fields``-th picture column for a Y-T scope.
+
+    ``light`` has the picture's columns as rows, left to right in time, and
+    height along each. Every column gets equal time. A later field starts half
+    a slot later, where its columns belong between the first field's.
+    """
+    rows, cols = light.shape
+    out = np.empty((samples, 2), np.float32)
+    for i in range(samples):
+        out[i, 0] = -0.936                      # below the picture
+        out[i, 1] = 0.9 * (2.0 * (i + 0.5) / samples - 1.0)
+    step = samples / (rows + fields - 1)
+    slot = fields * step
+    for r in range(field, rows, fields):
+        total = 0.0
+        for c in range(cols):
+            total += light[r, c]
+        if total <= 0.0:
+            continue
+        begin = int(r * step + 0.5)
+        end = min(samples, int(r * step + slot + 0.5))
+        down = (((r - field) // fields) % 2 == 1) != backwards
+        cell, before = 0, 0.0
+        for k in range(end - begin):
+            target = min(0.999999, (k + shift) / slot) * total
+            while cell < cols - 1 and before + light[r, cell] <= target:
+                before += light[r, cell]
+                cell += 1
+            part = min(1.0, (target - before) / max(1e-12, light[r, cell]))
+            i = end - 1 - k if down else begin + k
+            out[i, 0] = top * (2.0 * (cell + part) / cols - 1.0)
+    return out
+
+
+@njit(cache=True, nogil=True, fastmath=False)
+def pcm(marker, points, channels):
+    """The trigger marker and one sweep as 16-bit samples, X first."""
+    first = len(marker)
+    out = np.empty((first + len(points), channels), np.int16)
+    for i in range(len(out)):
+        for c in range(channels):
+            if i < first:
+                value = min(1.0, max(-1.0, marker[i, c]))
+            elif c == 0:                        # below the trigger level
+                value = min(0.9, max(-0.98, points[i - first, 0]))
+            else:
+                value = min(1.0, max(-1.0, points[i - first, 1]))
+            out[i, c] = int(round(value * 32767.0))
+    return out
+
+
 def warm():
     """Compile everything before the sound starts; compiling stalls it."""
     luma = np.array([[c / 23 for c in range(24)]] * 32, dtype=np.float32)
     for picture in (luma, luma.astype(np.float64)):
         sweeps = Sweeps()
-        for mode in ("raster", "vector", "stochastic", "stipple"):
+        for mode in ("raster", "vector", "stochastic", "stipple", "yt"):
             for _ in range(2):
-                sweeps.emit(mode, picture, 64, SWEEP_HZ, key=0, dots=16)
+                sweep = sweeps.emit(mode, picture, 64, SWEEP_HZ, key=0, dots=16)
+    pcm(sweep[:4], sweep, 2)
 
 
 class Sweeps:
@@ -262,7 +316,7 @@ class Sweeps:
 
     def reset(self):
         self._count = {}
-        self._picture = None
+        self._key = None
         self._made = {}
         self._seen = None
         self._drawn = None          # the raster's light, on its own grid
@@ -276,30 +330,33 @@ class Sweeps:
         ``key`` names the picture and its settings: what is worked out from
         them once is kept until it changes.
         """
-        key = (key, trim, edge_gain, grid, levels, luma.shape)
-        if key != self._picture:
-            self._picture, self._made = key, {}
+        self._key = (key, trim, edge_gain, grid, levels, luma.shape)
         turn = self._count.get(mode, 0)
         self._count[mode] = (turn + 1) % 1_000_000
         shift = (turn * GOLDEN) % 1.0
         rows, cols = luma.shape
         if mode == "vector":
             return self._vector(luma, samples, shift, trim)
-        if mode == "raster":
-            made = self._once(("raster", gamma), lambda: _tones(
+        if mode in ("raster", "yt"):
+            made = self._once((mode, gamma), lambda: _tones(
                 np.ascontiguousarray(prepare_render_grid(
                     luma, 12_800, trim=trim, levels=levels,
                     grid_rows=grid[0] if grid else None,
-                    grid_cols=grid[1] if grid else None)[0], dtype=np.float64),
+                    grid_cols=grid[1] if grid else None,
+                    yt_fixed=mode == "yt")[0], dtype=np.float64),
                 float(gamma), max(0.0, float(trim))))
+            fields = min(4, max(1, round(sweep_hz / 30.0)))
+            field = FIELD_ORDER[fields][turn % fields]
+            backwards = bool(turn // fields % 2)
+            if mode == "yt":
+                return _yt_sweep(made, samples, fields, field, backwards,
+                                 shift, LEVEL * min(1.0, cols / rows))
             if self._drawn is None or self._drawn.shape != made.shape:
                 self._drawn = np.zeros(made.shape)
-            fields = min(4, max(1, round(sweep_hz / 30.0)))
             points = _raster_sweep(
                 _missing_light(made, self._drawn, samples,
                                math.exp(-1.0 / (sweep_hz * MEMORY_SECONDS))),
-                samples, fields, FIELD_ORDER[fields][turn % fields],
-                bool(turn // fields % 2), shift)
+                samples, fields, field, backwards, shift)
             _remember(points, self._drawn)
             rows, cols = made.shape
         else:
@@ -322,9 +379,9 @@ class Sweeps:
         return _to_beam(points, rows, cols, LEVEL)
 
     def _once(self, name, make):
-        if name not in self._made:
-            self._made[name] = make()
-        return self._made[name]
+        if self._made.get(name, (None,))[0] != self._key:
+            self._made[name] = (self._key, make())
+        return self._made[name][1]
 
     @staticmethod
     def _light(luma, gamma, trim, edge_gain):
