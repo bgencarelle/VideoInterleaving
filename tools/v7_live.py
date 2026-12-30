@@ -5185,6 +5185,7 @@ def _run_receive_session(args, fold, mono_wire=None, adaptive_profile=None,
                         pixel_shapes=result.diag.get('pixel_shapes'),
                         luma_room=result.diag.get('luma_room'),
                         finished=result.diag.get('finished_pixels', False),
+                        ratio=result.diag.get('picture_ratio'),
                         capture_end=picture_end, due=due)
                     shown_times.append(time.monotonic())
                     if args.headless and passthrough is not None:

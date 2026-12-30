@@ -100,9 +100,10 @@ const COUNT: Eight = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0];
 impl Near<'_> {
     fn place(&self, k: usize) -> usize { (self.from + k) << self.shift }
     /// Weights of those from `k` on. `less`: taken from the exponents.
+    /// Things past the last count as 0, but may be nearer than any that counts: held down, or infinity x 0 comes of it.
     #[inline(always)]
     fn weights(&self, k: usize, less: &Eight) -> Eight {
-        let mut x = [0f32; W]; for j in 0..W { let d = self.c - (k as f32 + COUNT[j]); x[j] = self.least - d * d * self.h - less[j]; }
+        let mut x = [0f32; W]; for j in 0..W { let d = self.c - (k as f32 + COUNT[j]); x[j] = (self.least - d * d * self.h - less[j]).min(60.0); }
         let e = fast::exp(&x); let (often, keep) = (eight(&self.table.often, self.from + k), eight(self.count, NEAR - self.n + k)); std::array::from_fn(|j| e[j] * often[j] * keep[j])
     }
     #[inline(always)]

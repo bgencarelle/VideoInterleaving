@@ -5,9 +5,9 @@ use crate::format::*;
 const MARK: f32 = 0.55;
 
 /// the body's level (mean square root)
-const LOUD: f32 = 0.2;
+const LOUD: f32 = 0.26;
 /// Peaks above this would clip somewhere on the way.
-const PEAK: f32 = 0.7;
+const PEAK: f32 = 0.89;
 /// Tones above the picture's, 18.2 to 21 kHz, which nobody reads: what goes into them only lowers peaks.
 const SPARE: std::ops::Range<usize> = 97..113;
 /// Take single peaks down with the spare tones, instead of turning the whole packet down. The picture's own tones

@@ -45,10 +45,24 @@ fn shrink(len: usize, span: f64, out: usize) -> Weights {
         let w: Vec<f64> = (a..b).map(|j| cubic(((j as f64 + 0.5 - mid) / wide).abs())).collect(); let n: f64 = w.iter().sum();
         (a, w.iter().map(|x| (x / n) as f32).collect()) }).collect()
 }
+/// Shrinking weights for colour: those whose result, enlarged again the way both ends do it (Catmull-Rom's cubic), comes nearest
+/// to the source (least squares). Colour goes at half size, and most of what it loses it loses there.
+fn matched(len: usize, span: f64, out: usize) -> Weights {
+    let step = span / out as f64; let at = |j: usize| { let p = ((j as f64 + 0.5) / step - 0.5).min(out as f64 - 0.5); let b = p.floor(); let f = p - b; let (g, k) = (f * f, f * f * f);
+        ([-1isize, 0, 1, 2].map(|i| (b as isize + i).clamp(0, out as isize - 1) as usize), [-0.5 * f + g - 0.5 * k, 1.0 - 2.5 * g + 1.5 * k, 0.5 * f + 2.0 * g - 1.5 * k, -0.5 * g + 0.5 * k]) };
+    let mut g = vec![vec![0f64; out]; out]; let mut a = vec![vec![0f64; len]; out];
+    for j in 0..len { let (i, q) = at(j); for x in 0..4 { a[i[x]][j] += q[x]; for y in 0..4 { g[i[x]][i[y]] += q[x] * q[y]; } } }
+    // Gauss-Jordan; g is near a band and well behaved
+    for i in 0..out { let d = 1.0 / g[i][i]; for x in g[i].iter_mut().chain(a[i].iter_mut()) { *x *= d; }
+        for r in 0..out { if r == i { continue; } let f = g[r][i]; if f.abs() < 1e-9 { continue; } let (gi, ai) = (g[i].clone(), a[i].clone()); for (x, y) in g[r].iter_mut().zip(&gi) { *x -= f * y; } for (x, y) in a[r].iter_mut().zip(&ai) { *x -= f * y; } } }
+    // half of it only: all of it takes too many bytes away from the brightness
+    { let mix = 0.5; for (w, (from, old)) in a.iter_mut().zip(shrink(len, span, out)) { for x in w.iter_mut() { *x *= mix; } for (k, x) in old.iter().enumerate() { w[from + k] += (1.0 - mix) * *x as f64; } } }
+    a.iter().map(|w| { let least = 0.004 * w.iter().fold(0f64, |m, x| m.max(x.abs())); let from = w.iter().position(|x| x.abs() > least).unwrap(); let to = w.iter().rposition(|x| x.abs() > least).unwrap() + 1; let n: f64 = w[from..to].iter().sum(); (from, w[from..to].iter().map(|x| (x / n) as f32).collect()) }).collect()
+}
 /// The same, kept from the last few sizes: every picture of a film asks for the same ones.
-fn weights(len: usize, span: f64, out: usize) -> Arc<Weights> {
-    type Key = (usize, u64, usize); static KEPT: Mutex<Vec<(Key, Arc<Weights>)>> = Mutex::new(vec![]); let key = (len, span.to_bits(), out); let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(k) = kept.iter().find(|k| k.0 == key) { return k.1.clone(); } let w = Arc::new(shrink(len, span, out)); if kept.len() >= 64 { kept.remove(0); } kept.push((key, w.clone())); w
+fn weights(len: usize, span: f64, out: usize, colour: bool) -> Arc<Weights> {
+    type Key = (usize, u64, usize, bool); static KEPT: Mutex<Vec<(Key, Arc<Weights>)>> = Mutex::new(vec![]); let colour = colour && span > 1.2 * out as f64; let key = (len, span.to_bits(), out, colour); let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(k) = kept.iter().find(|k| k.0 == key) { return k.1.clone(); } let w = Arc::new(if colour { matched(len, span, out) } else { shrink(len, span, out) }); if kept.len() >= 64 { kept.remove(0); } kept.push((key, w.clone())); w
 }
 fn resize(a: &[f32], w: usize, down: &Weights, across: &Weights, out: &mut [f32]) {
     const ROWS: usize = 8; let wide = w.next_multiple_of(PIECE); let mut row = vec![0f32; ROWS * wide]; let mut side = vec![[0f32; ROWS]; w];
@@ -73,7 +87,7 @@ impl Source {
     }
     /// One plane at a size, -1..1.
     pub fn plane(&self, p: usize, h: usize, w: usize) -> Vec<f32> {
-        let r = &self.rough; let mut t = vec![0f32; h * w]; resize(&r.c[p], r.w, &weights(r.h, r.high, h), &weights(r.w, r.wide, w), &mut t); for x in t.iter_mut() { *x = x.clamp(0.0, 255.0) / 127.5 - 1.0; } t
+        let r = &self.rough; let mut t = vec![0f32; h * w]; resize(&r.c[p], r.w, &weights(r.h, r.high, h, p > 0), &weights(r.w, r.wide, w, p > 0), &mut t); for x in t.iter_mut() { *x = x.clamp(0.0, 255.0) / 127.5 - 1.0; } t
     }
 }
 /// Brightness is coded at this share of its range, so that colour gets a finer step than brightness: at an

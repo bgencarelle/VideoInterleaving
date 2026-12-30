@@ -1468,7 +1468,8 @@ def run(frame_source, status_source, aspect_ratios, fullscreen=False,
                     if window_size[1] else 0)
             else:
                 toolbar_hits = {}
-            ratio = (aspect_ratios[frame.aspect & 7]
+            ratio = (getattr(frame, 'ratio', None) or
+                     aspect_ratios[frame.aspect & 7]
                      if frame is not None else 4/3)
             panel_height = (round(fb_size[1]*.36)
                             if details_visible and overlay is not None else 0)

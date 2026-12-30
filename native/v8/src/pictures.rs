@@ -1,6 +1,7 @@
 //! The picture, in three parts that all belong to the same packet: a small AV1 picture (the base), the numbers of the
 //! map on top of it (detail.rs), and one more AV1 picture that starts from the two and holds the finest detail.
 use crate::av1::{Decoder, Encoder, Planes, Role};
+use crate::fill;
 use crate::detail::{self, Map, Touches};
 use crate::format::{openings, size, BASE, FINEST, KINDS, MAP, PLANS, ROOM};
 use crate::picture::Source;
@@ -110,7 +111,13 @@ impl Compressor {
         let hurry = late(0.7); if hurry && !keep { return Ok(o); }
         let known: Vec<_> = o.steps.iter().map(|&m| detail::sure(m)).collect(); let shown = detail::picture(&map, &big, &known).0; if hurry { o.shown = Some(shown); return Ok(o); } let s = self.stage(plan, FINEST)?; let from = enlarged(&shown, s.size);
         let full = src.planes(s.size);
-        if let Some((_, f)) = s.fit(&full, Some(&from), &|| late(1.0), &mut o.tries) { if let Some(done) = self.plans[plan].decoders.picture(self.aspect, plan, FINEST, &f, Some(&shown)) { let t = Touches::new(&done, plan); o.touches = t.take(&full, &done); if keep { let mut done = done; t.put(&mut done, &o.touches); o.shown = Some(done); } } o.finest = f; } if keep && o.shown.is_none() { o.shown = Some(shown); } Ok(o)
+        if let Some((q, mut f)) = s.fit(&full, Some(&from), &|| late(1.0), &mut o.tries) { if let Some(mut done) = self.plans[plan].decoders.picture(self.aspect, plan, FINEST, &f, Some(&shown)) {
+            if q > 1 && f.len() * 100 < ROOM[FINEST] * 96 && !late(0.7) {
+                let fill = fill::Fill::new(&full, &from); let mut whole = 1.34 * f.len() as f32; let (mut lo, mut hi) = (0, fill.blocks()); let mut got: Option<Vec<u8>> = None; let mut goal = 0.97;
+                for _ in 0..3 { if late(0.9) || lo > hi { break; } let m = fill.leave(goal * ROOM[FINEST] as f32 / whole).clamp(lo, hi); let s = self.stage(plan, FINEST)?; let r = s.encoder.frame(&fill.held(m), q - 1, Some(&from)).ok_or("no picture")?; o.tries += 1;
+                    let kept = goal * ROOM[FINEST] as f32 / whole; whole = r.len() as f32 / kept.min(1.0); if r.len() <= s.room && r.last() != Some(&0) { let near = r.len() * 100 >= s.room * 94 || m == 0; if got.as_ref().map_or(true, |g| r.len() > g.len()) { got = Some(r); } if near { break; } hi = m.saturating_sub(1); } else { lo = m + 1; goal -= 0.01; } }
+                if let Some(r) = got { if let Some(d) = self.plans[plan].decoders.picture(self.aspect, plan, FINEST, &r, Some(&shown)) { if fill.shows(&d).iter().sum::<f32>() < fill.shows(&done).iter().sum::<f32>() { done = d; f = r; } } } }
+            let t = Touches::new(&done, plan); o.touches = t.take(&full, &done); if keep { let mut done = done; t.put(&mut done, &o.touches); o.shown = Some(done); } } o.finest = f; } if keep && o.shown.is_none() { o.shown = Some(shown); } Ok(o)
     }
     /// For learn_detail.py: the squares of the numbers a picture of this plan would have to send.
     pub fn count(&mut self, src: &Source, plan: usize, sums: &mut [f64], n: &mut [f64]) -> Option<()> {

@@ -3213,8 +3213,9 @@ class ReceiverGui:
 
                 picture_viewport = None
                 if self.current_frame is not None:
-                    aspect = self.v7_live.P.V7_ASPECT_RATIOS[
-                        self.current_frame.aspect & 7]
+                    aspect = (getattr(self.current_frame, 'ratio', None) or
+                              self.v7_live.P.V7_ASPECT_RATIOS[
+                                  self.current_frame.aspect & 7])
                     if self.image_only:
                         self._fit_window_to_picture(aspect)
                         picture_viewport = _image_only_viewport(

@@ -30,6 +30,8 @@ class DisplayFrame:
     # The values are finished pixels (V8's sharp picture), not a decoded spectrum: they are
     # only enlarged for display. V7's reconstruction would add ripples.
     finished: bool = False
+    # Exact width over height when it is not one of the aspect codes' (V8).
+    ratio: object = None
 
 
 class LatestFrame:
@@ -50,7 +52,7 @@ class LatestFrame:
             self._notifier = notifier
 
     def publish(self, values, shapes, aspect=0, pixel_shapes=None, luma_room=None,
-                capture_end=None, finished=False, due=None):
+                capture_end=None, finished=False, due=None, ratio=None):
         """Publish a frame reference and discard any older unpublished frame."""
         now = time.monotonic()
         with self._lock:
@@ -58,7 +60,7 @@ class LatestFrame:
             frame = DisplayFrame(values, shapes, int(aspect),
                                  self._generation, now,
                                  pixel_shapes, luma_room, capture_end,
-                                 bool(finished))
+                                 bool(finished), ratio)
             if due is not None and due > now:
                 self._waiting.append((due, frame))
                 if self._releaser is None:

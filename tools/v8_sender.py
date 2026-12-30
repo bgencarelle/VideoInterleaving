@@ -46,14 +46,19 @@ def _refuse(args):
             raise ValueError(f'{text} does not apply to V8')
 
 
-def _picture(planes):
+def _picture(planes, ratio=None):
     """Brightness and half-size colour as the receiver's "Exact pixels" shows
     them: each value a square, nothing smoothed. Marked, so that the preview
-    keeps it that way."""
+    keeps it that way. ``ratio``: the shape it is shown in, when the pixels'
+    grid has another one; its pixels are then not quite square."""
     planes = [Image.fromarray(plane) for plane in planes]
     image = Image.merge('YCbCr', [
         plane.resize(planes[0].size, Image.Resampling.NEAREST)
         for plane in planes]).convert('RGB')
+    if ratio is not None:
+        cols, rows = image.size
+        image = image.resize((round(4*rows*ratio), 4*rows),
+                             Image.Resampling.NEAREST)
     image.info['exact'] = '1'
     return image
 
@@ -88,6 +93,7 @@ def build(args, live):
     lock = threading.Lock()                  # the producer; warm-up before it
     previewing = threading.Event()
     sent = {}                                # packet number: its picture
+    looping = threading.Event()              # packets carry a loop: no room for a shape
     tone_controls = live.LiveToneControls(args.brightness, args.gamma)
     registry = live.K.open_registry(())
     kernel_controls = live.LiveKernelControls(registry, live.K.REFERENCE, {})
@@ -104,7 +110,15 @@ def build(args, live):
             size = (getattr(frame, 'source_size', None) or
                     live._frame_size(frame))
             aspect = P.aspect_wire_code(size)
+            # Eight shapes have a code. Any other picture is sent stretched to
+            # the nearest one, and its true shape along with it.
+            ratio = size[0]/size[1]
+            if abs(ratio/P.V7_ASPECT_RATIOS[aspect & 7]-1) < .005:
+                ratio = None
+            elif looping.is_set():
+                frame, ratio = live._fit_to_aspect(frame, aspect), None
         else:
+            ratio = None
             frame = live._fit_to_aspect(frame, fit_aspect)
             aspect = fit_aspect | P.ASPECT_SCREEN
         rgb = getattr(frame, 'rgb', frame)
@@ -112,10 +126,11 @@ def build(args, live):
             rgb = rgb.convert('RGB')
         rgb = np.ascontiguousarray(np.asarray(rgb, np.uint8))
         value = v8.Source(rgb, aspect, float(brightness), float(gamma))
+        value.ratio = ratio
         if return_resized:
             sender.keep_shown()
             previewing.set()
-            return value, aspect, _picture(value.planes())
+            return value, aspect, _picture(value.planes(), ratio)
         return value, aspect
 
     def wire_audio(values, aspects, counter, source_indices, deferred_gains=None):
@@ -124,15 +139,18 @@ def build(args, live):
         for offset, (value, aspect, index) in enumerate(
                 zip(values, aspects, source_indices)):
             loop, direction = stamps.get(int(index)) or (None, 1)
+            (looping.set if loop is not None else looping.clear)()
             details = v8.pack_details(aspect, index, loop, direction,
-                                      turn=counter+offset)
+                                      turn=counter+offset,
+                                      ratio=getattr(value, 'ratio', None))
             with lock:
                 packets.append(wire.stereo(sender.send(
                     value, details)))
                 if previewing.is_set():
                     planes = sender.shown()
                     if planes is not None:
-                        sent[counter+offset] = _picture(planes)
+                        sent[counter+offset] = _picture(
+                            planes, getattr(value, 'ratio', None))
                         while len(sent) > 64:       # nobody took them
                             sent.pop(next(iter(sent)))
         return np.concatenate(packets)

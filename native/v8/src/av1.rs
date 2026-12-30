@@ -67,7 +67,7 @@ impl Encoder {
     /// One picture at quality step q (0 best .. 63). With a reference it carries only what is missing from it.
     pub fn frame(&mut self, a: &Planes, q: i32, from: Option<&Planes>) -> Option<Vec<u8>> {
         if let Some(r) = from { if unsafe { v8_enc_reference(self.p, r.plane(0).as_ptr(), r.plane(1).as_ptr(), r.plane(2).as_ptr()) } != 0 { return None; } }
-        self.raw(a, q, if from.is_some() { 2 } else { 0 }).map(|x| x.1)
+        self.raw(a, q, if from.is_some() { 2 } else { 0 }).map(|x| crate::heads::short(&x.1, from.is_some()))
     }
 }
 impl Drop for Encoder { fn drop(&mut self) { unsafe { v8_enc_close(self.p) } } }
@@ -85,7 +85,7 @@ impl Decoder {
         if unsafe { v8_dec_frame(self.p, b.as_ptr(), b.len() as c_int, self.w as c_int, self.h as c_int, o.data.as_mut_ptr()) } == 0 { Some(o) } else { None }
     }
     pub fn frame(&mut self, f: &[u8], from: Option<&Planes>) -> Option<Planes> {
-        if f.len() < 2 { return None; }
+        let f = &crate::heads::long(f, from.is_some())[..]; if f.len() < 2 { return None; }
         match from {
             Some(r) => { if unsafe { v8_dec_reference(self.p, self.w as c_int, self.h as c_int, r.plane(0).as_ptr(), r.plane(1).as_ptr(), r.plane(2).as_ptr()) } != 0 { return None; } self.run(&whole(f, &[])) }
             None => { let seq = self.seq.clone(); self.run(&whole(f, &seq)) }

@@ -188,6 +188,7 @@ class V8PacketReader:
                     signal_db=picture.signal_db, source_index=details.source_index,
                     aspect_code=details.aspect_code,
                     aspect_screen=details.screen_aspect,
+                    picture_ratio=details.ratio,
                     direction=details.direction, loop=self._loop(details),
                     display_grids=picture.shapes, v8_detail=round(picture.detail+picture.finest, 2),
                     finished_pixels=True)

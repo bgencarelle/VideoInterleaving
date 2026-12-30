@@ -24,9 +24,9 @@ pub const META: usize = 5;
 pub const GRIDS: usize = 2;
 pub const SPAN: [(usize, usize); GRIDS] = [(0, 2), (7, 12)];
 /// Bytes in each, its two check bytes included.
-pub const GRID_BYTES: [usize; GRIDS] = [297, 722];
+pub const GRID_BYTES: [usize; GRIDS] = [297, 782];
 /// Bytes of picture in each: the base, and the finest detail.
-pub const ROOM: [usize; GRIDS] = [295, 720];
+pub const ROOM: [usize; GRIDS] = [295, 780];
 
 /// Turn of every tone cell, the filtered header, and the AV1 openings (see `openings`); made by make_tables.
 static TABLES: &[u8] = include_bytes!("tables.bin");

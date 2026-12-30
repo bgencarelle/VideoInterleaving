@@ -228,9 +228,9 @@ class ScenarioTests(unittest.TestCase):
     def test_a_packet_only_the_decoder_finds_is_cut(self):
         audio, _ = scene((3, 's', 'M'))
         at = int(2*RATE)
-        # Noise hides it from the audio check, at a level that is no leakage.
+        # Noise hides it from the audio check, as loud as a packet: no leakage.
         audio[at:at+PACKET, 0] += np.random.default_rng(3).normal(
-            0, .18, PACKET).astype(np.float32)
+            0, float(np.sqrt(np.mean(MODEM**2))), PACKET).astype(np.float32)
         player = Player(audio, reports=[(0, at, at+PACKET)])
         self.assertTrue(np.all(player.played[at:at+PACKET] == 0))
         self.assertGreater(sound_share(player, audio, 1, 1.99, 0), .99)

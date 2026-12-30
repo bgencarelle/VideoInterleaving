@@ -12,7 +12,7 @@ pub mod echo;
 pub mod fast;
 mod fft;
 mod find;
-mod grids;
+mod heads; mod fill; mod grids;
 pub mod layout;
 pub mod picture;
 pub mod pictures;
@@ -25,7 +25,7 @@ use picture::Source;
 use pictures::{Compressor, Restorer};
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, from_raw_parts_mut}, time::Instant};
 
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 11;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 

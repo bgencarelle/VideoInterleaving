@@ -311,6 +311,7 @@ impl Rx {
     /// mark gives other guesses, the speed may change along the packet, and the pilots say which guess is
     /// right. When none is, there may be a second, stronger copy of the packet in the sound (an echo, a chorus).
     pub fn packet(&mut self, l: &Layout, a: &[f64], start: f64, scale: f64, looks: usize) -> Option<Packet> {
+        self.gap.fill(false); self.share = [0.0; SY]; self.patch.fill(0.0); self.followed.fill(0.0); self.guessed = false; self.bend.reset();
         let mut up = polarity(a, start, scale); let mut best: Option<Guess> = None; let marks = end_marks(a, start, scale, up); self.guesses(a, start, scale, up, &marks, &mut best);
         // the header tells which way up the sound is, but it may be damaged or missing
         if best.as_ref().map_or(true, |b| b.good < DOUBTFUL) { let mut other = None; let marks = end_marks(a, start, scale, -up); self.guesses(a, start, scale, -up, &marks, &mut other); if other.as_ref().map_or(0.0, |b| b.good) > best.as_ref().map_or(0.0, |b| b.good) { best = other; up = -up; } }

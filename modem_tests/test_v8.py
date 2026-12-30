@@ -104,6 +104,35 @@ class PacketTests(unittest.TestCase):
                             for receiver in (None, used))
             np.testing.assert_array_equal(alone.values, among.values)
 
+    def test_values_beyond_their_step_are_no_accident(self):
+        """Clean sound with nothing above 12 kHz: near the edge some values
+        lie outside the step they must be in. That once lost the picture."""
+        from scipy.signal import butter, sosfiltfilt
+        lower = butter(6, 12000, fs=RATE, output='sos')
+        receiver = v8.Receiver()
+        for index, packet in enumerate(self.packets):
+            before, after = self.packets[index-1], self.packets[index-2]
+            heard = sosfiltfilt(lower, np.concatenate(
+                [before[-700:], packet, after[:900]]))
+            self.assertIsNotNone(receiver.picture(heard, 700, 1.0), index)
+
+    def test_damage_to_one_packet_does_not_reach_the_next(self):
+        """What a receiver worked out about a hole, an echo or a bend is
+        forgotten with the packet it was in."""
+        rng, used = np.random.default_rng(8), v8.Receiver()
+        for turn in range(12):
+            packet = self._wiped(self.packets[turn % 6], (.1, .3, 0)[turn % 3],
+                                 turn)
+            if turn % 4 == 1:
+                packet = np.tanh(3*packet)/3
+            packet = packet+rng.normal(0, (0, .004, .02)[turn//2 % 3], PACKET)
+            heard = np.concatenate([np.zeros(200), packet, np.zeros(200)])
+            alone, among = (receiver.picture(heard, 200, 1.0)
+                            for receiver in (v8.Receiver(), used))
+            self.assertEqual(alone is None, among is None, turn)
+            if alone is not None:
+                np.testing.assert_array_equal(alone.values, among.values)
+
     def test_the_picture_fades_as_the_sound_gets_worse(self):
         """No steps: every bit of noise takes a bit of detail. Too much gives
         nothing, never a broken picture."""
@@ -333,6 +362,16 @@ class PacketTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             v8.pack_details(0, 32767)
 
+    def test_the_exact_shape_goes_along_when_there_is_no_loop(self):
+        for ratio in (.42, 1.25, 2.4, 5.):
+            details = v8.unpack_details(v8.pack_details(0, 5, ratio=ratio))
+            self.assertAlmostEqual(details.ratio, ratio, delta=2e-4)
+        self.assertIsNone(v8.unpack_details(v8.pack_details(0, 5)).ratio)
+        looped = v8.unpack_details(v8.pack_details(
+            0, 5, v7.LoopInfo(300, 41, True), ratio=2.4))
+        self.assertIsNone(looped.ratio)
+        self.assertEqual(looped.loop_field, 300)
+
 
 @unittest.skipUnless(READY, WHY)
 class LiveToolTests(unittest.TestCase):
@@ -381,6 +420,45 @@ class LiveToolTests(unittest.TestCase):
                 report = self._receive(audio)
                 self.assertGreaterEqual(report['verified'], self.COUNT-1)
                 self.assertEqual(report['lost'], 0)
+
+    def test_a_circle_stays_round(self):
+        """Whatever the source's shape, in the receiver's window and in the
+        sender's preview."""
+        from tools import v7_live
+        from tools.v7_gl_viewer import fit_viewport
+        encoder = v7_live.build_send_encoder(v7_live.parser().parse_args(
+            ['send', '--profile', 'v8-mono', '--source', 'test']))
+        loop = v7.LoopInfo(300, 41, True)
+
+        def round_in(luma, wide, high):
+            """How wide the bright disc is for its height, shown this large."""
+            rows, cols = luma.shape
+            luma = (luma-luma[2, 2])/(luma[rows//2, cols//2]-luma[2, 2])
+            return (luma[rows//2].sum()/cols*wide)/(
+                luma[:, cols//2].sum()/rows*high)
+
+        for width, height in ((640, 480), (960, 400), (720, 576), (480, 854)):
+            rows, cols = np.mgrid[:height, :width]
+            disc = np.hypot(rows-height/2, cols-width/2) < .35*min(height, width)
+            source = np.repeat(np.uint8(230*disc)[..., None], 3, 2)
+            for looped in (None, loop):
+                with self.subTest(size=(width, height), loop=bool(looped)):
+                    for _ in range(2):      # the first tells there is a loop
+                        value, aspect, preview = encoder.frame_values(
+                            source, return_resized=True)
+                        with v7.send_stamps({5: (looped, 1)}):
+                            wire = encoder.wire_audio([value], [aspect], 1, [5])
+                    heard = np.concatenate([np.zeros((600, 2)), wire,
+                                            np.zeros((600, 2))])[:, 1]
+                    got = v8.Receiver().picture(heard, 600, 1.0)
+                    shape = (got.details.ratio or
+                             v7.V7_ASPECT_RATIOS[got.details.aspect_code])
+                    window = fit_viewport((1200, 900), shape)[2:]
+                    self.assertAlmostEqual(round_in(luma(got), *window), 1,
+                                           delta=.03)
+                    shown = np.asarray(preview.convert('L'), float)
+                    self.assertAlmostEqual(round_in(shown, *preview.size), 1,
+                                           delta=.03)
 
     def test_received_with_no_header_at_all(self):
         audio = self.audio.copy()
