@@ -8,8 +8,6 @@
       audioBusy = busy;
       for (const id of ["local-btn", "sink-btn", "sink-select"])
         document.getElementById(id).disabled = busy;
-      if (localOutputSel)
-        localOutputSel.disabled = busy || localRunning;
       if (!busy && outputCheckPending) void checkSelectedOutput();
     }
 
@@ -106,9 +104,8 @@
         const url = URL.createObjectURL(new Blob([WORKLET_SRC], {type: "text/javascript"}));
         try { await actx.audioWorklet.addModule(url); }
         finally { URL.revokeObjectURL(url); }
-        const xOnly = localOutputSel && localOutputSel.value === "x";
         worklet = new AudioWorkletNode(actx, "scope-out", {
-          outputChannelCount: [xOnly ? 1 : 2]
+          outputChannelCount: [2]
         });
         worklet.port.onmessage = e => showSound(e.data);
         worklet.connect(actx.destination);

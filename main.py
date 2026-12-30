@@ -255,8 +255,8 @@ def configure_runtime():
                              "stays dark. Press i to toggle live")
     parser.add_argument("--scope-x-only",
                         action=argparse.BooleanOptionalAction, default=None,
-                        help="Scope: send only the X signal through a one-channel "
-                             "output for a single-input Y-T scope")
+                        help="Scope: mono, for a single-input Y-T scope: the "
+                             "upright Y-T picture, the same on both channels")
     parser.add_argument("--scope-realtime", action=argparse.BooleanOptionalAction,
                         default=None,
                         help="Scope: stream continuously so index changes land "
@@ -1133,10 +1133,10 @@ def configure_runtime():
             settings.SCOPE_DEVICE_RESOLVED = True
         settings.SCOPE_DEVICE_SPEC = None
         settings.SCOPE_ASK = False
-        _scope_axes = (settings.SCOPE_CHANNELS[:1] if settings.SCOPE_X_ONLY
-                       else settings.SCOPE_CHANNELS)
-        print(">> AUDIO CHANNELS: " + ",".join(map(str, _scope_axes)) +
-              " (PortAudio, 1-based)")
+        print(">> AUDIO CHANNELS: " +
+              ",".join(map(str, settings.SCOPE_CHANNELS)) +
+              (" (PortAudio, 1-based; the same signal on both)"
+               if settings.SCOPE_X_ONLY else " (PortAudio, 1-based)"))
         if scope_source == "images":
             print(f">> SCOPE SOURCE: live images ({settings.IMAGES_DIR})")
         else:

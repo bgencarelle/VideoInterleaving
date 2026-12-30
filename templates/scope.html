@@ -179,7 +179,7 @@
                 <option value="stipple">stipple</option>
                 <option value="fusion">fusion</option>
                 <option value="mix">mix</option>
-                <option value="yt">Y-T (one channel)</option>
+                <option value="yt">Y-T (mono)</option>
             </select>
         </label>
         <label>quality
@@ -222,12 +222,6 @@
                 <option value="2.6">2.6</option>
             </select>
         </label>
-        <label>signal
-            <select id="local-output-mode">
-                <option value="xy" selected>XY stereo</option>
-                <option value="x">X only &mdash; mono Y-T</option>
-            </select>
-        </label>
     </div>
     <div class="dim-controls">
         <button class="preset-btn" id="sink-btn" onclick="chooseOutput()">
@@ -250,25 +244,28 @@
 
 <div class="control-panel" id="scope-settings">
     <h2>Recommended scope settings</h2>
-    <p>Starting points. The signal is 60 sweeps a second at 48 kHz; your eye, or
+    <p>The picture at the top is drawn from the signal your scope gets, not from
+       the original image. These are starting points. The signal is 60 sweeps a second at 48 kHz; your eye, or
        the scope's persistence, blends them into the picture.</p>
     <table>
         <thead><tr><th></th><th>XY scope (two inputs)</th><th>Y-T scope (one input)</th></tr></thead>
         <tbody>
         <tr><th>On this page</th>
-            <td>Signal: XY stereo. Any mode; start with raster, or vector if
-                shading does not show.</td>
-            <td>Mode: Y-T. Signal: X only.</td></tr>
+            <td>Any mode but Y-T; start with raster, or vector if shading does
+                not show.</td>
+            <td>Mode: Y-T (mono).</td></tr>
         <tr><th>Cable</th>
             <td>Left to X (CH1), right to Y (CH2), grounds together.</td>
-            <td>Either channel to CH1. In stereo, the right one.</td></tr>
+            <td>Either channel to CH1; both carry the same signal.</td></tr>
         <tr><th>Display</th>
             <td>XY mode.</td>
             <td>Normal (Y-T) mode.</td></tr>
         <tr><th>Volts per division</th>
             <td>Start at 0.5 V, the same on both channels, then adjust both
                 alike until the picture fills the screen.</td>
-            <td>Start at 0.5 V, then adjust until the picture fills the height.</td></tr>
+            <td>Start at 0.2 V, then adjust until the picture fills the height.
+                It is the lower half of the signal; let the trigger spike run
+                off the top.</td></tr>
         <tr><th>Time per division</th>
             <td>Analogue: not used. Digital: 5 ms, so that each capture holds
                 a few sweeps.</td>
@@ -276,9 +273,10 @@
                 the screen.</td></tr>
         <tr><th>Trigger</th>
             <td>Not needed. Digital: Auto.</td>
-            <td>CH1, rising edge, Normal. Raise the level until the picture is
-                lost, then lower it until it just locks: the trigger spike is
-                the highest point. Holdoff, if there is one: 15 ms.</td></tr>
+            <td>CH1, rising edge, Normal. Set the level well above the
+                picture, about half its height above the top edge: only the
+                trigger spike reaches there. Holdoff, if there is one: 15
+                ms.</td></tr>
         <tr><th>Persistence</th>
             <td colspan="2">Digital: 100 ms, or the shortest setting. Longer smears
                 moving pictures. Analogue: none needed.</td></tr>
@@ -297,16 +295,17 @@
         <li><b>On its side:</b> swap the two inputs.</li>
         <li><b>Upside down:</b> invert Y (CH2), or CH1 on a Y-T scope.</li>
         <li><b>Mirrored on an XY scope:</b> invert X (CH1).</li>
-        <li><b>A diagonal line on an XY scope:</b> it is getting mono. Choose XY
-            stereo above, and check that the system's mono audio is off.</li>
+        <li><b>A diagonal line on an XY scope:</b> it is getting mono. Choose another
+            mode than Y-T, and check that the system's mono audio is off.</li>
         <li><b>Stretched:</b> the two channels have different volts per division.</li>
-        <li><b>Rolling or torn on a Y-T scope:</b> the trigger level is too low.</li>
+        <li><b>Rolling or torn on a Y-T scope:</b> the trigger level is too low, or
+            so high that it misses the spike.</li>
         <li><b>A dot or line at the edge:</b> that is the trigger spike; move it
             just off the screen.</li>
     </ul>
 </div>
 
-<script src="/static/scope_renderer.js?v=sound-1"></script>
+<script src="/static/scope_renderer.js?v=sound-2"></script>
 <script>
     // ---------------------------------------------------------------- preview
     const img = document.getElementById("scope-img");
@@ -356,7 +355,6 @@
     window.addEventListener("hashchange", () => {
         modeFromAddress();
         nameFirstMode();
-        syncLocalOutputMode(lastData);
         void playSound();          // the sound follows the mode
         if (onBox.checked) startPreview();
     });
@@ -404,7 +402,6 @@
             const response = await fetch("data", {cache: "no-store"});
             if (!response.ok) throw new Error("Monitor unavailable");
             lastData = await response.json();
-            syncLocalOutputMode(lastData);
             nameFirstMode();
         } catch (e) {
             // Retain the last known settings during a monitor interruption.
@@ -414,6 +411,6 @@
     poll();
     setInterval(poll, 1000);
 </script>
-<script src="/static/scope_audio.js?v=sound-1"></script>
+<script src="/static/scope_audio.js?v=sound-2"></script>
 </body>
 </html>

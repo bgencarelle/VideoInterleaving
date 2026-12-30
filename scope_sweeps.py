@@ -29,6 +29,12 @@ SWEEP_HZ = 60
 STEPS_HZ = 48_000          # walk steps and, at most, stipple dots a second
 MEMORY_SECONDS = 0.1       # how long light already drawn is remembered
 REST = 0.7                 # share of the time spent on a dot, not travelling
+# One channel: the picture's share of the signal. The rest, above it, is what
+# the trigger level has to itself: a sound card blocks DC, so the whole trace
+# rides up and down with the picture and the level needs that much room. The
+# beam waits REST_BELOW under the picture.
+MONO_SPAN = (-0.85, 0.0)
+REST_BELOW = 0.06
 FIELD_ORDER = {1: (0,), 2: (0, 1), 3: (0, 2, 1), 4: (0, 2, 1, 3)}
 
 
@@ -244,49 +250,119 @@ def fusion_order(components):
 
 
 @njit(cache=True, nogil=True, fastmath=False)
-def _yt_sweep(light, samples, fields, field, backwards, shift, top, across):
-    """One screen of every ``fields``-th picture column for a Y-T scope.
+def _yt_sweep(light, seen, credit, samples, strokes, phase, shift, backwards,
+              fade, margin):
+    """One sweep for a Y-T scope: up and down strokes from left to right.
 
     ``light`` has the picture's columns as rows, left to right in time, and
-    height along each. Every column gets equal time. A later field starts half
-    a slot later, where its columns belong between the first field's. Returns
-    (height, time): the one channel first, and what an XY scope needs with it.
+    height along each. Time moves on at one speed, so a dim column cannot be
+    given less of it; instead dim places skip turns, which ``credit`` keeps
+    count of, and the beam rests ``margin`` below the picture. ``seen``
+    remembers the light, as in the raster. Returns heights in cells, 0 to the
+    row length.
     """
     rows, cols = light.shape
-    out = np.empty((samples, 2), np.float32)
-    for i in range(samples):
-        out[i, 0] = -0.936                      # below the picture
-        out[i, 1] = across * (2.0 * (i + 0.5) / samples - 1.0)
-    step = samples / (rows + fields - 1)
-    slot = fields * step
-    for r in range(field, rows, fields):
-        total = 0.0
+    total = np.empty(rows)
+    for r in range(rows):
+        total[r] = 0.0
         for c in range(cols):
-            total += light[r, c]
-        if total <= 0.0:
+            seen[r, c] *= fade
+            total[r] += light[r, c]
+    lit = np.sort(total[total > 0.0])
+    out = np.full(samples, -margin)
+    if len(lit) == 0:
+        return out
+    full = lit[int(0.55 * (len(lit) - 1))]      # brighter columns take no turns off
+    steady = 1.0 / (1.0 - fade)
+    weight = np.empty(cols)
+    slot = samples / strokes
+    down = backwards
+    for s in range(-1, strokes + 1):
+        begin = int(math.floor((s + phase) * slot + 0.5))
+        end = int(math.floor((s + 1 + phase) * slot + 0.5))
+        first, last = max(0, begin), min(samples, end)
+        length = end - begin
+        if first >= last:
             continue
-        begin = int(r * step + 0.5)
-        end = min(samples, int(r * step + slot + 0.5))
-        down = (((r - field) // fields) % 2 == 1) != backwards
-        cell, before = 0, 0.0
-        for k in range(end - begin):
-            target = min(0.999999, (k + shift) / slot) * total
-            while cell < cols - 1 and before + light[r, cell] <= target:
-                before += light[r, cell]
-                cell += 1
-            part = min(1.0, (target - before) / max(1e-12, light[r, cell]))
-            i = end - 1 - k if down else begin + k
-            out[i, 0] = top * (2.0 * (cell + part) / cols - 1.0)
+        want = due = 0.0
+        for c in range(cols):
+            # The stroke slants, so each height is met at its own time.
+            along = (c + 0.5) / cols
+            if down:
+                along = 1.0 - along
+            r = min(rows - 1, max(0, int((begin + along * length) / samples * rows)))
+            share = light[r, c] * length / full
+            due += share
+            weight[c] = 0.0
+            if share > 0.0:
+                near = count = 0.0
+                for q in range(max(0, r - 1), min(rows, r + 2)):
+                    near += seen[q, c]
+                    count += 1.0
+                weight[c] = max(0.05 * share,
+                                share * steady - near / count * rows / strokes)
+            want += weight[c]
+        here = min(rows - 1, max(0, int((begin + 0.5 * length) / samples * rows)))
+        credit[here] += min(1.0, due / length)
+        low, high = max(0, here - 1), min(rows, here + 2)
+        saved = 0.0
+        for q in range(low, high):
+            saved += credit[q]
+        if want > 0.0 and saved >= 0.5:
+            for q in range(low, high):
+                credit[q] -= 1.0 / (high - low)
+            cell, before = 0, 0.0
+            for k in range(length):
+                target = min(0.999999, (k + shift) / length) * want
+                while cell < cols - 1 and before + weight[cell] <= target:
+                    before += weight[cell]
+                    cell += 1
+                i = end - 1 - k if down else begin + k
+                if 0 <= i < samples:
+                    out[i] = cell + min(1.0, (target - before)
+                                        / max(1e-12, weight[cell]))
+            down = not down
+    for i in range(1, samples):                 # light along the way
+        r = min(rows - 1, int(i / samples * rows))
+        step = out[i] - out[i - 1]
+        pieces = int(2.0 * abs(step)) + 1
+        for k in range(pieces):
+            c = int(math.floor(out[i - 1] + step * (k + 0.5) / pieces))
+            if 0 <= c < cols:
+                seen[r, c] += 1.0 / pieces
     return out
 
 
 @njit(cache=True, nogil=True, fastmath=False)
-def pcm(marker, points, channels):
+def _against_time(heights, cells, low, high, across):
+    """(level, time) samples: the one channel, and what XY needs with it."""
+    count = len(heights)
+    out = np.empty((count, 2), np.float32)
+    for i in range(count):
+        out[i, 0] = low + (high - low) * heights[i] / cells
+        out[i, 1] = across * (2.0 * (i + 0.5) / count - 1.0)
+    return out
+
+
+@njit(cache=True, nogil=True, fastmath=False)
+def mono_screen(sweep, skip):
+    """A one-channel sweep as (x, y) on the screen of a Y-T scope that is set
+    so that the picture fills it. ``skip`` leaves out the trigger marker."""
+    low, high = MONO_SPAN
+    out = np.empty((len(sweep) - skip, 2), np.float32)
+    for i in range(len(out)):
+        out[i, 0] = sweep[skip + i, 1]
+        out[i, 1] = LEVEL * (2.0 * (sweep[skip + i, 0] - low) / (high - low) - 1.0)
+    return out
+
+
+@njit(cache=True, nogil=True, fastmath=False)
+def pcm(marker, points):
     """The trigger marker and one sweep as 16-bit samples, X first."""
     first = len(marker)
-    out = np.empty((first + len(points), channels), np.int16)
+    out = np.empty((first + len(points), 2), np.int16)
     for i in range(len(out)):
-        for c in range(channels):
+        for c in range(2):
             if i < first:
                 value = min(1.0, max(-1.0, marker[i, c]))
             elif c == 0:                        # below the trigger level
@@ -294,6 +370,28 @@ def pcm(marker, points, channels):
             else:
                 value = min(1.0, max(-1.0, points[i - first, 1]))
             out[i, c] = int(round(value * 32767.0))
+    return out
+
+
+@njit(cache=True, nogil=True, fastmath=False)
+def through_card(points):
+    """What leaves a sound card: the smooth curve through the samples, up to
+    20 kHz at 48 kHz, as four positions for each sample."""
+    reach, count = 12, len(points)
+    out = np.zeros((4 * count, 2), np.float32)
+    for part in range(4):
+        taps = np.empty(2 * reach)
+        total = 0.0
+        for k in range(2 * reach):
+            t = k - reach + 1 - part / 4.0
+            wave = math.sin(math.pi * 0.833 * t) / (math.pi * t) if t else 0.833
+            taps[k] = wave * (0.5 + 0.5 * math.cos(math.pi * t / (reach + 1)))
+            total += taps[k]
+        for i in range(count):
+            for k in range(2 * reach):
+                j = min(count - 1, max(0, i + k - reach + 1))
+                out[4 * i + part, 0] += points[j, 0] * taps[k] / total
+                out[4 * i + part, 1] += points[j, 1] * taps[k] / total
     return out
 
 
@@ -305,7 +403,8 @@ def warm():
         for mode in ("raster", "vector", "stochastic", "stipple", "yt"):
             for _ in range(2):
                 sweep = sweeps.emit(mode, picture, 64, SWEEP_HZ, key=0, dots=16)
-    pcm(sweep[:4], sweep, 2)
+    pcm(sweep[:4], sweep)
+    through_card(mono_screen(sweep, 0))
 
 
 class Sweeps:
@@ -321,11 +420,12 @@ class Sweeps:
         self._made = {}
         self._seen = None
         self._drawn = None          # the raster's light, on its own grid
+        self._column = None         # Y-T: light, and turns saved up
         self._at = (0, 0)
         self._dot = np.zeros(2)
 
     def emit(self, mode, luma, samples, sweep_hz, *, key, gamma=2.2, trim=0.02,
-             edge_gain=0.0, grid=None, levels=None, dots=800):
+             edge_gain=0.0, grid=None, levels=None, dots=800, mono=False):
         """(samples, 2) float32 beam positions, or None for an empty picture.
 
         ``key`` names the picture and its settings: what is worked out from
@@ -350,9 +450,7 @@ class Sweeps:
             field = FIELD_ORDER[fields][turn % fields]
             backwards = bool(turn // fields % 2)
             if mode == "yt":
-                return _yt_sweep(made, samples, fields, field, backwards,
-                                 shift, LEVEL * min(1.0, cols / rows),
-                                 LEVEL * min(1.0, rows / cols))
+                return self._one_channel(made, samples, sweep_hz, turn, shift, mono)
             if self._drawn is None or self._drawn.shape != made.shape:
                 self._drawn = np.zeros(made.shape)
             points = _raster_sweep(
@@ -379,6 +477,24 @@ class Sweeps:
         if len(points) < 2:
             return None
         return _to_beam(points, rows, cols, LEVEL)
+
+    def _one_channel(self, light, samples, sweep_hz, turn, shift, mono):
+        rows, cols = light.shape
+        if self._column is None or self._column[0].shape != light.shape:
+            saved = np.array([(r * GOLDEN) % 1.0 - 0.5 for r in range(rows)])
+            self._column = (np.zeros(light.shape), saved)
+        seen, saved = self._column
+        low, high = MONO_SPAN if mono else (-LEVEL, LEVEL)
+        # 12 samples a stroke at 48 kHz. A faster card first makes the strokes
+        # finer, up to the 96 columns of a bake, and then more exact.
+        strokes = int(min(96, max(24, 64 + 16 * math.log2(samples / 800.0))))
+        heights = _yt_sweep(
+            light, seen, saved, samples, strokes,
+            (0.5 * turn + 0.5 * GOLDEN * (turn // 2)) % 1.0, shift,
+            bool(turn // 2 % 2), math.exp(-1.0 / (sweep_hz * MEMORY_SECONDS)),
+            REST_BELOW * cols / (high - low))
+        return _against_time(heights, cols, low, high,
+                             LEVEL * min(1.0, rows / cols))
 
     def _once(self, name, make):
         if self._made.get(name, (None,))[0] != self._key:

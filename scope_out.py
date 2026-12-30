@@ -92,8 +92,8 @@ def _frame_peak_kernel(frame):
 
 @njit(cache=True, nogil=True, fastmath=False)
 def _output_map_kernel(out, frame, count, first, second, x_only, gain, previous, ramp_count):
-    channels = 1 if x_only else 2
-    if out.shape[1] > channels:
+    both = second < out.shape[1]        # a one-channel output has no second
+    if out.shape[1] > 2:
         out[:] = 0.0
     for i in range(count):
         value = gain
@@ -102,7 +102,7 @@ def _output_map_kernel(out, frame, count, first, second, x_only, gain, previous,
             value = np.float32(np.float32(i / (ramp_count-1)) * np.float32(gain-previous))
             value = np.float32(value + np.float32(previous))
         out[i, first] = frame[i, 0] * value
-        if not x_only: out[i, second] = frame[i, 1] * value
+        if both: out[i, second] = frame[i, 0 if x_only else 1] * value
 
 
 @njit(cache=True, nogil=True, fastmath=False)
@@ -1043,7 +1043,7 @@ class NullStream:
 class Scope:
     """Continuously loops the current frame out of an audio device.
 
-    The normal stream is stereo XY. ``x_only=True`` emits just the first
+    The normal stream is stereo XY. ``x_only=True`` emits the first
     coordinate through a one-channel stream for a single-input Y-T scope.
 
     device=None targets the system default output.  On desktops that is a
@@ -1112,14 +1112,20 @@ class Scope:
                  in ("null", "none", "off"))
         if _null:
             # The null sink feeds the browser preview, whose channel contract
-            # remains mono X or stereo XY regardless of physical DAC routing.
-            self.output_channels = 1 if self.x_only else 2
+            # is stereo regardless of physical DAC routing.
+            self.output_channels = 2
             self.channel_indices = (0, 1)
         if sd is None and not _null:
             raise RuntimeError(
                 f"PortAudio is unavailable ({_SD_IMPORT_ERROR}). On a host with "
                 "no sound card, run with --device null: the samples are "
                 "generated for browsers to render, not played here.")
+        if self.x_only and not _null:
+            # The same signal on both channels, so either plug works. Only an
+            # output without the second channel gets just the first.
+            wide = sd.query_devices(device, "output").get("max_output_channels", 1)
+            if wide >= max(self.channel_pair):
+                self.output_channels = max(self.channel_pair)
         if samplerate is None:
             if _null:
                 # No device constrains the virtual renderer. Use the same
@@ -1241,7 +1247,7 @@ class Scope:
         count = min(len(frame), len(outdata))
         ramp_count = min(count, len(self._output_gain_ramp)) if self._output_gain != gain else 0
         _output_map_kernel(outdata, frame, count, int(self.channel_indices[0]),
-                           int(self.channel_indices[1]) if not self.x_only else 0,
+                           int(self.channel_indices[1]),
                            bool(self.x_only), gain, float(self._output_gain), ramp_count)
         self._output_gain = gain
 
@@ -1525,6 +1531,7 @@ class Scope:
     _luma_lock = threading.Lock()
     _output_rotation = 0
     _output_mirror = False
+    screen_view = None              # mono: how a Y-T scope shows a trace
 
     @classmethod
     def publish_luma(cls, lum):
@@ -1585,6 +1592,9 @@ class Scope:
         """
         if len(frame) == 0:
             return
+        if self.screen_view is not None:
+            frame = self.screen_view(
+                frame, len(self._marker) if self.trigger else 0)
         pts = scale_float32(np.asarray(frame,dtype=np.float32),1.0/max(LEVEL,1e-9))
         k = Scope._tap_fields
         if k > 1:

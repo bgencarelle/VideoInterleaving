@@ -59,7 +59,7 @@ if (_scope_out_api != _REQUIRED_SCOPE_OUT_API or
     )
 
 from time import monotonic as _time_mono
-from scope_out import (Scope, choose_device, BufferedSource, rasterize,
+from scope_out import (Scope, choose_device, mirror_frame, BufferedSource, rasterize,
                        precompensate_hpf, rotate_frame, parse_channel_pair,
                        required_output_channels)
 from scope_bake import (XYLibrary, merge, SweepSource, calibrate,
@@ -744,7 +744,14 @@ def run_scope(clock_source=None):
         raise ValueError("independent geometry controls cannot be combined with fixed Y-T timing")
     if (geometry_samples is not None or traversal_hz is not None) and realtime:
         raise ValueError("scope geometry/traversal controls cannot be used in realtime mode")
-    persistence = (bool(getattr(settings, "SCOPE_PERSISTENCE", True))
+    # One channel can only draw against time, so every mode is the Y-T picture
+    # there. Its columns never move, which is all fixed timing was for.
+    mono = (x_only and not realtime and geometry_samples is None
+            and traversal_hz is None and samples is None)
+    if mono:
+        yt_timing = "dwell"
+    persistence = mono or (
+                   bool(getattr(settings, "SCOPE_PERSISTENCE", True))
                    and yt_timing != "fixed" and not realtime
                    and geometry_samples is None and traversal_hz is None
                    and samples is None
@@ -1138,7 +1145,7 @@ def run_scope(clock_source=None):
             print("[SCOPE] step marker dwells at both rails: two bright dots "
                   "on an XY display. Y-T only.")
         if x_only:
-            print("[SCOPE] X-only mono: connect the output to the Y-T input; "
+            print("[SCOPE] mono: connect either channel to the Y-T input; "
                   f"set the timebase to one trace ({1e6 / max(trigger_hz, 1e-9):g} us).")
         else:
             print("[SCOPE] One channel, Y-T: take X, set the timebase to one "
@@ -1182,7 +1189,7 @@ def run_scope(clock_source=None):
             _dev_name = "?"
     print(f"[SCOPE] output: {_dev_name}")
     if not getattr(scope, "null", False):
-        _active_channels = channel_pair[:1] if x_only else channel_pair
+        _active_channels = [c for c in channel_pair if c <= scope.output_channels]
         print("[SCOPE] PortAudio channels: " +
               ",".join(map(str, _active_channels)) + " (1-based)")
 
@@ -1581,7 +1588,8 @@ def run_scope(clock_source=None):
 
     prepared_cache = PreparedImageCache()
 
-    from scope_sweeps import Sweeps, fusion_order, warm as warm_sweeps
+    from scope_sweeps import (Sweeps, fusion_order, mono_screen,
+                              warm as warm_sweeps)
     warm_sweeps()              # web listeners use them whatever the output does
     SWEEP_NAMES = {"r": "raster", "v": "vector", "s": "stochastic"}
     sweeps, sweep_state = Sweeps(), {"turn": 0}
@@ -1592,7 +1600,8 @@ def run_scope(clock_source=None):
     import scope_picture
     pictures = scope_picture.current = (
         None if live_images is not None else scope_picture.PictureSource(
-            main_libs, float_libs, "mix" if mix_hz else render_mode,
+            main_libs, float_libs,
+            "yt" if mono else "mix" if mix_hz else render_mode,
             wake=Scope._tap_wake))
 
     field_group = FieldGroupLatch(fields)
@@ -1801,6 +1810,10 @@ def run_scope(clock_source=None):
         elif mode == "fusion":
             order = fusion_order(request["fusion_components"])
             component = SWEEP_NAMES[order[sweep_state["turn"] % len(order)]]
+        if mono:
+            component = "yt"
+            target.screen_view = mono_screen
+        toned = component in ("raster", "yt")
         pair = None
         if live_images is not None:
             pair = live_images.ready_pair(
@@ -1815,23 +1828,34 @@ def run_scope(clock_source=None):
                 rotation=request["rotation"],
                 thumbnails=(pair.main, pair.floating) if pair else None)
 
-        picture, frame = luma(component != "raster"), None
+        picture, frame = luma(not toned), None
         if picture is not None:
             if Scope._tap_until > time.monotonic():
                 Scope.publish_luma(luma(False))
             tones = request["cal"] or {}
+            grid = _rotation_grid(request["cal"], request["rotation"])
+            if mono:
+                # Upright on the scope: columns become time. The output's
+                # mirror would turn it upside down, so mirror the picture here
+                # and undo that one below.
+                if target.mirror:
+                    picture = picture[:, ::-1]
+                picture = np.ascontiguousarray(np.rot90(picture, -1))
+                grid = grid[::-1] if grid else None
             frame = sweeps.emit(
                 component, picture, target.samples_per_frame,
                 target.samplerate / target.samples_per_frame,
                 key=(request["version"], pair.ready_at_ns if pair else None),
-                gamma=(request["gamma"] if component == "raster"
+                gamma=(request["gamma"] if toned
                        else request["stochastic_gamma"]),
                 trim=request["trim"], edge_gain=request["stochastic_edge"],
-                grid=_rotation_grid(request["cal"], request["rotation"]),
-                levels=tones.get("levels"), dots=stipple_points)
+                grid=grid, levels=tones.get("levels"), dots=stipple_points,
+                mono=mono)
+            if mono and frame is not None:
+                frame = mirror_frame(frame, target.mirror)
         if frame is None:
             frame = rasterize([], target.samples_per_frame)   # a safe circle
-        elif request["border"]:
+        elif request["border"] and not mono:
             frame = apply_trace_border(
                 frame, request["border"],
                 aspect=picture.shape[0] / float(picture.shape[1]))

@@ -92,10 +92,11 @@ cd /Users/ben/PycharmProjects/VideoInterleaving   # CWD must be the repo root
 ```
 
 The page's mode menu shows every mode from the one process; `/scope/#stipple`
-opens in stipple. Y-T (`/scope/#yt`) is one channel against time, with the
-picture turned to stand upright; the page's own sound is turned with it, for a
-single-input scope. These pictures are drawn for the page, 15 a second, with as
-many points as the bake has detail for. "output" (only with a sound card) is
+opens in stipple. Y-T (`/scope/#yt`) is mono, for a scope
+with one input: the upright picture against time, the same on both channels.
+Every picture is drawn from the 48 kHz signal the page plays, so it shows what a
+scope will. Locally, `--scope-x-only` sends the mono picture; a faster card
+(`--scope-rate 192000`) makes it clearly sharper. "output" (only with a sound card) is
 the trace the card is playing. With `--device null` a page nobody is watching
 uses almost no CPU.
 

@@ -331,7 +331,7 @@ class _TraceFeed:
 
 
 class _ModeFeed:
-    """A whole picture in one mode, whatever the output is doing."""
+    """What a scope shows of one mode at 48 kHz, whatever the output does."""
 
     def __init__(self, size, exposure, mode, source):
         from scope_bake import PreviewWorkspace, _warm_preview_kernels
@@ -347,6 +347,7 @@ class _ModeFeed:
     def draw(self, last):
         import cv2
         from scope_bake import mode_frame
+        from scope_picture import ScopeView
         frame = self.source.frame()
         # A held picture is still sent once a second, so the page can tell
         # a stopped clock from a lost connection.
@@ -354,7 +355,7 @@ class _ModeFeed:
         if frame is None or shows == last:
             return None
         if self.picture is None or self.picture.tuning != frame.tuning:
-            self.picture = self.source.picture(self.mode, frame.tuning)
+            self.picture = ScopeView(self.source, self.mode, frame.tuning)
         trace = self.picture.draw(frame)
         if trace is None:
             return shows, None
@@ -556,7 +557,7 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
             self.send_error(404)
 
     def _scope_sound(self):
-        """Finished sweeps as raw 16-bit samples, X first, for the page to play.
+        """Finished sweeps as raw 16-bit stereo, X first, for the page to play.
 
         Sound made here is the same compiled drawing a sound card gets, in any
         mode, and does not depend on the viewer's page being in front. The
@@ -589,7 +590,7 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
                 max(4, min(rate // 480, round(rate * wide * 1e-6))),
                 shape=monitor_data.get("scope_trigger_shape") or "ramp")
         sound = scope_picture.Sound(
-            source, mode, rate, channels=1 if q.get("x") else 2,
+            source, mode, rate,
             gamma=number("gamma", 2.2, 0.5, 4.0),
             trim=round(number("trim", 0.1, 0.0, 0.5), 2), marker=marker)
         _tight_stream_socket(self.connection)

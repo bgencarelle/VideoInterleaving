@@ -195,7 +195,7 @@ SCOPE_REALTIME = False    # raster-only low-latency streaming path
 # it supplies the trigger for single-input Y-T viewing. On by default; turn it
 # off with --no-scope-trigger.
 SCOPE_TRIGGER = True
-SCOPE_X_ONLY = False     # open one output channel and send the X waveform only
+SCOPE_X_ONLY = False     # mono Y-T picture, the same on both channels
 SCOPE_TRIGGER_US = 250.0   # marker duration; CLI override is in microseconds
 SCOPE_TRIGGER_SHAPE = "ramp"  # "ramp": moving, parked off-picture, invisible on
                           # XY. "step": the original two-dwell marker, for a

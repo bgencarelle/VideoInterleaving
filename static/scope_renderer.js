@@ -4,32 +4,6 @@
     // them: 60 sweeps a second at 48 kHz, whether or not it is in front.
     const SOUND_RATE = 48000;
     let actx = null, worklet = null, localRunning = false;
-    const localOutputSel = document.getElementById("local-output-mode");
-    let localOutputTouched = false;
-
-    if (localOutputSel) {
-      localOutputSel.addEventListener("change", () => {
-        localOutputTouched = true;
-        if (!localRunning) {
-          document.getElementById("local-status").textContent =
-            localOutputSel.value === "x"
-              ? "Ready: X-only mono signal for a single-input Y-T scope."
-              : "Ready: stereo XY signal (left=X, right=Y).";
-        }
-      });
-    }
-
-    // The page's Y-T mode: one channel carries the picture. In
-    // stereo that is the right one, with time on the left, so XY works too.
-    function ytPage() {
-      return typeof modeSel !== "undefined" && modeSel.value === "yt";
-    }
-
-    function syncLocalOutputMode(data) {
-      if (!localOutputTouched && !localRunning && localOutputSel
-          && (ytPage() || data.scope_x_only !== undefined))
-        localOutputSel.value = ytPage() || data.scope_x_only ? "x" : "xy";
-    }
 
     const WORKLET_SRC = `
       class ScopeOut extends AudioWorkletProcessor {
@@ -76,8 +50,7 @@
 
     function showSound({fresh, held}) {
       if (!localRunning || !actx) return;
-      const signal = localOutputSel && localOutputSel.value === "x"
-        ? "X-only mono" : "Stereo XY";
+      const signal = modeSel.value === "yt" ? "Y-T, the same on both channels," : "Stereo XY";
       setStatus(`${signal} at ${actx.sampleRate} Hz \u2014 ${fresh} live sweeps a second`
                 + (held ? `, ${held} repeated while waiting for the network` : ""));
     }
@@ -85,8 +58,7 @@
     function soundUrl() {
       const value = id => encodeURIComponent(document.getElementById(id).value);
       return "scope/sound?mode=" + modeSel.value + "&rate=" + actx.sampleRate
-        + "&trim=" + value("local-trim") + "&gamma=" + value("local-gamma")
-        + (localOutputSel && localOutputSel.value === "x" ? "&x=1" : "");
+        + "&trim=" + value("local-trim") + "&gamma=" + value("local-gamma");
     }
 
     // One connection at a time; starting another, or stopping, ends the last.
@@ -101,8 +73,7 @@
       stopSound();
       if (!localRunning || !actx || !worklet) return;
       const mine = listening = new AbortController();
-      const channels = localOutputSel && localOutputSel.value === "x" ? 1 : 2;
-      const size = Math.floor(actx.sampleRate / 60) * channels * 2;     // bytes
+      const size = Math.floor(actx.sampleRate / 60) * 4;      // bytes: 16-bit stereo
       let pause = 500;
       while (listening === mine) {
         // A connection that has gone quiet raises no error, so time it.

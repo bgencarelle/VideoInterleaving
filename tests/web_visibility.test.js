@@ -180,7 +180,7 @@ test('sound arrives whole however the network cuts it, and follows the mode',asy
     b.run(fs.readFileSync(path.join(root,'static/scope_renderer.js'),'utf8'));
     Object.assign(b.context,{AbortController,Uint8Array,Int16Array,encodeURIComponent,Promise,
         modeSel:{value:'stipple'},test:{port:{postMessage:m=>got.push(m)}}});
-    b.element('local-trim').value='0.10';b.element('local-gamma').value='2.2';b.element('local-output-mode').value='xy';
+    b.element('local-trim').value='0.10';b.element('local-gamma').value='2.2';
     b.context.fetch=async url=>{asked.push(url);const bytes=new Uint8Array(sweeps.buffer);let at=0;
         return {ok:true,body:{getReader:()=>({read:async()=>{
             if(at>=bytes.length)return {done:true};
@@ -192,7 +192,7 @@ test('sound arrives whole however the network cuts it, and follows the mode',asy
     assert.equal(got[1].length,1600);
     assert(Math.abs(got[2][7]-sweeps[1607]/32767)<1e-6);
     assert.match(b.element('local-status').textContent,/Reconnecting/);
-    b.context.modeSel.value='yt';b.element('local-output-mode').value='x';b.run('playSound()');
-    assert.match(asked.at(-1),/mode=yt&.*&x=1$/);
+    b.context.modeSel.value='yt';b.run('playSound()');
+    assert.match(asked.at(-1),/mode=yt&/);
     b.run('stopSound()');assert.equal(b.run('listening'),null);
 });

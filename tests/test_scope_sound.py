@@ -10,7 +10,7 @@ import numpy as np
 import scope_picture
 import web_service
 from scope_out import Scope, marker_window
-from scope_sweeps import warm
+from scope_sweeps import MONO_SPAN, through_card, warm
 from tests.test_scope_pages import Bake, portrait
 
 TUNING = scope_picture.Tuning(2.2, 2.0, 0.02, 0.0, False, 0, False)
@@ -44,17 +44,15 @@ class SoundTests(unittest.TestCase):
             with self.subTest(mode):
                 for sweep in sweeps:
                     self.assertEqual((sweep.shape, sweep.dtype), ((800, 2), np.int16))
-                    x = sweep[:, int(mode == "yt")] / 32767.0
+                    x = sweep[:, 0] / 32767.0
                     self.assertEqual(np.count_nonzero((x[:-1] < .95) & (x[1:] >= .95)), 1)
                 self.assertFalse(np.array_equal(sweeps[0], sweeps[1]))
 
-    def test_modes_sound_different_and_mono_is_the_x_channel(self):
+    def test_modes_sound_different(self):
         self.show()
         heard = {m: self.sound(m).sweep() for m in ("raster", "vector", "stochastic",
                                                     "stipple", "yt")}
         self.assertEqual(len({v.tobytes() for v in heard.values()}), 5)
-        mono = self.sound("raster", channels=1).sweep()
-        np.testing.assert_array_equal(mono[:, 0], heard["raster"][:, 0])
 
     def test_a_new_picture_is_in_the_very_next_sweep(self):
         left = np.zeros((128, 96), np.uint8)
@@ -68,36 +66,39 @@ class SoundTests(unittest.TestCase):
         self.show(key=1)
         self.assertGreater((lit_x([sound.sweep()])[:, 0] > 0).mean(), .9)
 
-    def test_y_t_is_upright_and_two_sweeps_make_the_picture(self):
+    def test_y_t_is_upright_and_the_same_on_both_channels(self):
         top_left = np.zeros((128, 96), np.uint8)
         top_left[:64, :48] = 220
         self.bake = Bake(top_left)
         self.source = scope_picture.PictureSource([self.bake], [None], "yt")
         self.show()
-        sound = self.sound("yt", channels=1)
+        sound = self.sound("yt")
+        low, high = MONO_SPAN
+        middle = (low + high) / 2
         for _ in range(4):
-            x = lit_x([sound.sweep()])[:, 0]
-            self.assertGreater((x[20:374] > -.02).mean(), .95)     # up, on the left
-            self.assertTrue((x[414:] < -.9).all())                 # dark, on the right
+            sweep = sound.sweep()
+            np.testing.assert_array_equal(sweep[:, 0], sweep[:, 1])
+            x = lit_x([sweep])[:, 0]
+            left, right = x[20:374], x[414:]
+            self.assertGreater((left > middle - .05).mean(), .7)
+            self.assertLess(left.max(), high + .01)
+            self.assertLess(right.max(), low)          # resting out of sight
 
-    def test_y_t_in_stereo_is_the_same_picture_as_raster_on_an_xy_scope(self):
-        picture = portrait().copy()
-        picture[:64, 48:] = 0                   # nothing like its mirror image
-        self.bake = Bake(picture)
-        self.source = scope_picture.PictureSource([self.bake], [None], "raster")
-
-        def screen(mode):
+    def test_mono_leaves_the_trigger_room_after_the_card(self):
+        """A sound card smooths the samples and blocks their average level."""
+        ok = np.linspace(-1, 2, 601)
+        for shade in (portrait(), 255 - portrait(), np.full((128, 96), 200, np.uint8)):
+            self.bake = Bake(shade)
+            self.source = scope_picture.PictureSource([self.bake], [None], "yt")
             self.show()
-            sound = self.sound(mode, trim=.02)
-            at = lit_x([sound.sweep() for _ in range(12)])
-            at = at[np.abs(at[:, 1]) < .901]
-            return np.histogram2d(at[:, 1], at[:, 0], bins=24, range=[[-.9, .9]] * 2)[0]
-
-        raster, yt = screen("raster"), screen("yt")
-        likeness = lambda picture: np.corrcoef(raster.ravel(), picture.ravel())[0, 1]
-        self.assertGreater(likeness(yt), .7)
-        for other in (yt.T, yt[::-1], yt[:, ::-1], np.rot90(yt), np.rot90(yt, -1)):
-            self.assertGreater(likeness(yt), likeness(other) + .1)
+            sound = self.sound("yt")
+            heard = np.concatenate([sound.sweep() for _ in range(30)]) / 32767.0
+            curve = through_card(np.ascontiguousarray(heard, np.float32))[:, 0]
+            curve = curve - curve.mean()
+            up = curve[1600 * 4:]                     # settled
+            ok = [level for level in ok if np.count_nonzero(
+                (up[:-1] < level) & (up[1:] >= level)) in (27, 28, 29)]
+        self.assertGreater(ok[-1] - ok[0], .3)        # one level for them all
 
     def test_no_picture_is_none_and_a_dark_one_is_silence(self):
         self.assertIsNone(self.sound("raster").sweep())

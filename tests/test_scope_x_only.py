@@ -13,7 +13,7 @@ from scope_out import (Scope, beam_is_parked, parse_channel_pair,
                        required_output_channels)
 
 
-class XOnlyNativeOutputTests(unittest.TestCase):
+class MonoOutputTests(unittest.TestCase):
     def test_scope_can_route_stereo_xy_to_portaudio_outputs_18_and_19(self):
         opened = {}
 
@@ -49,46 +49,36 @@ class XOnlyNativeOutputTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 parse_channel_pair(value)
 
-    def test_portaudio_stream_is_opened_mono(self):
-        opened = {}
+    def test_mono_opens_both_channels_where_there_are_two(self):
+        for wide, pair, expected in ((2, (1, 2), 2), (1, (1, 2), 1), (32, (18, 19), 19)):
+            opened = {}
 
-        class FakeStream:
-            latency = 0.0
+            class FakeStream:
+                latency = 0.0
 
-        class FakeAudio:
-            @staticmethod
-            def query_devices(*_args, **_kwargs):
-                return {"name": "Test DAC", "default_samplerate": 48000}
+            class FakeAudio:
+                @staticmethod
+                def query_devices(*_args, **_kwargs):
+                    return {"name": "Test DAC", "default_samplerate": 48000,
+                            "max_output_channels": wide}
 
-            @staticmethod
-            def OutputStream(**kwargs):
-                opened.update(kwargs)
-                return FakeStream()
+                @staticmethod
+                def OutputStream(**kwargs):
+                    opened.update(kwargs)
+                    return FakeStream()
 
-        with patch.object(scope_out, "sd", FakeAudio):
-            scope = Scope(device=0, samplerate=48000, samples=96,
-                          x_only=True, trigger=False)
-        self.assertEqual(opened["channels"], 1)
-        self.assertEqual(scope.output_channels, 1)
-
-    def test_scope_opens_one_output_channel_and_emits_only_x(self):
-        scope = Scope(device="null", samplerate=48000, samples=96,
-                      x_only=True, trigger=True)
-        try:
-            self.assertEqual(scope.output_channels, 1)
-            self.assertEqual(scope.stream._buf.shape[1], 1)
-            frame = np.column_stack((np.linspace(-0.7, 0.7, 96),
-                                     np.linspace(0.4, -0.4, 96))).astype(np.float32)
-            scope.show_frame(frame)
-            expected = scope._pending.copy()
-            scope._frame, scope._pending = expected, None
-            out = np.empty((len(expected), 1), dtype=np.float32)
-            scope._callback(out, len(out), None, None)
-            np.testing.assert_array_equal(out[:, 0], expected[:, 0])
-            self.assertEqual(len(np.flatnonzero(
-                (out[:-1, 0] < 0.95) & (out[1:, 0] >= 0.95))), 1)
-        finally:
-            scope.stream.close()
+            with self.subTest(wide=wide), patch.object(scope_out, "sd", FakeAudio):
+                scope = Scope(device=0, samplerate=48000, samples=96, x_only=True,
+                              trigger=False, channel_pair=pair)
+                self.assertEqual(opened["channels"], expected)
+                frame = np.column_stack((np.linspace(-.7, .7, 96),
+                                         np.linspace(.4, -.4, 96))).astype(np.float32)
+                out = np.ones((96, expected), np.float32)
+                scope._write_output(out, frame)
+                for channel in range(expected):
+                    np.testing.assert_array_equal(
+                        out[:, channel],
+                        frame[:, 0] if channel + 1 in pair else np.zeros(96))
 
     def test_x_only_park_guard_checks_the_emitted_axis(self):
         frame = np.column_stack((np.zeros(64), np.linspace(-0.8, 0.8, 64)))

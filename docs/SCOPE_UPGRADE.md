@@ -6495,9 +6495,38 @@ including Y-T. The page only plays them, with a cushion of about 0.1 s; it holds
 the last two sweeps through a gap and skips pairs when behind. The JavaScript
 renderer, `/scope/luma.mjpg` and `tests/test_scope_web.py` are removed. Fixed Y-T
 timing and the border apply to a sound card, no longer to the page's sound.
-Y-T in stereo puts time on the left and height on the right, so an XY scope shows
-it upright and in proportion like the other modes; mono is the height alone.
 
 Recorded in headless Chromium against a local server: 60 changed sweeps a second
 in all modes and in a hidden tab. One listener costs 5% (raster) to 9% (mix) of a
 core and up to 192 kB/s; eight cost 39%. No real scope or slow network was tested.
+
+### A088: mono that can be triggered, and a page that shows the real signal
+
+The owner could not dial in the trigger in mono, saw a far better picture on the
+page than on the scope, and asked for the same signal on both channels, for local
+mode too, and for the page to show what 48 kHz gives in every mode.
+
+Measured with a model of the card (20 kHz band limit, DC blocked at 5 Hz) and a
+phosphor of 50 ms, three pictures, four clips:
+
+| Mono | trigger levels that lock on every sweep | match to picture |
+|---|---|---|
+| before | none | .62 |
+| now, 48 kHz | 30% of the signal's height | .81 |
+| same scheme, 96 kHz | - | .88 |
+| same scheme, 192 kHz | - | .92 |
+
+The trace rides up and down with the picture because DC is blocked, and the card
+overshoots, so 10% of headroom was none. The picture now takes the lower half of
+the signal (`MONO_SPAN`). Columns no longer get equal light: dim places skip
+turns and the beam rests below the picture. Fine vertical detail is limited by
+the 12 samples a stroke has at 48 kHz; only a faster card changes that.
+
+`--scope-x-only` now sends this picture in every mode, on both channels where
+there are two; it used to send the X half of an XY trace on one. Fixed Y-T timing
+is superseded there. Explicit samples, geometry, traversal or realtime still use
+the old path. The page's picture is the last tenth of a second of its own 48 kHz
+sound through the same card model (`ScopeView`); the dense renderer is removed.
+
+Recorded through PortAudio into a null sink: channels equal, one crossing a sweep
+over 43% of the height. No real scope or card was tested.

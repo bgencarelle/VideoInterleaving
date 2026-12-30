@@ -71,6 +71,7 @@ class ScopeFrameScheduler:
         self._request = None
         self._stopping = False
         self._busy = False
+        self._said = None
         self._woken = False
         self._epoch = 0
         self._thread = threading.Thread(
@@ -268,6 +269,10 @@ class ScopeFrameScheduler:
             self._stats["render_duration_ms"].append(float(duration_ms))
 
     def _record_failure(self, exc):
+        said = f"{type(exc).__name__}: {exc}"
+        if said != self._said:              # once, not sixty times a second
+            self._said = said
+            print(f"[SCOPE] a trace could not be drawn: {said}", flush=True)
         with self._condition:
             self._stats["failed"] += 1
             self._stats["last_error"] = f"{type(exc).__name__}: {exc}"
