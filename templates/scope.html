@@ -90,6 +90,27 @@
             margin: 0.5em 0;
         }
 
+        #scope-settings table { border-collapse: collapse; width: 100%; max-width: 70em; }
+        #scope-settings th, #scope-settings td {
+            border-bottom: 1px solid #333;
+            padding: .5em 1em .5em 0;
+            text-align: left;
+            vertical-align: top;
+            line-height: 1.4;
+        }
+        #scope-settings td { color: #ccc; }
+        #scope-settings p, #scope-settings li { color: #ccc; line-height: 1.5; max-width: 70em; }
+        #scope-settings b { color: #0f0; }
+        /* Phones: one setting at a time, each scope's value under its name. */
+        @media (max-width: 760px) {
+            #scope-settings thead { display: none; }
+            #scope-settings tr, #scope-settings th, #scope-settings td { display: block; }
+            #scope-settings tr { border-bottom: 1px solid #333; padding: .5em 0; }
+            #scope-settings th, #scope-settings td { border: 0; padding: .2em 0; }
+            #scope-settings td:not([colspan])::before { content: "Y-T: "; color: #0f0; }
+            #scope-settings td:not([colspan]):nth-child(2)::before { content: "XY: "; }
+        }
+
         .warn {
             color: #fa0;
             font-size: 0.9em;
@@ -216,20 +237,73 @@
         <span id="sink-status"></span>
     </div>
     <div class="warn">
-        For XY, connect left to X and right to Y. For a single-input Y-T scope,
-        choose the Y-T mode above: the picture is turned to stand upright.
-        Connect the mono output (in stereo, the right channel) to the input, trigger on the rising edge near
-        the top of the signal, and set the timebase so one trace
-        (1/60 second) fills the screen. Turn the volume
-        up full &mdash; the level is the picture size, and anything the
-        operating system does to the signal (EQ, "enhancements", spatial audio)
-        will distort it.
+        Turn the volume up full and switch off EQ, "enhancements" and spatial
+        audio: the level is the picture size, and any processing distorts it.
+        Do not play this through speakers or headphones.
         <br><br>
         Audio goes to your system's default output unless you pick another.
         Where supported, the picker requests output access only. Otherwise,
         select the output in system sound settings before starting.
         This page never requests microphone access.
     </div>
+</div>
+
+<div class="control-panel" id="scope-settings">
+    <h2>Recommended scope settings</h2>
+    <p>Starting points. The signal is 60 sweeps a second at 48 kHz; your eye, or
+       the scope's persistence, blends them into the picture.</p>
+    <table>
+        <thead><tr><th></th><th>XY scope (two inputs)</th><th>Y-T scope (one input)</th></tr></thead>
+        <tbody>
+        <tr><th>On this page</th>
+            <td>Signal: XY stereo. Any mode; start with raster, or vector if
+                shading does not show.</td>
+            <td>Mode: Y-T. Signal: X only.</td></tr>
+        <tr><th>Cable</th>
+            <td>Left to X (CH1), right to Y (CH2), grounds together.</td>
+            <td>Either channel to CH1. In stereo, the right one.</td></tr>
+        <tr><th>Display</th>
+            <td>XY mode.</td>
+            <td>Normal (Y-T) mode.</td></tr>
+        <tr><th>Volts per division</th>
+            <td>Start at 0.5 V, the same on both channels, then adjust both
+                alike until the picture fills the screen.</td>
+            <td>Start at 0.5 V, then adjust until the picture fills the height.</td></tr>
+        <tr><th>Time per division</th>
+            <td>Analogue: not used. Digital: 5 ms, so that each capture holds
+                a few sweeps.</td>
+            <td>2 ms. One picture is 16.7 ms wide; use the fine control to fill
+                the screen.</td></tr>
+        <tr><th>Trigger</th>
+            <td>Not needed. Digital: Auto.</td>
+            <td>CH1, rising edge, Normal. Raise the level until the picture is
+                lost, then lower it until it just locks: the trigger spike is
+                the highest point. Holdoff, if there is one: 15 ms.</td></tr>
+        <tr><th>Persistence</th>
+            <td colspan="2">Digital: 100 ms, or the shortest setting. Longer smears
+                moving pictures. Analogue: none needed.</td></tr>
+        <tr><th>Intensity</th>
+            <td colspan="2">Low, with sharp focus: brightness is how long the beam
+                stays, and too much hides the shading. Digital: turn intensity
+                grading on, and show dots instead of vectors if lines cover the
+                picture.</td></tr>
+        <tr><th>Input</th>
+            <td colspan="2">DC coupling, 1&times; probe or a plain cable, 20 MHz
+                bandwidth limit on.</td></tr>
+        </tbody>
+    </table>
+    <h3>If it looks wrong</h3>
+    <ul>
+        <li><b>On its side:</b> swap the two inputs.</li>
+        <li><b>Upside down:</b> invert Y (CH2), or CH1 on a Y-T scope.</li>
+        <li><b>Mirrored on an XY scope:</b> invert X (CH1).</li>
+        <li><b>A diagonal line on an XY scope:</b> it is getting mono. Choose XY
+            stereo above, and check that the system's mono audio is off.</li>
+        <li><b>Stretched:</b> the two channels have different volts per division.</li>
+        <li><b>Rolling or torn on a Y-T scope:</b> the trigger level is too low.</li>
+        <li><b>A dot or line at the edge:</b> that is the trigger spike; move it
+            just off the screen.</li>
+    </ul>
 </div>
 
 <script src="/static/scope_renderer.js?v=sound-1"></script>
