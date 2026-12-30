@@ -434,8 +434,8 @@ The live input (`v7_live_input.LiveInput`):
   mode the decoder then takes the newest packet whose marker validates, which
   is normally the packet before the new header.
 
-`receive --temporal-fusion held` (off by default; GUI: Held-picture
-averaging) averages successive accepted packets of the fold profiles, stereo
+`receive --temporal-fusion held` (off by default; command line only,
+not in the window) averages successive accepted packets of the fold profiles, stereo
 and mono,
 before the fold is undone (`animation_modem/v7_temporal.py`). It is a
 per-coefficient Kalman filter on the equalizer output: an observation is the
@@ -820,7 +820,11 @@ B = C = 1/3), `spline36`, `robidoux`, `robidoux-sharp`, `cubic-bspline`,
 planes and convert to RGB in the shader with the full-range BT.601 matrix
 that matches Pillow's convention.
 
-Further display stages (receiver GUI settings):
+The receiver GUI has no choice of upscaler, enlargement or dither: it always uses
+`bicubic`, `4x` and dither, since the others show no difference or a worse picture.
+The plain viewer (`tools/v7_gl_viewer.py`) offers the upscalers.
+
+Further display stages:
 
 - **DCT reconstruction** (`off`, `2x`, `4x`, `8x`, `16x`, `viewport`):
   re-evaluates each plane's cosine expansion on a larger grid. The plane's
@@ -837,9 +841,9 @@ Further display stages (receiver GUI settings):
   coder grid (1.5 cells per luma grid sample), so its energy stays just above
   the band the wire carries at any window size; it is strongest where the
   picture has detail and absent in black. It adds no information.
-- **Output dither** (on, off): adds ±1 code of triangular noise per channel
+- **Output dither**: adds ±1 code of triangular noise per channel
   before the 8-bit framebuffer rounds, so smooth gradients do not band on a
-  large screen. On by default; Exact pixels are never dithered.
+  large screen. Exact pixels are never dithered.
 - **Colour detail** (`off`, `guided`): rebuilds each chroma plane on the luma
   grid. Within a small neighbourhood the slope of chroma against luma is
   measured in the band both planes were sent in; that slope times the luma

@@ -9,9 +9,10 @@ shapes. What the base is missing is added up by kind: plane, how busy the base
 is there, and place in the 8 x 8 square (see src/detail.rs). Build again after,
 run once more with --touches in front, for the last touches, and build again.
 The last touches in
-the file are still version 11's, at 0.7 of their size: learned anew with
-version 12's coder a few busy pictures made them twice as large, and on lines
-with slight hiss they then added more noise than detail.
+the file are still version 11's, at that size: learned anew with version 12's
+coder a few busy pictures made them twice as large. Version 13 was tried with
+0.7 to 3 times the size: larger ones are a little better on a clean line and add
+noise on one with slight hiss.
 Only these averages are kept. The --snow pictures are frames of TV snow
 (pytvProject's make_static.py makes them); some pictures get mixed with them.
 """

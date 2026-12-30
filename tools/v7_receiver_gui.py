@@ -29,9 +29,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.v7_gl_viewer import (CHROMA_LABELS, CHROMA_MODES,
-                                DISPLAY_LABELS, DISPLAY_MODES,
-                                DCT_RECONSTRUCTION_LABELS,
-                                DCT_RECONSTRUCTION_MODES, DITHER_AMOUNT,
+                                DITHER_AMOUNT,
                                 FILTER_PRECOMPUTE_MODES,
                                 FLOAT_FRAGMENT_SHADER, FLOAT_MODE_IDS,
                                 FRAGMENT_SHADER, GRAIN_AMOUNT,
@@ -68,11 +66,9 @@ RESOURCE_REFRESH_SECONDS = 1.0
 DEVICE_REFRESH_SECONDS = 3.0
 FULLSCREEN_TOOLBAR_HIDE_SECONDS = 2.0
 FULLSCREEN_TOOLBAR_EDGE = 14
-DISPLAY_MENU_ROW_HEIGHT = 29
 # Image only fills the window when it is within this much of the picture's
 # shape (the operating system rounds a locked window to whole pixels).
 IMAGE_ONLY_SNAP = 0.02
-DISPLAY_MENU_WIDTH = 250
 RECEIVER_PREFERENCES_PATH = (
     Path.home()/'.config'/'modemTest'/'v7_receiver_gui.json')
 # Version 2 goes with the sender window's move to V8: settings saved before it
@@ -142,7 +138,7 @@ def _create_graphics_context(glfw, moderngl, wayland=None):
         glfw.window_hint(glfw.RESIZABLE, glfw.TRUE)
         try:
             window = glfw.create_window(
-                *window_size, 'V7 Receiver · Setup', None, None)
+                *window_size, 'Receiver · Setup', None, None)
         except Exception as exc:
             failures.append(f'{api}: window creation raised {exc}')
             continue
@@ -212,23 +208,24 @@ ASPECT_OPTION_LABELS = {
 CONFIG_SECTIONS = (
     ('Receive', ('device', 'read', 'audio_output_device', 'View',
                  'audio_volume', 'audio_muted')),
-    ('Display', ('Display upscaler', 'Display grain',
-                 'Output dither', 'show_sync_warning')),
-    ('Sound details', ('channels', 'noise_guard', 'freewheel_seconds')),
-    ('Picture details', ('Edge reconstruction', 'Edge strength', 'DCT reconstruction',
-                 'Colour detail', 'aspect_layout', 'temporal_fusion',
-                 'Adaptive profile tables (.npz)')),
-    ('Startup view', ('fullscreen', 'image_only', 'show_diagnostics')),
-    ('Output and logging', ('save_dir', 'no_log', 'log', 'diagnostics',
-                            'headless')),
+    ('Sound details', ('channels', 'noise_guard', 'freewheel_seconds',
+                       'mono_video_side', 'show_sync_warning')),
+    ('Only for V7 pictures', ('Edge reconstruction', 'Edge strength',
+                              'Colour detail', 'Display grain',
+                              'aspect_layout')),
+    ('Startup and saving', ('fullscreen', 'image_only', 'show_diagnostics',
+                            'save_dir')),
 )
+# Not on the page: switches of the program itself, and V7 experiments. They keep
+# their defaults here; on the command line they are still there.
+NOT_ON_THE_PAGE = ('headless', 'no_log', 'log', 'diagnostics', 'temporal_fusion',
+                   'nested_smooth', 'Adaptive profile tables (.npz)')
 # What most uses need. Every other section starts folded.
 ALWAYS_OPEN_SECTIONS = ('Receive',)
 # Cell widths in grid columns: long values take the whole line, a few take
 # two cells, everything else (numbers, short pickers, on/off) one.
 FULL_WIDTH_SETTINGS = ('device', 'audio_output_device', 'save_dir', 'read')
-DOUBLE_WIDTH_SETTINGS = ('Display upscaler', 'Edge reconstruction',
-                         'aspect_layout')
+DOUBLE_WIDTH_SETTINGS = ('Edge reconstruction', 'aspect_layout')
 # Not signalled on the wire: the sender must be set the same.
 MATCH_SETTINGS = ('aspect_layout',)
 HIDDEN_DECODE_OPTIONS = frozenset((
@@ -240,15 +237,18 @@ HIDDEN_DECODE_OPTIONS = frozenset((
     'tone_equalization'))
 
 
-# View: like a TV, or the received pixels exactly, for testing (and for the V7
-# sender's Pixel encode). Exact pixels replace the whole smooth display chain,
-# so the other display choices are then locked and have no effect.
+# View is the only choice about how pictures look: like a TV, or the received
+# pixels exactly, for testing (and for the V7 sender's Pixel encode). Enlarging,
+# scaler and dither are not settings: measured, no other choice than these shows a
+# difference on either version's pictures, except for the worse.
 VIEW_LABEL = 'View'
 VIEW_LABELS = {'tv': 'TV (smooth, no halos)', 'pixels': 'Exact pixels (testing)'}
-SMOOTH_DISPLAY_LABELS = ('Display upscaler', 'DCT reconstruction',
-                         'Display grain', 'Edge reconstruction',
-                         'Edge strength', 'Colour detail',
-                         'Output dither')
+VIEW_HELP = ('TV: how to watch. Exact pixels: every received pixel as a square, '
+             'nothing smoothed, for checking what arrived.')
+# These rebuild what V7's few numbers leave out; V8 pictures do not use them, but
+# for the grain. Exact pixels switches them off.
+V7_DISPLAY_LABELS = ('Edge reconstruction', 'Edge strength',
+                     'Colour detail', 'Display grain')
 
 
 @dataclass
@@ -538,14 +538,6 @@ def _make_fields(receive_parser, device_choices, audio_output_choices=()):
     fields.append(OptionField(
         None, 'tv', VIEW_LABEL, 'choice',
         tuple((label, name) for name, label in VIEW_LABELS.items())))
-    fields.append(OptionField(None, RECOMMENDED_DISPLAY_MODE,
-                              'Display upscaler', 'choice',
-                              tuple((DISPLAY_LABELS[name], name)
-                                    for name in DISPLAY_MODES)))
-    fields.append(OptionField(
-        None, RECOMMENDED_DCT_RECONSTRUCTION, 'DCT reconstruction', 'choice',
-        tuple((DCT_RECONSTRUCTION_LABELS[name], name)
-              for name in DCT_RECONSTRUCTION_MODES if name != 'pixel')))
     fields.append(OptionField(
         None, 'off', 'Display grain', 'choice',
         tuple((GRAIN_LABELS[name], name) for name in GRAIN_MODES)))
@@ -556,7 +548,6 @@ def _make_fields(receive_parser, device_choices, audio_output_choices=()):
         None, RECOMMENDED_EDGE_STRENGTH, 'Edge strength', 'choice',
         tuple((EDGE_STRENGTH_LABELS[value], value)
               for value in EDGE_STRENGTHS)))
-    fields.append(OptionField(None, True, 'Output dither', 'bool'))
     fields.append(OptionField(
         None, RECOMMENDED_CHROMA_MODE, 'Colour detail', 'choice',
         tuple((CHROMA_LABELS[name], name) for name in CHROMA_MODES)))
@@ -611,29 +602,6 @@ def _fit_text(text, font, width):
     while text and text != '…' and font.getlength(text) > width:
         text = text[:-2]+'…'
     return text
-
-
-def _logical_rect_to_framebuffer(rect, window_size, framebuffer_size):
-    """Scale a top-left-origin logical rectangle to GL scissor coordinates."""
-    window_width, window_height = window_size
-    framebuffer_width, framebuffer_height = framebuffer_size
-    if window_width <= 0 or window_height <= 0:
-        return 0, 0, 0, 0
-    scale_x = framebuffer_width/window_width
-    scale_y = framebuffer_height/window_height
-    left, top, right, bottom = rect
-    x0 = round(left*scale_x)
-    x1 = round(right*scale_x)
-    y0 = framebuffer_height-round(bottom*scale_y)
-    y1 = framebuffer_height-round(top*scale_y)
-    return x0, y0, max(0, x1-x0), max(0, y1-y0)
-
-
-def _draw_scissored_ui(context, framebuffer_size, scissor, texture,
-                       vertex_array, triangle_mode):
-    """Draw the UI texture over the current picture inside one rectangle."""
-    _draw_scissored_ui_regions(context, framebuffer_size, (scissor,), texture,
-                               vertex_array, triangle_mode)
 
 
 def _draw_scissored_ui_regions(context, framebuffer_size, scissors, texture,
@@ -743,8 +711,6 @@ class ReceiverGui:
         self.scroll = 0
         self.dropdown = None
         self.dropdown_scroll = 0
-        self.display_menu_open = False
-        self.display_menu_index = 0
         self.editing = False
         self.edit_buffer = ''
         self.notice = 'Review the selected input and settings, then start receiving.'
@@ -833,7 +799,7 @@ class ReceiverGui:
             return (str(field.value) if field.value else
                     'Choose a WAV file…' if field.dest == 'read' else
                     'Choose a folder…')
-        if field.locked and field.label in SMOOTH_DISPLAY_LABELS:
+        if field.locked and field.label in V7_DISPLAY_LABELS:
             return 'Off while View is Exact pixels'
         if field.kind == 'bool':
             if field.locked:
@@ -1027,7 +993,6 @@ class ReceiverGui:
         primary = glfw.get_primary_monitor()
         if primary is None:
             return
-        self.display_menu_open = False
         self._release_window_aspect(glfw, window)
         if self.fullscreen:
             x, y = self.windowed_bounds['position']
@@ -1066,7 +1031,6 @@ class ReceiverGui:
             self.dirty = True
 
     def _toggle_details(self):
-        self.display_menu_open = False
         self.page = 'info'
         field = next(field for field in self.fields
                      if field.dest == 'show_diagnostics')
@@ -1090,7 +1054,7 @@ class ReceiverGui:
             return
         if not self.fullscreen:
             self.toolbar_visible = True
-        elif (self.dropdown is not None or self.display_menu_open or
+        elif (self.dropdown is not None or
               self.editing or cursor_y <= FULLSCREEN_TOOLBAR_EDGE):
             self.toolbar_visible = True
             if not was_visible:
@@ -1164,7 +1128,6 @@ class ReceiverGui:
         enabled = bool(enabled)
         if enabled == self.image_only:
             return
-        self.display_menu_open = False
         if enabled:
             self.image_only_previous_page = self.page
             self.image_only = True
@@ -1190,12 +1153,12 @@ class ReceiverGui:
 
     def _apply_display_fields(self):
         """Set the display state from the display fields. With View on Exact
-        pixels, the smooth-display fields keep their values but are locked and
+        pixels, the V7 display fields keep their values but are locked and
         the picture is the sent grid as hard pixels."""
         values = {field.label: field for field in self.fields
                   if field.action is None}
         self.pixel_display = values[VIEW_LABEL].value == 'pixels'
-        for label in SMOOTH_DISPLAY_LABELS:
+        for label in V7_DISPLAY_LABELS:
             values[label].locked = self.pixel_display
         if self.pixel_display:
             self.display_mode = 'nearest'
@@ -1204,14 +1167,13 @@ class ReceiverGui:
             self.edge_mode = 'off'
             self.chroma_mode = 'off'
             self.dither = False
-            self.display_menu_open = False
         else:
-            self.display_mode = values['Display upscaler'].value
-            self.dct_reconstruction = values['DCT reconstruction'].value
+            self.display_mode = RECOMMENDED_DISPLAY_MODE
+            self.dct_reconstruction = RECOMMENDED_DCT_RECONSTRUCTION
             self.grain_mode = values['Display grain'].value
             self.edge_mode = values['Edge reconstruction'].value
             self.chroma_mode = values['Colour detail'].value
-            self.dither = bool(values['Output dither'].value)
+            self.dither = True
         self.edge_strength = values['Edge strength'].value
         self.picture_dirty = True
 
@@ -1417,8 +1379,6 @@ class ReceiverGui:
         self.dropdown_scroll = 0
         if field.action is None:
             self._apply_display_fields()
-            if field.label == 'Display upscaler':
-                self.display_menu_open = False
         self.notice = f'{field.label}: {self._field_value_label(field)}'
         self._update_runtime_option(field)
         if field.dest in ('device', 'audio_output_device', 'audio_muted',
@@ -1474,14 +1434,11 @@ class ReceiverGui:
             self._record_device_choice(field)
             if field.dest == 'experimental_fold':
                 self._clear_other_profiles(field.dest)
-            if field.label == 'Display upscaler':
-                self.display_menu_open = False
         if field.action is None:
             self._apply_display_fields()
         self.notice = f'{field.label}: {self._field_value_label(field)}'
         if field.label == VIEW_LABEL and self.pixel_display:
-            self.notice = ('View: exact pixels · the other display choices '
-                           'are off')
+            self.notice = 'View: exact pixels'
         self._update_runtime_option(field)
         if field.dest in ('device', 'audio_output_device', 'audio_muted',
                           'audio_volume', 'noise_guard', 'freewheel_seconds',
@@ -2072,6 +2029,21 @@ class ReceiverGui:
             return 'Choose an input in Setup, then press Start.'
         return 'Press Start to receive.'
 
+    def _picture_size(self):
+        """Columns × rows of the picture on show, and of what if part of it
+        was lost: so a small picture is not taken for a poor window."""
+        frame = self.current_frame
+        if frame is None or not getattr(frame, 'shapes', None):
+            return '--'
+        rows, cols = frame.shapes[0]
+        text = f'{cols} × {rows}'
+        if getattr(frame, 'finished', False):
+            from animation_modem import v8
+            full = v8.full_size(frame.aspect)
+            if full is not None and full[0]*full[1] > rows*cols:
+                text += f' of {full[1]} × {full[0]} (detail lost)'
+        return text
+
     def _render_info(self, image, draw, font, small, mono):
         width, height = image.size
         fullscreen_image = self._video_fullscreen()
@@ -2142,9 +2114,10 @@ class ReceiverGui:
                 audio = f'RESELECT · {audio_error}'
             input_error = meter.get('input_device_error')
             sync = meter.get('sync_state', 'acquiring')
+            size = self._picture_size()
             if width < 720:
                 if self.current_frame is not None:
-                    detail = (f'{state} · sync {sync} · {count} pictures · '
+                    detail = (f'{state} · {size} · sync {sync} · {count} pictures · '
                               f'input {input_fps:.1f} fps')
                 elif self.started:
                     detail = f'{state} · sync {sync}'
@@ -2156,7 +2129,7 @@ class ReceiverGui:
                 display = ('' if self.display_latency_ms is None else
                            f' · GUI handoff {self.display_latency_ms:.1f} ms')
                 # Sync and the picture rate first: the end gets cut first.
-                detail = (f'{state} · sync {sync} · {count} pictures · '
+                detail = (f'{state} · {size} · sync {sync} · {count} pictures · '
                           f'input {input_fps:.1f} fps · {routing} · '
                           f'audio {audio}{display} · {status}')
             else:
@@ -2170,40 +2143,6 @@ class ReceiverGui:
                       (147, 206, 169) if self.started else
                       (189, 203, 214), font=small)
             self._render_copy(draw, small, footer_top+3, width, height, detail)
-
-    def _render_display_menu(self, image, draw, small):
-        bounds = self._display_menu_bounds(image.size[0])
-        if bounds is None:
-            return
-        left, menu_top, right, menu_bottom = bounds
-        draw.rounded_rectangle((left, menu_top, right, menu_bottom), radius=5,
-                               fill=(12, 22, 31, 250),
-                               outline=(93, 132, 155), width=1)
-        for index, mode in enumerate(DISPLAY_MODES):
-            top = menu_top+2+index*DISPLAY_MENU_ROW_HEIGHT
-            box = (left+2, top, right-2, top+DISPLAY_MENU_ROW_HEIGHT-1)
-            if mode == self.display_mode:
-                draw.rectangle(box, fill=(42, 75, 96))
-            if index == self.display_menu_index:
-                draw.rectangle(box, outline=(105, 165, 195), width=1)
-            label = _fit_text(DISPLAY_LABELS[mode], small, right-left-20)
-            draw.text((left+10, top+6), label, fill=(235, 241, 246),
-                      font=small)
-            self.hits[f'display_mode:{mode}'] = (
-                left, top, right, top+DISPLAY_MENU_ROW_HEIGHT-1)
-
-    def _display_menu_bounds(self, width):
-        if (not self.display_menu_open or self.page != 'info' or
-                self.image_only or not self.toolbar_visible):
-            return None
-        button = self.hits.get('mode_button')
-        if button is None:
-            return None
-        left = button[0]
-        right = min(width-14, left+DISPLAY_MENU_WIDTH)
-        top = TOOLBAR_HEIGHT+2
-        bottom = top+len(DISPLAY_MODES)*DISPLAY_MENU_ROW_HEIGHT+4
-        return left, top, right, bottom
 
     def _canvas(self, size):
         width, height = size
@@ -2225,11 +2164,9 @@ class ReceiverGui:
                 ('config_tab', 'Setup', 12, 104),
                 ('info_tab', 'Live', 112, 184),
                 ('start_stop', 'Stop' if self.started else 'Start', 192, 284),
-                ('mode_button', 'Exact pixels' if self.pixel_display else
-                 f'{DISPLAY_LABELS[self.display_mode]}  ▾',
-                 width-414, width-300),
-                ('details_button', 'Info On' if diagnostics_visible else
-                 'Info Off', width-292, width-220),
+                ('mode_button', 'View: exact' if self.pixel_display else
+                 'View: TV', width-414, width-300),
+                ('details_button', 'Info', width-292, width-220),
                 ('image_only', 'Image only', width-212, width-112),
                 ('fullscreen', 'Fullscreen', width-104, width-12),
             )
@@ -2248,7 +2185,8 @@ class ReceiverGui:
                     ('config_tab', 'Setup', 84),
                     ('info_tab', 'Live', 64),
                     ('start_stop', 'Stop' if self.started else 'Start', 80),
-                    ('mode_button', 'Mode', 54),
+                    ('mode_button', 'Exact' if self.pixel_display else 'TV',
+                     54),
                     ('details_button', 'Info', 48),
                     ('image_only', 'Image', 58),
                     ('fullscreen', 'Full', 52),
@@ -2267,7 +2205,8 @@ class ReceiverGui:
                     continue
                 self.hits[key] = (x1, 9, x2, 46)
                 active = ((key == 'config_tab' and self.page == 'config') or
-                          (key == 'info_tab' and self.page == 'info'))
+                          (key == 'info_tab' and self.page == 'info') or
+                          (key == 'details_button' and diagnostics_visible))
                 fill = ((39, 67, 86) if active else
                         (99, 65, 34) if key == 'mute_button' and
                         label == 'Muted' else
@@ -2298,8 +2237,6 @@ class ReceiverGui:
             self._render_config(image, draw, font, small, mono)
         else:
             self._render_info(image, draw, font, small, mono)
-            if not self._video_fullscreen():
-                self._render_display_menu(image, draw, small)
         return np.ascontiguousarray(np.asarray(image, dtype=np.uint8))
 
     def _field_key(self, field):
@@ -2313,6 +2250,8 @@ class ReceiverGui:
                 placed[key] = (title, position)
         groups = {title: [] for title, _keys in CONFIG_SECTIONS}
         for index, field in enumerate(self.fields):
+            if self._field_key(field) in NOT_ON_THE_PAGE:
+                continue
             title, position = placed.get(
                 self._field_key(field),
                 (CONFIG_SECTIONS[-1][0], len(placed)+index))
@@ -2455,8 +2394,8 @@ class ReceiverGui:
         if field is None:
             return ''
         help_text = (getattr(field.action, 'help', '') if field.action
-                     else 'Display-only option; does not affect the decoded '
-                     'values.')
+                     else VIEW_HELP if field.label == VIEW_LABEL else
+                     'Changes only how V7 pictures are drawn.')
         return '' if help_text == argparse.SUPPRESS else (help_text or '')
 
     def _footer_content(self):
@@ -2492,7 +2431,6 @@ class ReceiverGui:
             self._finish_edit(self.fields[self.selected])
         self.page = 'info' if self.page == 'config' else 'config'
         self.dropdown = None
-        self.display_menu_open = False
         self.editing = False
         self.dirty = True
 
@@ -2509,8 +2447,6 @@ class ReceiverGui:
         keys = list(self.hits)
         if self.dropdown is not None:
             keys.sort(key=lambda key: 0 if key.startswith('option:') else 1)
-        if self.display_menu_open:
-            keys.sort(key=lambda key: 0 if key.startswith('display_mode:') else 1)
         hit = next((key for key in keys
                     if self.hits[key][0] <= x < self.hits[key][2] and
                     self.hits[key][1] <= y < self.hits[key][3]), None)
@@ -2519,20 +2455,13 @@ class ReceiverGui:
         # page on screen until the next click.
         if hit is not None:
             self.dirty = True
-        is_display_choice = (hit is not None and
-                             hit.startswith('display_mode:'))
-        if (self.display_menu_open and not is_display_choice and
-                hit != 'mode_button'):
-            self.display_menu_open = False
         edit_valid = True
         if self.editing:
             edit_valid = self._finish_edit(self.fields[self.selected])
         if hit == 'config_tab':
             self.page, self.dropdown = 'config', None
-            self.display_menu_open = False
         elif hit == 'info_tab':
             self.page, self.dropdown = 'info', None
-            self.display_menu_open = False
         elif hit == 'copy_notice':
             self._copy_notice(glfw, window)
         elif hit == 'fullscreen':
@@ -2552,19 +2481,9 @@ class ReceiverGui:
             self._adjust_field(self._field('audio_muted'), 1)
         elif hit in ('volume_down', 'volume_up'):
             self._step_volume(-0.1 if hit == 'volume_down' else 0.1)
-        elif hit == 'mode_button' and self.pixel_display:
-            self._select_choice(self._labelled(VIEW_LABEL), 'tv')
         elif hit == 'mode_button':
-            self.dropdown = None
-            self.display_menu_open = not self.display_menu_open
-            self.display_menu_index = DISPLAY_MODES.index(self.display_mode)
-            self.dirty = True
-        elif is_display_choice:
-            mode = hit.split(':', 1)[1]
-            field = next(field for field in self.fields
-                         if field.label == 'Display upscaler')
-            self._select_choice(field, mode)
-            self.display_menu_open = False
+            self._select_choice(self._labelled(VIEW_LABEL),
+                                'tv' if self.pixel_display else 'pixels')
         elif hit and hit.startswith('option:') and self.dropdown is not None:
             index = int(hit.split(':', 1)[1])
             field = self.fields[self.dropdown]
@@ -2618,9 +2537,8 @@ class ReceiverGui:
                     self.editing = True
                     self.edit_buffer = '' if field.value is None else str(field.value)
             self.dirty = True
-        elif self.dropdown is not None or self.display_menu_open:
+        elif self.dropdown is not None:
             self.dropdown = None
-            self.display_menu_open = False
             self.dirty = True
         else:
             self.dirty = True
@@ -2645,7 +2563,6 @@ class ReceiverGui:
             self._set_image_only(False)
             self.page = 'config'
             self.dropdown = None
-            self.display_menu_open = False
             if self.fullscreen:
                 self._toggle_fullscreen(glfw, window)
             self._reveal_toolbar()
@@ -2677,26 +2594,6 @@ class ReceiverGui:
             if key in (glfw.KEY_ESCAPE, glfw.KEY_P):
                 self._set_image_only(False)
             return
-        if self.display_menu_open:
-            if key == glfw.KEY_ESCAPE:
-                self.display_menu_open = False
-                self.dirty = True
-                return
-            if key in (glfw.KEY_UP, glfw.KEY_DOWN):
-                direction = -1 if key == glfw.KEY_UP else 1
-                self.display_menu_index = (
-                    self.display_menu_index+direction) % len(DISPLAY_MODES)
-                self.dirty = True
-                return
-            if key in (glfw.KEY_ENTER, glfw.KEY_KP_ENTER):
-                mode = DISPLAY_MODES[self.display_menu_index]
-                field = next(field for field in self.fields
-                             if field.label == 'Display upscaler')
-                self._select_choice(field, mode)
-                self.display_menu_open = False
-                return
-            self.display_menu_open = False
-            self.dirty = True
         if key == glfw.KEY_F:
             self._toggle_fullscreen(glfw, window)
         elif key == glfw.KEY_P:
@@ -2708,7 +2605,6 @@ class ReceiverGui:
         elif key == glfw.KEY_C:
             self.page = 'config'
             self.dropdown = None
-            self.display_menu_open = False
             if self.fullscreen:
                 self._toggle_fullscreen(glfw, window)
             self.toolbar_visible = True
@@ -2868,10 +2764,7 @@ class ReceiverGui:
             return
         self._reveal_toolbar()
         delta = -1 if yoffset > 0 else 1
-        if self.display_menu_open:
-            self.display_menu_index = (
-                self.display_menu_index+delta) % len(DISPLAY_MODES)
-        elif self.dropdown is not None:
+        if self.dropdown is not None:
             field = self.fields[self.dropdown]
             self.dropdown_scroll = max(
                 0, min(max(0, len(field.options)-1),
@@ -3153,7 +3046,7 @@ class ReceiverGui:
 
                 if (self.fullscreen and self.toolbar_visible and
                         not self.image_only and self.dropdown is None and
-                        not self.display_menu_open and not self.editing and
+                        not self.editing and
                         glfw.get_cursor_pos(window)[1] >
                         FULLSCREEN_TOOLBAR_EDGE):
                     remaining = max(
@@ -3269,7 +3162,7 @@ class ReceiverGui:
                                 0.0, 1000*(time.monotonic()-
                                           self.current_frame.published_at))
                     self.dirty = False
-                    title = 'V7 Receiver · Image only'
+                    title = 'Receiver · Image only'
                     if title != self.last_title:
                         glfw.set_window_title(window, title)
                         self.last_title = title
@@ -3312,21 +3205,12 @@ class ReceiverGui:
                                 framebuffer_size, picture_viewport),
                             ui_texture, vertex_array, moderngl.TRIANGLES)
                         render_picture(picture_viewport)
-                        menu_bounds = self._display_menu_bounds(
-                            window_size[0])
-                        if menu_bounds is not None:
-                            scissor = _logical_rect_to_framebuffer(
-                                menu_bounds, window_size, framebuffer_size)
-                            _draw_scissored_ui(
-                                context, framebuffer_size, scissor,
-                                ui_texture, vertex_array,
-                                moderngl.TRIANGLES)
                     glfw.swap_buffers(window)
                     if picture_needs_draw and self.current_frame is not None:
                         self.display_latency_ms = max(
                             0.0, 1000*(time.monotonic()-
                                       self.current_frame.published_at))
-                title = ('V7 Receiver · ' +
+                title = ('Receiver · ' +
                          ('Receiving' if self.started else
                           'Stopped' if self.ever_started else 'Not started') +
                          f' · {self.page.capitalize()}')

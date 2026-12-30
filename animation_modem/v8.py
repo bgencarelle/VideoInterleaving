@@ -20,7 +20,7 @@ from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
-VERSION = 12                     # must match VERSION in native/v8/src/lib.rs
+VERSION = 13                     # must match VERSION in native/v8/src/lib.rs
 PACKET = 3920
 META = 5
 # Loop details take turns, one kind per packet (V7 hides them in its checksum).
@@ -108,13 +108,15 @@ def library(may_build=True):
                     ('v8_receiver_new', pointer, ()),
                     ('v8_receiver_free', None, (pointer,)),
                     ('v8_most_pixels', size, ()),
+                    ('v8_picture_size', ctypes.c_uint32, (size,)),
                     ('v8_receive', ctypes.c_int32,
                      (pointer, pointer, size, ctypes.c_double, ctypes.c_double,
                       size, pointer, pointer, pointer)),
                     ('v8_find', ctypes.c_int32,
                      (pointer, pointer, size, ctypes.c_double, pointer))):
-                if name == 'v8_sender_shown' and not hasattr(lib, name):
-                    continue            # built before the preview had it
+                if (name in ('v8_sender_shown', 'v8_picture_size') and
+                        not hasattr(lib, name)):
+                    continue            # built before the windows used it
                 function = getattr(lib, name)
                 function.restype, function.argtypes = result, arguments
             _library = lib
@@ -128,6 +130,15 @@ def available():
     except (V8Unavailable, OSError) as exc:
         return False, str(exc)
     return True, ''
+
+
+def full_size(aspect_code):
+    """(rows, columns) of a picture when everything arrives, or None."""
+    lib = library(may_build=False)
+    if not hasattr(lib, 'v8_picture_size'):
+        return None
+    size = lib.v8_picture_size(int(aspect_code) & 7)
+    return size >> 16, size & 0xffff
 
 
 def _address(array):

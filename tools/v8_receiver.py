@@ -195,8 +195,10 @@ class V8PacketReader:
         details = picture.details
         # 0 dB is noise only, 30 dB a good tape; the picture shrinks in between.
         quality = min(max(picture.signal_db/30, 0.0), 1.0)
-        shown = ('everything arrived' if picture.finest else
-                 f'{round(100*picture.detail)} % of the detail')
+        rows, cols = picture.shapes[0]
+        shown = f'{cols} × {rows}, ' + (
+            'everything arrived' if picture.finest else
+            f'finest detail lost, {round(100*picture.detail)} % of the rest')
         diag.update(displayable=True, head_confidence=quality, head_coverage=quality,
                     v8_quality=(f'V8 {shown} · '
                                 f'sound quality {picture.signal_db:.0f} dB'),

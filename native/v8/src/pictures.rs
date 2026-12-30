@@ -5,10 +5,8 @@ use crate::detail::{self, Map, Touches};
 use crate::format::{openings, size, BASE, FINEST, KINDS, MAP, PLANS, ROOM};
 use crate::picture::{colour, Source};
 
-/// at this step or worse the base would look squeezed, and a smaller plan is used
-const TOO_COARSE: i32 = 53;
-/// at this step (0 best .. 63) or better a larger plan may do, which is tried every RETRY packets
-const FINE: i32 = 45;
+/// A smaller plan is only for a picture whose base does not fit at all, like noise: hard pictures are mostly sharp ones,
+/// and lose more by being small than by being coarse. The larger one is tried again after so many packets.
 const RETRY: u32 = 8;
 const FULL: f32 = 1023.0;
 
@@ -97,11 +95,11 @@ impl Compressor {
         const LAST: usize = PLANS.len() - 1; let mut k = self.now; if self.fine >= RETRY && k > 0 { k -= 1; self.fine = 0; }
         let aspect = self.aspect;
         let ideal = loop {
-            let ideal = src.ideal(size(aspect, k, FINEST)); let s = self.stage(k, BASE)?; let a = ideal.planes(s.size, 2); let r = s.fit(&a, None, &|| late(0.4), tries); let hurry = late(0.3);
+            let ideal = src.ideal(size(aspect, k, FINEST)); let s = self.stage(k, BASE)?; let a = ideal.planes(s.size, 2); let r = s.fit(&a, None, &|| late(0.4), tries);
             match r {
-                Some((q, f)) if q < TOO_COARSE || k == LAST || hurry => { self.fine = if q < FINE { self.fine + 1 } else { 0 }; self.now = if hurry && q >= TOO_COARSE { (k + 1).min(LAST) } else { k }; return Ok((k, f, ideal)); }
+                Some((_, f)) => { self.fine += 1; self.now = k; return Ok((k, f, ideal)); }
                 None if k == LAST => { self.now = k; break ideal; }
-                _ => k += 1,
+                None => { self.fine = 0; k += 1; }
             }
         };
         // Noise can be too much even so: then this part, which must always arrive, is sent blurred.

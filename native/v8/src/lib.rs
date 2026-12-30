@@ -25,7 +25,7 @@ use picture::Source;
 use pictures::{Compressor, Restorer};
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, from_raw_parts_mut}, time::Instant};
 
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 13;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 
@@ -111,6 +111,9 @@ pub unsafe extern "C" fn v8_receiver_free(r: *mut Receiver) { drop(Box::from_raw
 /// Samples a receiver's planes can take, three together.
 #[no_mangle]
 pub extern "C" fn v8_most_pixels() -> usize { (0..8).map(|a| size(a, 0, FINEST)).map(|(h, w)| 3 * h * w).max().unwrap() }
+/// Height << 16 | width of a picture of this aspect code when everything arrives.
+#[no_mangle]
+pub extern "C" fn v8_picture_size(aspect: usize) -> u32 { let (h, w) = size(aspect, 0, FINEST); (h << 16 | w) as u32 }
 /// The picture of the last packet as a receiver shows it when everything arrives, for the sender's preview.
 /// out, shape: as for v8_source_planes. keep: hold on to it from the next packet on (costs a little time). 0, or -1: there is none.
 /// # Safety

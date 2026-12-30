@@ -104,7 +104,7 @@ impl Source {
 /// equal step small coloured things come out grey in places.
 pub const LUMA: f32 = 0.5;
 /// Colour at full size (cut = 1) in turn at this share of its range: at more it takes too much from the brightness.
-pub fn colour(cut: usize) -> f32 { if cut == 1 { 0.65 } else { 1.0 } }
+pub fn colour(cut: usize) -> f32 { if cut == 1 { 0.38 } else { 1.0 } }
 impl Source {
     /// Step one of two: the one picture that everything in a packet is about, at the size of its finest part, as near to
     /// the source as that size allows. Step two, the coding, only ever looks at this.

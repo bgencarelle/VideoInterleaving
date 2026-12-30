@@ -14,8 +14,7 @@ from tools.v7_gl_viewer import (DISPLAY_MODES, FILTER_LUT_MODES,
                                 toolbar_layout, _toolbar_image,
                                 resample_filter_planes,
                                 _diagnostic_image)
-from tools.v7_receiver_gui import (_draw_scissored_ui,
-                                   _draw_scissored_ui_regions,
+from tools.v7_receiver_gui import (_draw_scissored_ui_regions,
                                    _scissors_outside_viewport)
 from tools.v7_viewer import main as preview_main
 
@@ -426,8 +425,8 @@ class FloatShaderReferenceTests(unittest.TestCase):
             self.context.viewport = (0, 0, *size)
             self.context.clear(0, 0, 1, 1)
 
-            _draw_scissored_ui(
-                self.context, size, (2, 2, 3, 3), overlay,
+            _draw_scissored_ui_regions(
+                self.context, size, ((2, 2, 3, 3),), overlay,
                 vertex_array, self.moderngl.TRIANGLES)
 
             pixels = np.frombuffer(output.read(alignment=1), dtype=np.uint8)

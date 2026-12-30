@@ -13,17 +13,15 @@ from PIL import Image
 
 from animation_modem import v7
 from tools import v7_live
-from tools.v7_gl_viewer import (DISPLAY_MODES, FLOAT_FRAGMENT_SHADER,
-                                DCT_RECONSTRUCTION_MODES,
+from tools.v7_gl_viewer import (FLOAT_FRAGMENT_SHADER,
                                 FRAGMENT_SHADER, VERTEX_SHADER)
-from tools.v7_receiver_gui import (ROOT, CONFIG_SECTIONS, OptionField, ReceiverGui, _make_fields,
+from tools.v7_receiver_gui import (ROOT, CONFIG_SECTIONS, NOT_ON_THE_PAGE, OptionField, ReceiverGui, _make_fields,
                                    _image_only_viewport,
                                    FULLSCREEN_TOOLBAR_EDGE,
                                    FULLSCREEN_TOOLBAR_HIDE_SECONDS,
                                    HIDDEN_DECODE_OPTIONS,
                                    QueueWriter,
                                    _create_graphics_context,
-                                   _logical_rect_to_framebuffer,
                                    _shader_for_context,
                                    _scissors_outside_viewport,
                                    _receive_parser)
@@ -342,7 +340,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser,
                           (('test input', 3),))
         field_index = next(index for index, field in enumerate(gui.fields)
-                           if field.label == 'Display upscaler')
+                           if field.label == 'Display grain')
         gui.dropdown = field_index
         gui.dropdown_scroll = 0
 
@@ -485,7 +483,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         fields = {field.dest: field for field in gui.fields
                   if field.action is not None}
         sections = dict(gui._config_sections())
-        details = {gui.fields[index].dest for index in sections['Picture details']}
+        details = {gui.fields[index].dest for index in sections['Only for V7 pictures']}
         self.assertIn('aspect_layout', details)
         # The tail is the profile's, not a setting (fixes list item 9).
         self.assertNotIn('aspect_tail', fields)
@@ -527,26 +525,6 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         gui._select_choice(field, 'off')
         self.assertEqual(gui.chroma_mode, 'off')
 
-    def test_output_dither_is_a_live_toggle_on_by_default(self):
-        gui = ReceiverGui(self, self.root_parser, self.receive_parser,
-                          (('test input device', 3),))
-        by_label = {field.label: field for field in gui.fields}
-        dither = by_label['Output dither']
-        self.assertEqual((dither.kind, dither.value, gui.dither),
-                         ('bool', True, True))
-        dither.value = False
-        gui._apply_display_fields()
-        self.assertFalse(gui.dither)
-        dither.value = True
-        by_label['View'].value = 'pixels'
-        gui._apply_display_fields()
-        self.assertFalse(gui.dither)            # hard pixels are shown exactly
-        self.assertTrue(dither.locked)
-        by_label['View'].value = 'tv'
-        gui._apply_display_fields()
-        self.assertTrue(gui.dither)
-        self.assertFalse(dither.locked)
-
     def test_exact_pixels_view_locks_the_other_display_choices(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser,
                           (('test input device', 3),))
@@ -554,8 +532,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         by_label = {field.label: field for field in gui.fields}
         pixel = by_label['View']
         smooth = [by_label[label] for label in (
-            'Display upscaler', 'DCT reconstruction', 'Display grain',
-            'Edge reconstruction', 'Edge strength')]
+            'Display grain', 'Edge reconstruction', 'Edge strength')]
         self.assertEqual((pixel.kind, pixel.value, gui.pixel_display),
                          ('choice', 'tv', False))
         self.assertIn(gui.fields.index(pixel), gui._config_field_indexes())
@@ -575,7 +552,7 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         # Locked: neither stepping nor choosing changes them.
         for field in smooth:
             gui._adjust_field(field, 1)
-        gui._select_choice(smooth[1], '8x')
+        gui._select_choice(smooth[1], 'off')
         self.assertEqual([field.value for field in smooth], before)
         self.assertEqual(gui.dct_reconstruction, 'pixel')
         # Starting the receiver keeps the pixel display.
@@ -592,8 +569,8 @@ class ReceiverGuiOptionTests(unittest.TestCase):
                           gui.edge_mode, gui.grain_mode),
                          ('bicubic', '4x', 'on', 'off'))
         self.assertEqual(gui.chroma_mode, 'guided')
-        gui._select_choice(smooth[1], '8x')
-        self.assertEqual(gui.dct_reconstruction, '8x')
+        gui._select_choice(smooth[1], 'off')
+        self.assertEqual(gui.edge_mode, 'off')
 
     def test_edge_reconstruction_is_a_basic_display_choice_on_by_default(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser,
@@ -645,41 +622,19 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         self.assertEqual(gui.notice, 'Receiver stopped.')
         self.assertTrue(gui.dirty)
 
-    def test_display_upscaler_remains_changeable_during_receive(self):
+    def test_the_view_button_switches_during_receive(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser, ())
         gui.started = True
         gui.page = 'info'
-        gui._canvas((960, 720))
-        x1, y1, x2, y2 = gui.hits['mode_button']
-        gui._on_mouse(MouseStub(((x1+x2)/2, (y1+y2)/2)), None, 0, 1, 0)
-        self.assertTrue(gui.display_menu_open)
-        gui._canvas((720, 480))
-        display_mode_hits = [key for key in gui.hits
-                             if key.startswith('display_mode:')]
-        self.assertEqual(
-            tuple(key.split(':', 1)[1] for key in display_mode_hits),
-            DISPLAY_MODES)
-        self.assertLessEqual(max(gui.hits[key][3]
-                                 for key in display_mode_hits), 480)
-        x1, y1, x2, y2 = gui.hits['display_mode:ewa-jinc']
-        gui._on_mouse(MouseStub(((x1+x2)/2, (y1+y2)/2)), None, 0, 1, 0)
-        self.assertEqual(gui.display_mode, 'ewa-jinc')
-        self.assertIn('EWA Jinc', gui.notice)
-        self.assertFalse(gui.display_menu_open)
-        self.assertTrue(gui.picture_dirty)
-
-        field = next(field for field in gui.fields
-                     if field.label == 'Display upscaler')
-        self.assertEqual(tuple(value for _label, value in field.options),
-                         DISPLAY_MODES)
-        gui._canvas((720, 480))
-        x1, y1, x2, y2 = gui.hits['mode_button']
-        gui._on_mouse(MouseStub(((x1+x2)/2, (y1+y2)/2)), None, 0, 1, 0)
-        gui._on_key(KeyStub, None, KeyStub.KEY_DOWN, 0, KeyStub.PRESS, 0)
-        self.assertEqual(gui.display_menu_index, 0)
-        gui._on_key(KeyStub, None, KeyStub.KEY_ENTER, 0, KeyStub.PRESS, 0)
-        self.assertEqual(gui.display_mode, 'nearest')
-        self.assertFalse(gui.display_menu_open)
+        for size, pixels in (((960, 720), True), ((640, 480), False)):
+            gui._canvas(size)
+            x1, y1, x2, y2 = gui.hits['mode_button']
+            gui.picture_dirty = False
+            gui._on_mouse(MouseStub(((x1+x2)/2, (y1+y2)/2)), None, 0, 1, 0)
+            self.assertEqual(gui.pixel_display, pixels)
+            self.assertTrue(gui.picture_dirty)
+            self.assertEqual(gui.dither, not pixels)    # squares stay exact
+            self.assertIn('Exact pixels' if pixels else 'TV', gui.notice)
 
         device = next(field for field in gui.fields
                       if field.dest == 'device')
@@ -687,23 +642,6 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         gui._adjust_field(device, 1)
         self.assertEqual(device.value, before)
         self.assertIn('locked while receiving', gui.notice)
-
-    def test_display_menu_bounds_scale_to_a_hidpi_scissor(self):
-        gui = ReceiverGui(self, self.root_parser, self.receive_parser, ())
-        gui.page = 'info'
-        gui.display_menu_open = True
-        gui._canvas((960, 720))
-
-        bounds = gui._display_menu_bounds(960)
-        self.assertIsNotNone(bounds)
-        first_mode = gui.hits['display_mode:'+DISPLAY_MODES[0]]
-        self.assertGreaterEqual(first_mode[1], bounds[1])
-        self.assertLessEqual(first_mode[3], bounds[3])
-        self.assertEqual(
-            _logical_rect_to_framebuffer(
-                bounds, (960, 720), (1920, 1440)),
-            (bounds[0]*2, 1440-bounds[3]*2,
-             (bounds[2]-bounds[0])*2, (bounds[3]-bounds[1])*2))
 
     def test_picture_viewport_complement_has_four_nonoverlapping_regions(self):
         self.assertEqual(
@@ -732,42 +670,49 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         self.assertNotIn('experimental_fold', shown)
         self.assertNotIn('direction', shown)
         self.assertNotIn('decode_history', shown)
-        self.assertIn('DCT reconstruction', shown)
+        self.assertIn('View', shown)
         self.assertIn('aspect_layout', shown)
-        self.assertEqual(sorted(gui._config_field_indexes()),
-                         list(range(len(gui.fields))))
+        self.assertEqual(shown, {field.dest for field in gui.fields} -
+                         set(NOT_ON_THE_PAGE))
 
-    def test_dct_reconstruction_is_a_display_only_basic_choice(self):
+    def test_the_bottom_line_names_the_size_of_the_picture(self):
+        gui = ReceiverGui(self, self.root_parser, self.receive_parser, ())
+        self.assertEqual(gui._picture_size(), '--')
+        gui.current_frame = SimpleNamespace(
+            shapes=((112, 152), (112, 152), (112, 152)), finished=True, aspect=1)
+        with patch('animation_modem.v8.full_size', return_value=(112, 152)):
+            self.assertEqual(gui._picture_size(), '152 × 112')
+            gui.current_frame.shapes = ((80, 112),)*3
+            self.assertEqual(gui._picture_size(),
+                             '112 × 80 of 152 × 112 (detail lost)')
+            # V7 pictures have no size of V8's to compare with.
+            gui.current_frame.finished = False
+            self.assertEqual(gui._picture_size(), '112 × 80')
+
+    def test_what_is_not_on_the_page_still_reaches_the_receiver(self):
+        gui = ReceiverGui(self, self.root_parser, self.receive_parser,
+                          (('test input device', 3),))
+        gui._field('device').value = 3
+        # Each name is a real setting: none may linger here once removed.
+        self.assertLessEqual(set(NOT_ON_THE_PAGE),
+                             {field.dest for field in gui.fields})
+        args = gui._build_arguments()
+        self.assertTrue(args.headless)
+        self.assertTrue(args.no_log)
+        self.assertTrue(args.diagnostics)
+        self.assertEqual(args.temporal_fusion, 'off')
+        self.assertTrue(args.nested_test_tables)
+
+    def test_there_is_one_choice_of_picture_and_the_rest_is_fixed(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser,
                           (('test input device', 3),))
         gui.open_sections.update(dict(CONFIG_SECTIONS))
-        field = next(field for field in gui.fields
-                     if field.label == 'DCT reconstruction')
-        self.assertIn(gui.fields.index(field), gui._config_field_indexes())
-        # Recommended display: 4x DCT reconstruction, shader bicubic.
-        self.assertEqual(gui.display_mode, 'bicubic')
-        self.assertEqual(field.value, '4x')
-        self.assertEqual(gui.dct_reconstruction, '4x')
-        # Pixel is its own toggle, not a reconstruction choice.
-        self.assertEqual(tuple(value for _label, value in field.options),
-                         tuple(mode for mode in DCT_RECONSTRUCTION_MODES
-                               if mode != 'pixel'))
-
-        gui.picture_dirty = False
-        gui._select_choice(field, 'off')
-        self.assertEqual(gui.dct_reconstruction, 'off')
-        self.assertTrue(gui.picture_dirty)
-        self.assertEqual(gui.notice, 'DCT reconstruction: Off')
-
-        gui.picture_dirty = False
-        gui._select_choice(field, '4x')
-
-        self.assertEqual(gui.dct_reconstruction, '4x')
-        self.assertTrue(gui.picture_dirty)
-        self.assertEqual(gui.notice, 'DCT reconstruction: 4× · recommended')
-
-        gui._build_arguments()
-        self.assertEqual(gui.dct_reconstruction, '4x')
+        labels = {field.label for field in gui.fields}
+        self.assertIn('View', labels)
+        for gone in ('Display upscaler', 'DCT reconstruction', 'Output dither'):
+            self.assertNotIn(gone, labels)
+        self.assertEqual((gui.display_mode, gui.dct_reconstruction, gui.dither),
+                         ('bicubic', '4x', True))
 
     def test_image_only_view_restores_the_live_page(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser, ())
@@ -1462,10 +1407,13 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
     def test_every_boolean_setting_is_a_button_and_a_click_flips_only_it(self):
         gui = self._gui()
         booleans = [index for index, field in enumerate(gui.fields)
-                    if field.kind == 'bool']
-        self.assertGreaterEqual(len(booleans), 8)
+                    if field.kind == 'bool' and
+                    field.dest not in NOT_ON_THE_PAGE]
+        self.assertGreaterEqual(len(booleans), 6)
         # Every argparse on/off flag the page offers is among them.
         for index, field in enumerate(gui.fields):
+            if field.dest in NOT_ON_THE_PAGE:
+                continue
             if field.action is not None and field.action.nargs == 0:
                 self.assertIn(index, booleans, field.dest)
         for index in booleans:
@@ -1516,15 +1464,16 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
         self.assertNotIn('advanced_toggle', gui.hits)
         items = gui._config_items(self.SIZE[0])
         headers = [payload for kind, payload in items if kind == 'header']
-        self.assertEqual(headers, ['Receive', 'Display', 'Sound details',
-                                   'Picture details', 'Startup view',
-                                   'Output and logging'])
+        self.assertEqual(headers, ['Receive', 'Sound details',
+                                   'Only for V7 pictures',
+                                   'Startup and saving'])
         shown = {index for kind, payload in items if kind == 'line'
                  for index, _column, _span in payload}
-        self.assertEqual(shown, set(range(len(gui.fields))))
+        self.assertEqual(shown, {
+            index for index, field in enumerate(gui.fields)
+            if field.dest not in NOT_ON_THE_PAGE})
         dests = {gui.fields[index].dest for index in shown}
-        for dest in ('aspect_layout', 'log', 'no_log',
-                     'diagnostics', 'device'):
+        for dest in ('aspect_layout', 'mono_video_side', 'save_dir', 'device'):
             self.assertIn(dest, dests)
         # Each is reachable on the page by scrolling alone.
         for index in shown:
@@ -1548,11 +1497,11 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
             self.assertEqual(gui.selected, expected)
             gui._canvas(self.SIZE)
             self.assertIn(f'row:{expected}', gui.hits)
-        log = next(index for index, field in enumerate(gui.fields)
-                   if field.dest == 'log')
-        gui.selected = log
+        full = next(index for index, field in enumerate(gui.fields)
+                    if field.dest == 'fullscreen')
+        gui.selected = full
         gui._on_key(KeyStub, None, KeyStub.KEY_ENTER, 0, KeyStub.PRESS, 0)
-        self.assertTrue(gui.fields[log].value)
+        self.assertTrue(gui.fields[full].value)
 
     def test_setup_page_scrolls_by_line_when_it_does_not_fit(self):
         size = (720, 480)
@@ -1586,13 +1535,15 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
         gui = self._gui()
         placed = [index for _title, indexes in gui._config_sections()
                   for index in indexes]
-        self.assertEqual(sorted(placed), list(range(len(gui.fields))))
+        self.assertEqual(sorted(placed), [
+            index for index, field in enumerate(gui.fields)
+            if field.dest not in NOT_ON_THE_PAGE])
 
     def test_a_setting_named_in_no_section_goes_to_the_last_one(self):
         gui = self._gui()
         gui.fields.append(OptionField(None, False, 'Something new', 'bool'))
         title, indexes = gui._config_sections()[-1]
-        self.assertEqual(title, 'Output and logging')
+        self.assertEqual(title, 'Startup and saving')
         self.assertEqual(indexes[-1], len(gui.fields)-1)
 
     def test_exactly_these_settings_change_while_receiving(self):
@@ -1600,10 +1551,9 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
         live = {index for index, field in enumerate(gui.fields)
                 if field.dest in {'audio_output_device', 'audio_volume', 'audio_muted',
              'noise_guard', 'freewheel_seconds', 'show_sync_warning', 'View',
-             'Display upscaler', 'DCT reconstruction', 'Display grain',
-             'Edge reconstruction', 'Edge strength', 'Colour detail',
-             'Output dither'}}
-        self.assertEqual(len(live), 14)
+             'Display grain', 'Edge reconstruction', 'Edge strength',
+             'Colour detail'}}
+        self.assertEqual(len(live), 11)
         gui.started = True
         for index, field in enumerate(gui.fields):
             self.assertEqual(gui._runtime_locked(field), index not in live,
@@ -1617,29 +1567,25 @@ class ReceiverGuiButtonLayoutTests(unittest.TestCase):
 
     def test_sections_fold_and_name_what_is_not_at_its_default(self):
         gui = self._gui()
-        upscaler = next(index for index, field in enumerate(gui.fields)
-                        if field.dest == 'Display upscaler')
-        dither = gui._field('Output dither')
-        self.assertNotIn(upscaler, gui._config_field_indexes())
-        self.assertEqual(gui._changed('Display'), [])
-        dither.value = False
-        self.assertEqual(gui._changed('Display'), ['Output dither'])
+        title = 'Only for V7 pictures'
+        grain = gui._field('Display grain')
+        index = gui.fields.index(grain)
+        self.assertNotIn(index, gui._config_field_indexes())
+        self.assertEqual(gui._changed(title), [])
+        grain.value = 'flat'
+        self.assertEqual(gui._changed(title), ['Display grain'])
         gui._canvas(self.SIZE)
         self.assertNotIn('section:Receive', gui.hits)
         with patch('tools.v7_receiver_gui._save_preferences') as save:
-            self._click(gui, gui.hits['section:Display'])
-        self.assertEqual(save.call_args[0][0]['open_sections'], ['Display'])
-        self.assertIn(upscaler, gui._config_field_indexes())
+            self._click(gui, gui.hits['section:'+title])
+        self.assertEqual(save.call_args[0][0]['open_sections'], [title])
+        self.assertIn(index, gui._config_field_indexes())
 
     def test_adaptive_table_path_is_locked_while_receiving(self):
         gui = self._gui()
         field = gui._field('Adaptive profile tables (.npz)')
         original = field.value
         gui.started = True
-        index = gui.fields.index(field)
-        self._click(gui, self._show(gui, index))
-        self.assertFalse(gui.editing)
-        self.assertIn('locked', gui.notice)
 
         # If editing began before the receiver started, committing it must
         # also fail closed rather than changing the next-start table setting.

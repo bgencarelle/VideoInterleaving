@@ -40,7 +40,8 @@ Guided colour detail estimates chroma detail from luma, so it can improve
 natural-image colour edges without recovering additional transmitted data.
 The GUI keeps **Off · colour as sent** available as a one-click alternative.
 
-The remaining defaults stay at **4× DCT reconstruction**, **Bicubic**, and
+(Since version 13 of V8 the window no longer offers other enlargements, upscalers or
+no dither.) The remaining defaults stay at **4× DCT reconstruction**, **Bicubic**, and
 **edge reconstruction on at 75%**:
 
 - Exact `viewport` reconstruction improved the natural-image mean by only 0.002

@@ -248,8 +248,8 @@ describes which sources use this setting.
 
 **Recommended settings** (the GUI defaults, marked "recommended"): sender
 **Aspect Fold 500**, **Direct DCT encode**, **Luma adjustment**, DCT chroma
-gain 1.0, the enhancements off; receiver **Edge reconstruction** on, **DCT
-reconstruction 4×** and **Display upscaler Bicubic**. Through the real modem
+gain 1.0, the enhancements off; receiver **Edge reconstruction** on (the window always
+enlarges 4× and draws with Bicubic). Through the real modem
 (Aspect Fold 500, SSIMULACRA2 against Direct DCT alone with nearest display),
 luma adjustment plus edge reconstruction gives clean +6.0 / +10.8 / +4.0
 (cartoon / robot and test card / photos), hiss −40 +2.3 / +7.9 / +1.8,
@@ -325,8 +325,8 @@ repetition and so also returns block art exactly). They hold more detail per
 pixel, and because nothing aliases, hard edges ring: flat areas beside edges
 show a faint mesh that grows from Soft to Crisp. Receiver:
 **View: Exact pixels (testing)** (the other choice, **TV**, is the usual picture) shows
-the sent grid as hard pixels; while it is chosen, Display upscaler, DCT
-reconstruction, Display grain, Edge reconstruction and Edge strength are
+the sent grid as hard pixels; while it is chosen, Display grain, Edge
+reconstruction, Edge strength and Colour detail are
 locked and have no effect, and they return to their previous values with
 TV. It shows the grid the packet names (Aspect Fold 500 pixel
 grids), else 40×48. Colour has half the resolution (one colour sample per

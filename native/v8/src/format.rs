@@ -59,7 +59,7 @@ pub const FINEST: usize = 1;
 pub const MAP: usize = 2;
 /// Short side of each kind. Busier pictures get smaller ones, so that what is there looks soft and even, like a weak
 /// TV picture, and not squeezed.
-pub const PLANS: [[usize; KINDS + 1]; 4] = [[64, 112, 80], [48, 96, 64], [40, 88, 64], [32, 80, 48]];
+pub const PLANS: [[usize; KINDS + 1]; 4] = [[64, 144, 80], [48, 96, 64], [40, 88, 64], [32, 80, 48]];
 /// (height, width) of a kind's picture: multiples of 8, the map's of 16
 pub fn size(aspect: usize, plan: usize, kind: usize) -> (usize, usize) {
     let (w, h) = ASPECT[aspect & 7]; let short = PLANS[plan & 3][kind]; let m = w.min(h); let of = if kind == MAP { 16 } else { 8 }; let side = |x: usize| (2 * short * x + of * m) / (2 * of * m) * of; (side(h), side(w))
