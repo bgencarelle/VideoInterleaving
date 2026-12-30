@@ -21,6 +21,7 @@ class HeaderlessFinder:
     MISSED = 1.12                # packets after a header with none following
     QUIET = 2.0                  # seconds between looks at an unknown input
     LONG = 2.15                  # packets of sound a look takes
+    LOUDER = 4.0                 # so much louder than at the last look: look now
 
     def __init__(self):
         self._receiver = None
@@ -39,6 +40,13 @@ class HeaderlessFinder:
                 self._broken = True
         return not self._broken
 
+    @staticmethod
+    def _quietest(audio, parts=8):
+        """Loudness of the quietest of some equal parts."""
+        long = len(audio)//parts
+        return min(float(np.sqrt(np.vdot(part, part)/part.size)) for part in
+                   (audio[k*long:(k+1)*long] for k in range(parts)))
+
     def seek(self, source, audio, last, scanned):
         """-> (absolute start, scale, profile code) or None."""
         nominal = source.rate/P.RATE
@@ -55,12 +63,19 @@ class HeaderlessFinder:
             scale, begin = last[1], due-.04*packet
         else:
             packet = P.PULSE_FRAME*nominal
-            # the first look is due as soon as there is enough to look at
-            quiet = self.QUIET*source.rate if source._sought else 0
-            if (source.total-max(self._heard, source._sought) < quiet or
-                    len(audio) < self.LONG*packet):
+            rate, since = source.rate, source.total-max(self._heard, source._sought)
+            if len(audio) < self.LONG*packet or since < packet:
+                return None
+            # The first look is due as soon as there is enough to look at.
+            due = not source._sought or since >= self.QUIET*rate
+            if not due and self._heard and source.total-self._heard < self.QUIET*rate:
+                return None
+            # One into the silence before a signal must not put off the next.
+            level = self._quietest(audio[-int(self.LONG*packet):])
+            if level == 0 or not due and level < self.LOUDER*source._sought_level:
                 return None
             scale, begin = nominal, source.total-self.LONG*packet
+            source._sought_level = level
         source._sought = source.total
         if not self._open():
             return None

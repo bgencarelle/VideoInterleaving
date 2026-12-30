@@ -44,6 +44,13 @@ _EOF_RADIUS = max(12.0, EOF_SEARCH_FRACTION*PULSE_FRAME)
 # A forward header closer than this fraction of a packet after the last one
 # lies inside that packet (see LiveInput._inside_previous_packet).
 _PACKET_SPAN_MARGIN = .9
+# While packets keep coming, a header less clear than this whose speed or
+# direction is another one is taken for picture data (see _is_stray), until no
+# packet has begun for this many. Real headers read .9 and more, stray ones
+# about half; one that is only damaged still has its stream's speed.
+_CLEAR_HEADER = .75
+_STREAM_GOES_ON = 2.3
+_SAME_SPEED = .1
 # The audio by which a marker anywhere in that search must have arrived: a
 # packet with no marker found by then is handed over all the same.
 _PACKET_DEADLINE = EOF_MARKER_OFFSET + EOF_MARKER_LENGTH + _EOF_RADIUS + 1.0
@@ -219,6 +226,7 @@ class LiveInput:
         # (tools/v8_receiver.py HeaderlessFinder). V7 has none.
         self.finder = None
         self._sought = 0           # absolute sample of the last such search
+        self._sought_level = 0.0   # and how loud its quietest part was
 
     # ------------------------------------------------------------ buffer
     def span(self):
@@ -483,7 +491,7 @@ class LiveInput:
             self._profile_headers.append((position, profile_code))
             self._header_walls.append(now)
             self.scale = float(scale)
-            if self.finder is not None:
+            if self.finder is not None and confidence >= _CLEAR_HEADER:
                 self.finder.heard(self, position, profile_code)
             if direction > 0:
                 # A forward header starts a packet: it is decoded when its
@@ -522,12 +530,32 @@ class LiveInput:
                     mono[offset:], sample_rate=self.rate,
                     direction=self.direction):
                 position = offset+hit[0]
-                if self._inside_previous_packet(origin+position, hit[2], hit[3]):
-                    offset = max(offset+1, int(position+16*hit[1])+1)
+                stray = self._is_stray(origin+position, *hit[1:4])
+                if stray or self._inside_previous_packet(origin+position, hit[2], hit[3]):
+                    # A reversed header is at the end of its packet.
+                    header = position+(16 if hit[3] > 0 else
+                                       PULSE_FRAME-PULSE.SYNC_LEN//2)*hit[1]
+                    offset = max(offset+1, int(header)+1)
                     break
                 yield (position, *hit[1:])
             else:
                 return
+
+    def _is_stray(self, position, hit_scale, confidence, direction):
+        """True for an unclear header at another speed or in the other
+        direction than the packets that are arriving. Taken for real, it would
+        end a stream whose own headers a filter has damaged and whose packets
+        are found without them (HeaderlessFinder)."""
+        if confidence >= _CLEAR_HEADER or not self._headers:
+            return False
+        last, scale, last_confidence, last_direction = self._headers[-1]
+        if last_confidence < _CLEAR_HEADER:
+            return False
+        if direction <= 0:
+            position += PULSE_FRAME*hit_scale      # where its header is
+        return (abs(position-last) < _STREAM_GOES_ON*PULSE_FRAME*scale and
+                ((direction > 0) != (last_direction > 0) or
+                 abs(hit_scale/scale-1) > _SAME_SPEED))
 
     def _inside_previous_packet(self, position, confidence, direction):
         """True for a weaker forward header inside the packet the last

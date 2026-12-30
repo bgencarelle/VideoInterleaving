@@ -20,7 +20,7 @@ from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
-VERSION = 11                     # must match VERSION in native/v8/src/lib.rs
+VERSION = 12                     # must match VERSION in native/v8/src/lib.rs
 PACKET = 3920
 META = 5
 # Loop details take turns, one kind per packet (V7 hides them in its checksum).
@@ -184,9 +184,9 @@ def unpack_details(raw):
 
 def _split(room, rows, cols):
     planes, at = [], 0
-    for h, w in ((rows, cols), (rows//2, cols//2), (rows//2, cols//2)):
-        planes.append(room[at:at+h*w].reshape(h, w))
-        at += h*w
+    for _ in range(3):
+        planes.append(room[at:at+rows*cols].reshape(rows, cols))
+        at += rows*cols
     return planes
 
 
@@ -213,7 +213,7 @@ class Source:
 
     def planes(self):
         """The picture that is coded, before any coding: brightness and two
-        half-size colour planes, bytes, YCbCr as in JPEG."""
+        colour planes, bytes, YCbCr as in JPEG."""
         room = np.empty(self._lib.v8_most_pixels(), np.uint8)
         shape = np.zeros(2, np.uint32)
         if self._lib.v8_source_planes(self._source, self.aspect, _address(room),
@@ -348,8 +348,7 @@ class Receiver:
         if not found:
             return None
         rows, cols = int(info[0]), int(info[1])
-        return Picture(self._planes[:rows*cols*3//2].copy(),
-                       ((rows, cols), (rows//2, cols//2), (rows//2, cols//2)),
+        return Picture(self._planes[:3*rows*cols].copy(), ((rows, cols),)*3,
                        float(info[6]), bool(info[7]),
                        float(-10*np.log10(max(info[2], 1e-9))),
                        unpack_details(bytes(meta)), self.info)

@@ -244,7 +244,7 @@ HIDDEN_DECODE_OPTIONS = frozenset((
 # sender's Pixel encode). Exact pixels replace the whole smooth display chain,
 # so the other display choices are then locked and have no effect.
 VIEW_LABEL = 'View'
-VIEW_LABELS = {'tv': 'TV (slightly soft)', 'pixels': 'Exact pixels (testing)'}
+VIEW_LABELS = {'tv': 'TV (smooth, no halos)', 'pixels': 'Exact pixels (testing)'}
 SMOOTH_DISPLAY_LABELS = ('Display upscaler', 'DCT reconstruction',
                          'Display grain', 'Edge reconstruction',
                          'Edge strength', 'Colour detail',

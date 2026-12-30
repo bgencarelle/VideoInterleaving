@@ -8,6 +8,10 @@ Every picture is sent through the real base coder, for every plan and at three
 shapes. What the base is missing is added up by kind: plane, how busy the base
 is there, and place in the 8 x 8 square (see src/detail.rs). Build again after,
 run once more with --touches in front, for the last touches, and build again.
+The last touches in
+the file are still version 11's, at 0.7 of their size: learned anew with
+version 12's coder a few busy pictures made them twice as large, and on lines
+with slight hiss they then added more noise than detail.
 Only these averages are kept. The --snow pictures are frames of TV snow
 (pytvProject's make_static.py makes them); some pictures get mixed with them.
 """
@@ -42,6 +46,27 @@ def table(sums, counts):
         order = np.argsort(-weight, kind='stable')
         rows = np.empty(KINDS, [('kind', '<u2'), ('size', '<f4')])
         rows['kind'], rows['size'] = order, typical[order]
+        out.append(rows.tobytes())
+    return b''.join(out)
+
+
+def settled(new, earlier):
+    """The table that goes into the file: halfway from the earlier one to the new.
+    The averages alone make large numbers count for less than faces need, and
+    all the way costs colour there. Brightness goes first: a step of colour
+    counts six tenths."""
+    form = [('kind', '<u2'), ('size', '<f4')]
+    new, earlier = (np.frombuffer(part, form, PLANS*KINDS).reshape(PLANS, KINDS)
+                    for part in (new, earlier))
+    out = []
+    for plan in range(PLANS):
+        sizes = np.empty((2, KINDS))
+        for row, part in zip(sizes, (new[plan], earlier[plan])):
+            row[part['kind']] = part['size']
+        size = np.sqrt(sizes[0])*np.sqrt(sizes[1])
+        order = np.argsort(-size*np.repeat((1, .6, .6), KINDS//3), kind='stable')
+        rows = np.empty(KINDS, form)
+        rows['kind'], rows['size'] = order, size[order]
         out.append(rows.tobytes())
     return b''.join(out)
 
@@ -100,7 +125,9 @@ def main(paths, snow):
             for plan in range(PLANS):
                 lib.v8_detail_count(sender._sender, source._source, aspect, plan,
                                     sums[plan].ctypes.data, counts[plan].ctypes.data)
-    (HERE/'src'/'detail.bin').write_bytes(table(sums, counts)+bytes(PLANS*8*64*6))
+    file = HERE/'src'/'detail.bin'
+    file.write_bytes(settled(table(sums, counts), file.read_bytes()) +
+                     bytes(PLANS*8*64*6))
     print(len(paths), 'pictures;', int(counts.sum()), 'numbers')
 
 

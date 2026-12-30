@@ -125,6 +125,21 @@ class V7LiveInputTests(unittest.TestCase):
             hits = list(live._hits(np.zeros(40000, np.float32), 0))
         self.assertEqual([hit[0] for hit in hits], [real])
 
+    def test_stray_header_does_not_end_a_running_stream(self):
+        live, packet = LiveInput(rate=v7.RATE), v7.PULSE_FRAME
+        live._headers.append((10_000.0, 1.0, .95, 1))
+        after = 10_000+1.3*packet
+        self.assertTrue(live._is_stray(after, .4, .45, -1))     # turned round?
+        self.assertTrue(live._is_stray(after, .4, .66, 1))      # far slower?
+        self.assertFalse(live._is_stray(after, 1.01, .5, 1))    # only damaged
+        self.assertFalse(live._is_stray(after, .4, .97, 1))     # clear: real
+        self.assertFalse(live._is_stray(after, 1.0, .97, -1))
+        # The stream has stopped: anything may be a new one.
+        self.assertFalse(live._is_stray(10_000+3*packet, .4, .66, 1))
+        # An unclear header was no stream to begin with.
+        live._headers.append((20_000.0, .4, .5, 1))
+        self.assertFalse(live._is_stray(21_000, 1.0, .6, 1))
+
     def test_magnitude_percentile_is_numpys(self):
         rng = np.random.default_rng(0)
         for shape in ((1,), (2,), (37,), (640,), (500, 1), (500, 2)):

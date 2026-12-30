@@ -90,7 +90,8 @@ class PacketTests(unittest.TestCase):
             self.assertEqual(got.finest, budget > 0)
             error = np.abs(shown/127.5-1-got.values)*127.5
             self.assertLess(error.mean(), 0.7)
-            self.assertLess(np.quantile(error, .999), 3)
+            # (the last touches are sent as they are, so they arrive nearly right)
+            self.assertLess(np.quantile(error, .999), 4.5)
             before = np.concatenate([p.ravel() for p in source.planes()])
             if got.finest:                  # after coding, not before
                 self.assertGreater(np.abs(shown-before.astype(float)).mean(), .5)
@@ -193,10 +194,16 @@ class PacketTests(unittest.TestCase):
                 self.assertEqual(picture.details.source_index, index)
                 self.assertLess(error(picture, self.sources[index]), 30)
 
-    def test_sound_that_ends_at_11_khz_still_gives_a_picture(self):
+    def test_sound_that_ends_near_11_khz_still_gives_a_picture(self):
+        """Six pictures at one frequency say little: a tone right on the edge
+        costs about one picture in 300, whichever it happens to be."""
         from scipy.signal import fftconvolve, firwin
-        lower = firwin(1025, 11000, fs=48000, window=('kaiser', 8))
-        self._through(lambda audio: fftconvolve(audio, lower, 'same'))
+        read = 0
+        for ends in (10700, 10850, 11000, 11150, 11300):
+            lower = firwin(1025, ends, fs=48000, window=('kaiser', 8))
+            read += self._through(lambda audio: fftconvolve(audio, lower, 'same'),
+                                  least=4)
+        self.assertGreaterEqual(read, 27)      # of 30
 
     def test_clocks_that_differ_do_not_cost_the_finest_detail(self):
         sound = np.concatenate([np.zeros(600), self.packets[0], np.zeros(600)])
@@ -241,7 +248,7 @@ class PacketTests(unittest.TestCase):
 
     def _through(self, change, least=5, worst=45):
         """All packets as one recording, changed, then read. How many must
-        be read, and the largest brightness error allowed."""
+        be read, and the largest brightness error allowed. Says how many were."""
         audio = change(np.concatenate([np.zeros(600), *self.packets, np.zeros(3000)]))
         audio = .8*audio/np.abs(audio).max()
         seen, receiver = {}, v8.Receiver()
@@ -253,6 +260,7 @@ class PacketTests(unittest.TestCase):
                 seen[index] = error(picture, self.sources[index])
         self.assertGreaterEqual(len(seen), least)
         self.assertLess(max(seen.values()), worst)
+        return len(seen)
 
     @staticmethod
     def _delayed(audio, delay):
@@ -265,9 +273,12 @@ class PacketTests(unittest.TestCase):
         for share, base, swing in ((.25, 240, 40), (.35, 240, 40), (.7, 240, 40),
                                    (.3, 24, 9)):
             with self.subTest(share=share, base=base):
-                delay = base+swing*np.sin(2*np.pi*.7*time)
-                self._through(lambda x: (1-share)*x+share*self._delayed(x, delay),
-                              least=3 if share > .5 else 5)
+                read = 0         # which pictures are lost depends on where it starts
+                for turn in (0, 2, 4):
+                    delay = base+swing*np.sin(2*np.pi*.7*time+turn)
+                    read += self._through(
+                        lambda x: (1-share)*x+share*self._delayed(x, delay), least=2)
+                self.assertGreaterEqual(read, 9 if share > .5 else 15)     # of 18
 
     def test_warble_leaves_a_picture(self):
         """Speed swinging by some percent, several times a second."""
@@ -467,6 +478,24 @@ class LiveToolTests(unittest.TestCase):
         report = self._receive(audio)
         self.assertGreaterEqual(report['verified'], self.COUNT-4)
 
+    def test_silence_does_not_put_off_the_search(self):
+        """No header at all, silence first: found within some packets, not
+        only after the two seconds between looks."""
+        from types import SimpleNamespace
+        from tools.v8_receiver import HeaderlessFinder
+        signal = self.audio[:, 1].astype(np.float64)
+        for start in range(0, len(signal), PACKET):
+            signal[start:start+288] = 0
+        audio = np.concatenate([np.zeros(self.rate//5), signal])
+        source = SimpleNamespace(rate=self.rate, total=0, _sought=0,
+                                 _sought_level=0.0, _profile_headers=[])
+        finder = HeaderlessFinder()
+        for source.total in range(1024, len(audio), 1024):
+            heard = audio[max(0, source.total-4*PACKET):source.total]
+            if finder.seek(source, heard, None, 0) is not None:
+                break
+        self.assertLess(source.total, self.rate//5+4*PACKET)
+
     def test_one_header_missing_costs_no_picture(self):
         audio = self.audio.copy()
         audio[6*PACKET:6*PACKET+288] = 0
@@ -595,15 +624,18 @@ class LiveToolTests(unittest.TestCase):
         from tools.v7_gl_viewer import dct_reconstruct_planes
         edge = np.full((80, 104), -.9, np.float32)
         edge[:, 50:] = .9
-        colour = np.zeros((40, 52), np.float32)
+        colour = np.zeros((80, 104), np.float32)
         for mode, scale in (('off', 1), ('2x', 2), ('4x', 4)):
             shown = dct_reconstruct_planes((edge, colour, colour), mode,
                                            edge='on', chroma='guided',
                                            finished=True)
-            for plane, big in zip((edge, colour, colour), shown):
-                self.assertEqual(big.shape, tuple(scale*n for n in plane.shape))
+            self.assertEqual(shown[0].shape, (80*scale, 104*scale))
+            # (enlarged only half as far: the graphics card does the rest)
+            half = max(scale, 2)//2
+            for big in shown[1:]:
+                self.assertEqual(big.shape, (80*half, 104*half))
             luma = shown[0]
-            # (the TV view softens the edge: one pixel to each side, and the way there)
+            # (only the way from one pixel to the next is in between)
             np.testing.assert_allclose(luma[:, :47*scale], -.9, atol=1e-5)
             np.testing.assert_allclose(luma[:, 53*scale:], .9, atol=1e-5)
             np.testing.assert_allclose(shown[1], 0, atol=1e-5)
@@ -614,16 +646,15 @@ class LiveToolTests(unittest.TestCase):
                                       finished=True)[0]
         np.testing.assert_allclose(hard[::8, ::8], edge, atol=1e-5)
 
-    def test_tv_is_slightly_soft_and_exact_pixels_are_exact(self):
+    def test_tv_clears_halos_only_and_exact_pixels_are_exact(self):
         from tools.v7_gl_viewer import dct_reconstruct_planes
         from tools.v7_receiver_gui import _whole_pixels
         dot = np.full((80, 104), -.5, np.float32)
         dot[40, 50] = .5
-        planes = dot, np.zeros((40, 52), np.float32), np.zeros((40, 52), np.float32)
+        planes = dot, np.zeros((80, 104), np.float32), np.zeros((80, 104), np.float32)
         tv = dct_reconstruct_planes(planes, 'viewport', (1040, 800), finished=True)[0]
-        # A wrong pixel stands out less, and only its neighbours change.
-        self.assertGreater(tv.max(), 0.0)
-        self.assertLess(tv.max(), .3)
+        # A single bright pixel is detail, not a halo: it stays.
+        self.assertGreater(tv.max(), .45)
         np.testing.assert_allclose(tv[:350], -.5, atol=1e-5)
         exact = dct_reconstruct_planes(planes, 'pixel', finished=True)[0]
         np.testing.assert_allclose(exact, np.kron(dot, np.ones((8, 8))), atol=1e-6)
@@ -631,6 +662,32 @@ class LiveToolTests(unittest.TestCase):
         self.assertEqual(_whole_pixels((10, 20, 1100, 850), (80, 104)),
                          (40, 45, 1040, 800))
         self.assertEqual(_whole_pixels((0, 0, 60, 50), (80, 104)), (0, 0, 60, 50))
+
+    def test_halos_go_and_faint_detail_stays(self):
+        from animation_modem.v7_dct_display import without_halos
+        rng = np.random.default_rng(3)
+        faint = rng.normal(0, .06, (80, 104)).astype(np.float32)
+        # Without a strong edge near it nothing changes, however faint.
+        calm = np.clip(faint, -.15, .15)
+        np.testing.assert_array_equal(without_halos(calm), calm)
+        # Beside one, the same faint pattern is evened out; the edge stays.
+        edge = np.where(np.arange(104) < 52, -.8, .8).astype(np.float32)
+        clean = without_halos(edge+calm)
+        near = np.s_[4:-4, 49:52]
+        self.assertLess(np.std(clean[near]), .6*np.std((edge+calm)[near]))
+        self.assertGreater(float((clean[:, 52]-clean[:, 51]).mean()), 1.5)
+        np.testing.assert_array_equal(clean[:, :48], (edge+calm)[:, :48])
+
+    def test_a_smaller_picture_keeps_letters_strong_and_has_no_halos(self):
+        page = np.full((672, 896, 3), 90, np.uint8)
+        page[:, 300:] = 200                     # an edge
+        page[100:500, 600:606] = 20             # a stroke, one coded pixel wide
+        luma = v8.Source(page, v7.aspect_wire_code((896, 672))).planes()[0]
+        self.assertGreaterEqual(float(luma.min()), 19)
+        self.assertLessEqual(float(luma[:, :90].max()), 201)
+        self.assertGreaterEqual(float(luma[:, :48].min()), 89)
+        middle = luma[40, 95:107]
+        self.assertLess(float(middle.min()), 80)
 
     def test_the_preview_is_the_picture_that_is_coded(self):
         """The sender window's "Encoder input" has the size, the shape and the

@@ -12,7 +12,7 @@ pub mod echo;
 pub mod fast;
 mod fft;
 mod find;
-mod heads; mod fill; mod grids;
+mod heads; mod grids;
 pub mod layout;
 pub mod picture;
 pub mod pictures;
@@ -25,7 +25,7 @@ use picture::Source;
 use pictures::{Compressor, Restorer};
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, from_raw_parts_mut}, time::Instant};
 
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 
@@ -84,14 +84,14 @@ pub unsafe extern "C" fn v8_source_new(rgb: *const u8, h: usize, w: usize, brigh
 #[no_mangle]
 pub unsafe extern "C" fn v8_source_free(s: *mut Source) { drop(Box::from_raw(s)); }
 /// The picture as V8 shrinks it, before any coding, for the sender's preview. aspect: as for v8_source_new.
-/// out: brightness then two half-size colour planes (YCbCr as in JPEG), v8_most_pixels() bytes at most. shape: height, width
+/// out: brightness then two colour planes of the same size (YCbCr as in JPEG), v8_most_pixels() bytes at most. shape: height, width
 /// # Safety
 /// Every pointer covers what is said above.
 #[no_mangle]
 pub unsafe extern "C" fn v8_source_planes(src: *const Source, aspect: u32, out: *mut u8, shape: *mut u32) -> i32 {
     catch_unwind(AssertUnwindSafe(|| {
-        let s = size(aspect as usize & 7, 0, FINEST); let out = from_raw_parts_mut(out, s.0 * s.1 * 3 / 2); let mut at = 0;
-        for (p, d) in [1, 2, 2].into_iter().enumerate() { for x in (*src).plane(p, s.0 / d, s.1 / d) { out[at] = ((x + 1.0) * 127.5 + 0.5) as u8; at += 1; } }
+        let s = size(aspect as usize & 7, 0, FINEST); let out = from_raw_parts_mut(out, 3 * s.0 * s.1); let mut at = 0;
+        for p in 0..3 { for x in (*src).plane(p, s.0, s.1) { out[at] = ((x + 1.0) * 127.5 + 0.5) as u8; at += 1; } }
         from_raw_parts_mut(shape, 2).copy_from_slice(&[s.0 as u32, s.1 as u32]);
     })).map_or(-1, |_| 0)
 }
@@ -110,19 +110,19 @@ pub extern "C" fn v8_receiver_new() -> *mut Receiver { let f = Format::new(); Bo
 pub unsafe extern "C" fn v8_receiver_free(r: *mut Receiver) { drop(Box::from_raw(r)); }
 /// Samples a receiver's planes can take, three together.
 #[no_mangle]
-pub extern "C" fn v8_most_pixels() -> usize { (0..8).map(|a| size(a, 0, FINEST)).map(|(h, w)| h * w * 3 / 2).max().unwrap() }
+pub extern "C" fn v8_most_pixels() -> usize { (0..8).map(|a| size(a, 0, FINEST)).map(|(h, w)| 3 * h * w).max().unwrap() }
 /// The picture of the last packet as a receiver shows it when everything arrives, for the sender's preview.
 /// out, shape: as for v8_source_planes. keep: hold on to it from the next packet on (costs a little time). 0, or -1: there is none.
 /// # Safety
 /// `s` comes from v8_sender_new, out and shape are as large as said.
 #[no_mangle]
 pub unsafe extern "C" fn v8_sender_shown(s: *mut Sender, keep: i32, out: *mut u8, shape: *mut u32) -> i32 {
-    let s = &mut *s; s.keep = keep != 0; let Some(x) = &s.shown else { return -1 }; if out.is_null() { return -1; }
-    let n = x.h * x.w; let out = from_raw_parts_mut(out, x.data.len()); for (i, (o, &x)) in out.iter_mut().zip(&x.data).enumerate() { *o = (if i < n { (x as f32 / picture::LUMA).min(1023.0) } else { x as f32 } * (255.0 / 1023.0) + 0.5) as u8; }
+    let s = &mut *s; s.keep = keep != 0; let Some(x) = &s.shown else { return -1 }; if out.is_null() { return -1; } let x = pictures::whole(x);
+    let n = x.h * x.w; let out = from_raw_parts_mut(out, x.data.len()); for (i, (o, &x)) in out.iter_mut().zip(&x.data).enumerate() { *o = (if i < n { (x as f32 / picture::LUMA).min(1023.0) } else { ((x as f32 - 511.5) / picture::colour(1) + 511.5).clamp(0.0, 1023.0) } * (255.0 / 1023.0) + 0.5) as u8; }
     *shape = x.h as u32; *shape.add(1) = x.w as u32; 0
 }
 /// One packet of sound to one picture. start, scale: where the header was found, in samples of `audio`, and
-/// how many of them make one 48 kHz sample. planes: brightness then two half-size colour planes, -1..1.
+/// how many of them make one 48 kHz sample. planes: brightness then two colour planes of the same size, -1..1.
 /// info: height, width, noise next to signal (power), plan, start, scale, how much of the map's numbers got through
 /// (0..1), was the finest detail used.
 /// planes null: only see whether the details can be read; meta is still filled in.
@@ -143,9 +143,9 @@ pub unsafe extern "C" fn v8_receive(r: *mut Receiver, audio: *const f64, n: usiz
         }
         info[2] = noise(&values.1) as f64; if known.got == 0 { return None; }
         let end = |s: &[u8]| s.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1); let (base, finest) = known.data.split_at(ROOM[0]); let steps = r.grids.steps(&values.0, &values.1, &known); let plan = ((p.meta[0] & PLAN) >> 2) as usize;
-        let (there, whole, x) = r.pictures.picture((p.meta[0] >> 5) as usize, plan, &base[..end(base)], &steps, if known.got == GRIDS && end(finest) > 0 { Some(&finest[..end(finest)]) } else { None }, &if known.got == GRIDS { r.grids.touches(&values.0, &values.1, &known) } else { vec![] })?;
+        let (there, whole, x) = r.pictures.picture((p.meta[0] >> 5) as usize, plan, &base[..end(base)], &steps, if known.got == GRIDS && end(finest) > 0 { Some(&finest[..end(finest)]) } else { None }, &if known.got == GRIDS { r.grids.touches(&values.0, &values.1, &known) } else { vec![] })?; let x = pictures::whole(&x);
         info[0] = x.h as f64; info[1] = x.w as f64; info[3] = plan as f64; info[6] = there as f64; info[7] = whole as u8 as f64; let n = x.h * x.w;
-        for (i, (o, x)) in from_raw_parts_mut(planes, x.data.len()).iter_mut().zip(&x.data).enumerate() { *o = if i < n { (*x as f32 / picture::LUMA).min(1023.0) } else { *x as f32 } * (2.0 / 1023.0) - 1.0; } Some(())
+        for (i, (o, x)) in from_raw_parts_mut(planes, x.data.len()).iter_mut().zip(&x.data).enumerate() { *o = if i < n { (*x as f32 / picture::LUMA).min(1023.0) } else { ((*x as f32 - 511.5) / picture::colour(1) + 511.5).clamp(0.0, 1023.0) } * (2.0 / 1023.0) - 1.0; } Some(())
     }));
     if got.is_err() { r.pictures = Restorer::default(); } matches!(got, Ok(Some(()))) as i32
 }

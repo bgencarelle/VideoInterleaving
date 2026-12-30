@@ -346,7 +346,7 @@ def dct_reconstruct_planes(planes, mode, viewport_size=None, edge=False,
     plane's size.
 
     ``finished`` planes (V8's picture) are pixels, not a spectrum. They are
-    projected onto the larger grid too, very slightly softened first and held
+    projected onto the larger grid too, cleared of halos first and held
     between the pixels so that nothing rings; ``edge`` and ``chroma`` do not
     apply to them. Mode 'pixel' shows them exactly as received.
     """
@@ -361,9 +361,9 @@ def dct_reconstruct_planes(planes, mode, viewport_size=None, edge=False,
     if finished and mode == 'off':
         return planes
     if finished and mode != 'pixel':
-        from animation_modem.v7_dct_display import (TV_SOFTNESS,
-                                                    reconstruct_pixels,
-                                                    soften, viewport_shapes)
+        from animation_modem.v7_dct_display import (reconstruct_pixels,
+                                                    viewport_shapes,
+                                                    without_halos)
         if mode == 'viewport':
             if viewport_size is None or len(viewport_size) != 2:
                 raise ValueError('viewport-size DCT reconstruction needs a size')
@@ -373,11 +373,12 @@ def dct_reconstruct_planes(planes, mode, viewport_size=None, edge=False,
             scale = int(mode[:-1])
             shapes = tuple((plane.shape[0]*scale, plane.shape[1]*scale)
                            for plane in planes)
-        # Brightness only: colour is sent at half the size and soft already.
-        planes = (soften(np.ascontiguousarray(planes[0]), TV_SOFTNESS),
-                  *planes[1:])
-        return tuple(reconstruct_pixels(plane, shape)
-                     for plane, shape in zip(planes, shapes))
+        # Colour at half that size: the graphics card does the rest, and the eye
+        # sees no difference.
+        shapes = (shapes[0], *((max(1, rows//2), max(1, cols//2))
+                               for rows, cols in shapes[1:]))
+        return tuple(reconstruct_pixels(plane, shape) for plane, shape in
+                     zip((without_halos(planes[0]), *planes[1:]), shapes))
     if mode == 'pixel':
         # The sent grid itself, as hard pixels; edge reconstruction does not
         # apply (nothing is interpolated).

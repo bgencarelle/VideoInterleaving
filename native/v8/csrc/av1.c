@@ -2,8 +2,9 @@
  *
  * A picture is one to three AV1 frames. The first is complete by itself; each
  * later one starts from a picture we hand in (the stage before, enlarged by
- * our own filter), never from anything the coder remembers. Planes are 4:2:0,
- * 10 bits in uint16, chroma half the size of luma. */
+ * our own filter), never from anything the coder remembers. Planes are 10 bits
+ * in uint16; colour is half the size of brightness (4:2:0) or, with `full`, as
+ * large (4:4:4). */
 #define AOM_DISABLE_CTRL_TYPECHECKS 1
 #include <aom/aom_decoder.h>
 #include <aom/aom_encoder.h>
@@ -15,15 +16,16 @@
 enum { BITS = 10, SLOTS = 8 };
 typedef struct { aom_codec_ctx_t codec; aom_codec_enc_cfg_t cfg; aom_image_t picture; long pts; } Encoder;
 
+static aom_img_fmt_t format(int full) { return full ? AOM_IMG_FMT_I44416 : AOM_IMG_FMT_I42016; }
 static void load(aom_image_t *im, int w, int h, const unsigned short *const planes[3]) {
     for (int p = 0; p < 3; p++) {
-        int pw = p ? w / 2 : w, ph = p ? h / 2 : h;
+        int half = p && im->x_chroma_shift, pw = half ? w / 2 : w, ph = half ? h / 2 : h;
         for (int y = 0; y < ph; y++) memcpy(im->planes[p] + (size_t)y * im->stride[p], planes[p] + (size_t)y * pw, 2 * (size_t)pw);
     }
 }
 
 /* usage: 0 good, 1 real time, 2 all intra. tune: 0 plain error, 1 structure */
-void *v8_enc_open(int w, int h, int speed, int usage, int tune) {
+void *v8_enc_open(int w, int h, int full, int speed, int usage, int tune) {
     Encoder *e = calloc(1, sizeof *e);
     if (!e) return 0;
     aom_codec_iface_t *av1 = aom_codec_av1_cx();
@@ -39,9 +41,10 @@ void *v8_enc_open(int w, int h, int speed, int usage, int tune) {
     g->g_timebase.num = 1;
     g->g_timebase.den = 12;
     g->g_bit_depth = g->g_input_bit_depth = BITS;
+    g->g_profile = full ? 1 : 0;
     g->kf_mode = AOM_KF_DISABLED;
     if (aom_codec_enc_init(&e->codec, av1, g, AOM_CODEC_USE_HIGHBITDEPTH)) { free(e); return 0; }
-    if (!aom_img_alloc(&e->picture, AOM_IMG_FMT_I42016, w, h, 16)) { aom_codec_destroy(&e->codec); free(e); return 0; }
+    if (!aom_img_alloc(&e->picture, format(full), w, h, 16)) { aom_codec_destroy(&e->codec); free(e); return 0; }
     e->picture.bit_depth = BITS;
     const int settings[][2] = {
         {AOME_SET_CPUUSED, speed}, {AV1E_SET_ENABLE_ORDER_HINT, 0}, {AV1E_SET_ENABLE_CDEF, 1},
@@ -91,11 +94,11 @@ int v8_enc_frame(Encoder *e, const unsigned short *y, const unsigned short *u, c
 }
 
 /* Put our picture in every slot the coder might look at. */
-static int reference(aom_codec_ctx_t *codec, int w, int h, const unsigned short *y, const unsigned short *u, const unsigned short *v) {
+static int reference(aom_codec_ctx_t *codec, int w, int h, int full, const unsigned short *y, const unsigned short *u, const unsigned short *v) {
     const unsigned short *planes[3] = {y, u, v};
     av1_ref_frame_t r;
     memset(&r, 0, sizeof r);
-    if (!aom_img_alloc(&r.img, AOM_IMG_FMT_I42016, w, h, 16)) return -1;
+    if (!aom_img_alloc(&r.img, format(full), w, h, 16)) return -1;
     r.img.bit_depth = BITS;
     load(&r.img, w, h, planes);
     int bad = 0;
@@ -104,7 +107,7 @@ static int reference(aom_codec_ctx_t *codec, int w, int h, const unsigned short 
     return bad ? -1 : 0;
 }
 int v8_enc_reference(Encoder *e, const unsigned short *y, const unsigned short *u, const unsigned short *v) {
-    return reference(&e->codec, e->cfg.g_w, e->cfg.g_h, y, u, v);
+    return reference(&e->codec, e->cfg.g_w, e->cfg.g_h, e->cfg.g_profile, y, u, v);
 }
 
 void *v8_dec_open(void) {
@@ -116,20 +119,20 @@ void *v8_dec_open(void) {
 void v8_dec_close(aom_codec_ctx_t *c) {
     if (c) { aom_codec_destroy(c); free(c); }
 }
-int v8_dec_reference(aom_codec_ctx_t *c, int w, int h, const unsigned short *y, const unsigned short *u, const unsigned short *v) {
-    return reference(c, w, h, y, u, v);
+int v8_dec_reference(aom_codec_ctx_t *c, int w, int h, int full, const unsigned short *y, const unsigned short *u, const unsigned short *v) {
+    return reference(c, w, h, full, y, u, v);
 }
 
 /* One frame in, planes out one after the other. 0, or -1 when it does not decode to w x h. */
-int v8_dec_frame(aom_codec_ctx_t *c, const unsigned char *data, int n, int w, int h, unsigned short *out) {
+int v8_dec_frame(aom_codec_ctx_t *c, const unsigned char *data, int n, int w, int h, int full, unsigned short *out) {
     if (aom_codec_decode(c, data, n, 0)) return -1;
     aom_codec_iter_t it = 0;
     aom_image_t *im, *last = 0;
     while ((im = aom_codec_get_frame(c, &it))) last = im;
     if (!last || (int)last->d_w != w || (int)last->d_h != h || last->bit_depth != BITS ||
-        !(last->fmt & AOM_IMG_FMT_HIGHBITDEPTH) || !last->x_chroma_shift || !last->y_chroma_shift || last->monochrome) return -1;
+        !(last->fmt & AOM_IMG_FMT_HIGHBITDEPTH) || last->x_chroma_shift != !full || last->y_chroma_shift != !full || last->monochrome) return -1;
     for (int p = 0; p < 3; p++) {
-        int pw = p ? w / 2 : w, ph = p ? h / 2 : h;
+        int half = p && !full, pw = half ? w / 2 : w, ph = half ? h / 2 : h;
         for (int y = 0; y < ph; y++, out += pw) memcpy(out, last->planes[p] + (size_t)y * last->stride[p], 2 * (size_t)pw);
     }
     return 0;

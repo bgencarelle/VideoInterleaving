@@ -226,27 +226,69 @@ def _hold(out, plane):
             out[y, x] = min(max(out[y, x], a), b)
 
 
-TV_SOFTNESS = .1       # share of each neighbour, across and down
+# Beside a strong edge, what a coder adds shows as a faint halo. A pixel is evened
+# out with its neighbours there, but only with those that differ little compared
+# with that edge. Everywhere else (faces, texture) nothing is touched.
+HALO_FLOOR = 40/127.5      # weaker edges have no visible halo
+HALO_SHARE = .2            # "differs little": this share of the edge above that
+HALO_WEIGHT = .5           # of each such neighbour
 
 
-@njit(cache=True)
-def soften(plane, share):
-    """A little of each neighbour mixed in, as a TV tube does: rounding and
-    damage of single pixels stand out less."""
+@njit(cache=True, fastmath=True, nogil=True)
+def _edges(plane, reach):
+    """Brightest minus darkest pixel around each one."""
     rows, cols = plane.shape
-    keep = np.float32(1-2*share)
-    share = np.float32(share)
-    across = np.empty_like(plane)
+    low = np.empty((rows, cols), np.float32)
+    high = np.empty((rows, cols), np.float32)
+    out = np.empty((rows, cols), np.float32)
     for y in range(rows):
         for x in range(cols):
-            across[y, x] = keep*plane[y, x]+share*(
-                plane[y, max(x-1, 0)]+plane[y, min(x+1, cols-1)])
-    out = np.empty_like(plane)
+            a = b = plane[y, x]
+            for i in range(max(0, x-reach), min(cols, x+reach+1)):
+                a = min(a, plane[y, i])
+                b = max(b, plane[y, i])
+            low[y, x], high[y, x] = a, b
     for y in range(rows):
-        up, down = max(y-1, 0), min(y+1, rows-1)
         for x in range(cols):
-            out[y, x] = keep*across[y, x]+share*(across[up, x]+across[down, x])
+            a, b = low[y, x], high[y, x]
+            for j in range(max(0, y-reach), min(rows, y+reach+1)):
+                a = min(a, low[j, x])
+                b = max(b, high[j, x])
+            out[y, x] = b-a
     return out
+
+
+@njit(cache=True, fastmath=True, nogil=True)
+def _without_halos(luma, floor, share, weight):
+    edge = _edges(luma, 3)
+    rows, cols = luma.shape
+    out = luma.copy()
+    for y in range(rows):
+        for x in range(cols):
+            limit = share*(edge[y, x]-floor)
+            if limit <= 0:
+                continue
+            here = luma[y, x]
+            part = 1/(limit*limit)
+            total, moved = np.float32(1), np.float32(0)
+            for j in range(max(0, y-2), min(rows, y+3)):
+                for i in range(max(0, x-2), min(cols, x+3)):
+                    away = luma[j, i]-here
+                    near = 1-away*away*part
+                    if near > 0 and (i != x or j != y):
+                        near *= near*weight
+                        total += near
+                        moved += near*away
+            out[y, x] = here+moved/total
+    return out
+
+
+def without_halos(luma):
+    """The brightness of a picture of pixels (V8's) without the faint halos
+    beside its strong edges."""
+    f = np.float32
+    return _without_halos(np.ascontiguousarray(luma, dtype=f), f(HALO_FLOOR),
+                          f(HALO_SHARE), f(HALO_WEIGHT))
 
 
 def reconstruct_pixels(plane, target_shape):
