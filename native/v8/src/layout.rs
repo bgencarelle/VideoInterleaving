@@ -21,10 +21,6 @@ impl Layout {
         details.sort_unstable(); Layout { details, places }
     }
 }
-/// The tone every value sits on.
-pub fn tones() -> &'static [usize] { static T: std::sync::OnceLock<Vec<usize>> = std::sync::OnceLock::new(); T.get_or_init(|| Layout::new(&Format::new()).places.iter().map(|&p| p as usize / 2 % NB).collect()) }
-/// How well a tone is kept from harm: 0 in the middle, which hardly anything takes away, 1 beside it, 2 at both ends.
-pub fn exposed(tone: usize) -> usize { let hz = (tone + B0) as f32 * 187.5; if (900.0..=8100.0).contains(&hz) { 0 } else if (600.0..=11600.0).contains(&hz) { 1 } else { 2 } }
 /// coded bit -> place among those of the details
 pub fn spread(k: usize) -> usize { k * 101 % CODED }
 /// The details' coded bits by place.
@@ -32,7 +28,7 @@ pub fn coded(meta: &[u8]) -> Vec<u8> {
     let bits: Vec<u8> = (0..8 * META).map(|i| meta[i / 8] >> (7 - i % 8) & 1).collect(); let mut o = vec![0; CODED]; for (k, b) in details::encode(&bits).into_iter().enumerate() { o[spread(k)] = b; } o
 }
 /// A detail's value is this far from 1 in either direction, on average (squared): the finer bits on top of it.
-pub const ON_TOP: f32 = 0.04952;
+pub const ON_TOP: f32 = below(UNDER);
 pub fn read_details(l: &Layout, y: &[f32], v: &[f32]) -> Option<Vec<u8>> {
     let llr: Vec<f32> = (0..CODED).map(|k| { let i = l.places[FREE + spread(k)] as usize; (y[i] / (v[i] + ON_TOP)).clamp(-20.0, 20.0) }).collect(); let b = details::decode(&llr)?;
     Some(b.chunks(8).map(|b| b.iter().fold(0u8, |a, &x| a << 1 | x)).collect())

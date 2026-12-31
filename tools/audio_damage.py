@@ -8,6 +8,8 @@ RAW-Bench (Sony, Interspeech 2025, github.com/SonyResearch/raw_bench): 18 of its
     damage, "strong" the far end of its range: audible, still acceptable. Left
     out: the two neural codecs.
 Audio Degradation Toolbox (Mauch & Ewert, ISMIR 2013): its real-world chains.
+Ours: the files a recording is likely to be kept in, MP3 and AAC, with the picture on
+    one channel and nothing or a film's sound on the other.
 
 Written anew after their settings. Background noise and rooms come from the
 toolbox's recordings (GPL; fetched into tmp/, never committed), where RAW-Bench
@@ -220,18 +222,31 @@ def clip_share(x, share):
     return .99*np.clip(x/np.quantile(np.abs(x), 1-share), -1, 1)
 
 
-def codec(x, extension, encoder, kbits):
+def film_sound(count):
+    """Speech and music as they lie beside the picture: a test film's, repeated."""
+    film = ROOT/'modem_tests/fixtures/v7_robot_count_sync_test.mp4'
+    heard = subprocess.run(
+        ['ffmpeg', '-nostdin', '-v', 'error', '-i', film, '-ar', str(RATE), '-ac', '1',
+         '-f', 'f32le', '-'], check=True, stdout=subprocess.PIPE).stdout
+    heard = np.resize(np.frombuffer(heard, np.float32).astype(float), count)
+    return .7*heard/np.abs(heard).max()
+
+
+def codec(x, extension, encoder, kbits, sound=False):
+    """Through a file. ``sound``: with a film's sound on the other channel."""
     with tempfile.TemporaryDirectory() as folder:
         first, coded, last = (f'{folder}/{n}' for n in
                               ('a.wav', f'b.{extension}', 'c.wav'))
         peak = max(np.abs(x).max()/.98, 1)
-        wavfile.write(first, RATE, np.float32(x/peak))
+        wavfile.write(first, RATE, np.float32(
+            np.stack([film_sound(len(x)), x/peak], 1) if sound else x/peak))
         for source, options in (
                 (first, ['-c:a', encoder, '-b:a', f'{kbits}k', coded]),
-                (coded, ['-ar', str(RATE), '-ac', '1', '-c:a', 'pcm_f32le', last])):
+                (coded, ['-ar', str(RATE), '-c:a', 'pcm_f32le', last])):
             subprocess.run(['ffmpeg', '-nostdin', '-y', '-v', 'error',
                             '-i', source, *options], check=True)
-        return wavfile.read(last)[1].astype(float)
+        heard = wavfile.read(last)[1].astype(float)
+        return heard[:, 1] if sound else heard
 
 
 def _both(name, function, mild, strong):
@@ -286,7 +301,17 @@ TOOLBOX = [
     ('Concert hall', lambda x, rng: pink(room(x, 'IR_GreatHall'), 40, rng)),
     ('MP3 at 32 kbit/s', lambda x, rng: codec(x, 'mp3', 'libmp3lame', 32)),
 ]
-CASES = RAW_BENCH+TOOLBOX
+# How recordings are kept: the picture alone, or with the film's sound on the other channel.
+FILES = [
+    ('MP3 at 320 kbit/s, picture alone',
+     lambda x, rng: codec(x, 'mp3', 'libmp3lame', 320)),
+    *((f'MP3 at {v} kbit/s, picture and sound',
+       lambda x, rng, v=v: codec(x, 'mp3', 'libmp3lame', v, True))
+      for v in (320, 256, 192)),
+    *((f'AAC at {v} kbit/s, picture and sound',
+       lambda x, rng, v=v: codec(x, 'm4a', 'aac', v, True)) for v in (320, 256)),
+]
+CASES = RAW_BENCH+TOOLBOX+FILES
 
 
 def damaged(sound, case, channel=0):

@@ -689,9 +689,6 @@ def _run_send_session(args):
         LOAD.count('packets', len(frames))
         info = getattr(getattr(encoder, 'sender', None), 'info', None)
         if info:
-            LOAD.count('tries', info['tries'])
-            LOAD.count('finest', bool(info['bytes'][1]))
-            LOAD.count('deep', bool(info['bytes'][2]))
             LOAD.took('encode', info['ms']/1000)
         output = P.speed_pulse_stream(audio, args.speed, rate=output_rate)
         stats = {'frames_encoded': len(frames)}
@@ -1040,12 +1037,8 @@ def _run_send_session(args):
                 from tools.modem_load import LOAD
 
                 def describe(counts, seconds):
-                    packets = max(1, counts['packets'])
                     return [f'{counts["packets"]} pictures '
-                            f'({counts["packets"]/seconds:.1f}/s), '
-                            f'{counts["finest"]} with finest and {counts["deep"]} '
-                            f'with clean-line detail, compressed '
-                            f'{counts["tries"]/packets:.1f} times each (3 is least)',
+                            f'({counts["packets"]/seconds:.1f}/s)',
                             f'{batches.qsize()} packets waiting']
 
                 def write(line):
@@ -2167,8 +2160,7 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
             meter['decode_ms'] = (info.get('diagnostics') or {}).get(
                 'last_elapsed_ms')
             LOAD.count('packets')
-            LOAD.count('finest', bool(result.diag.get('finest')))
-            LOAD.count('deep', bool(result.diag.get('deep')))
+            LOAD.count('parts', result.diag.get('parts') or 0)
             if displayable:
                 LOAD.count('pictures')
                 LOAD.count('signal', result.diag.get('signal_db') or 0.0)
@@ -2332,6 +2324,7 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
     # load log goes to the terminal it was started from.
     log_stream = getattr(args, 'audio_diagnostics_stream', None)
     if log_stream is not None or args.log:
+        from animation_modem.v8 import PARTS as v8_parts
         dropped = [0, 0]
 
         def describe(counts, seconds):
@@ -2343,8 +2336,8 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
             fields = [
                 f'{counts["pictures"]} pictures of {counts["packets"]} packets '
                 f'({counts["pictures"]/seconds:.1f}/s), '
-                f'{counts["finest"]} with finest and {counts["deep"]} with '
-                f'clean-line detail, sound quality '
+                f'{counts["parts"]/max(1, counts["pictures"]):.1f} of '
+                f'{v8_parts} parts each, sound quality '
                 f'{counts["signal"]/max(1, counts["pictures"]):.0f} dB',
                 f'input {20*np.log10(max(1e-9, float(np.max(meter["rms"])))):.0f} dB, '
                 f'{capture_rate:g} Hz, {lost[0]} blocks dropped',

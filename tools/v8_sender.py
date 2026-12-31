@@ -33,17 +33,19 @@ class V8Wire:
         return out
 
 
-def _picture(planes, ratio=None):
+def _picture(planes, aspect, ratio=None):
     """Brightness and half-size colour as the receiver's "Exact pixels" shows
     them: each value a square, nothing smoothed. Marked, so that the preview
-    keeps it that way. ``ratio``: the shape it is shown in, when the pixels'
-    grid has another one; its pixels are then not quite square."""
+    keeps it that way. ``aspect``: its shape code, ``ratio``: the exact shape,
+    when that is another one. Where the pixels' grid is not shaped like the
+    picture (it always is for 4:3) the squares become a little wide or tall."""
     planes = [Image.fromarray(plane) for plane in planes]
     image = Image.merge('YCbCr', [
         plane.resize(planes[0].size, Image.Resampling.NEAREST)
         for plane in planes]).convert('RGB')
-    if ratio is not None:
-        cols, rows = image.size
+    cols, rows = image.size
+    ratio = ratio or P.ASPECT_RATIOS[aspect & 7]
+    if abs(ratio*rows/cols-1) > .005:
         image = image.resize((round(4*rows*ratio), 4*rows),
                              Image.Resampling.NEAREST)
     image.info['exact'] = '1'
@@ -70,9 +72,7 @@ def build(args):
     fit_aspect = (None if wire.layout == 'auto' else
                   P.ASPECT_NAMES.index(wire.layout))
     speed = float(getattr(args, 'speed', 1.0) or 1.0)
-    # Time for one picture. A file is never late: it always gets the full search.
-    budget = 1e6 if getattr(args, 'write', None) else .5*1000/(P.PULSE_FPS*speed)
-    sender = v8.Sender(budget)
+    sender = v8.Sender()
     lock = threading.Lock()                  # the producer; warm-up before it
     previewing = threading.Event()
     sent = {}                                # packet number: its picture
@@ -111,7 +111,7 @@ def build(args):
         if preview:
             sender.keep_shown()
             previewing.set()
-            return value, aspect, _picture(value.planes(), ratio)
+            return value, aspect, _picture(value.planes(), aspect, ratio)
         return value, aspect
 
     def wire_audio(values, aspects, counter, source_indices, stamps=None):
@@ -133,16 +133,13 @@ def build(args):
                     planes = sender.shown()
                     if planes is not None:
                         sent[counter+offset] = _picture(
-                            planes, getattr(value, 'ratio', None))
+                            planes, aspect, getattr(value, 'ratio', None))
                         while len(sent) > 64:       # nobody took them
                             sent.pop(next(iter(sent)))
         return np.concatenate(packets)
 
     def warmup():
-        """Prepare every aspect and run once, so the first pictures are on time."""
-        with lock:
-            for code in range(8) if fit_aspect is None else (fit_aspect,):
-                sender.open(code)
+        """Run once, so the first picture is on time."""
         blank = np.zeros((480, 640, 3), np.uint8)
         value, aspect = frame_values(blank)
         wire_audio([value], [aspect], 1, [0])

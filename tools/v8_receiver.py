@@ -189,9 +189,8 @@ class V8PacketReader:
         details = picture.details
         rows, cols = picture.shapes[0]
         shown = f'{cols} × {rows}, ' + (
-            'everything arrived' if picture.deep else
-            'clean-line detail lost' if picture.finest else
-            f'finest detail lost, {round(100*picture.detail)} % of the rest')
+            'everything arrived' if picture.parts == v8.PARTS else
+            f'{picture.parts} of {v8.PARTS} parts arrived')
         diag.update(displayable=True,
                     v8_quality=(f'V8 {shown} · '
                                 f'sound quality {picture.signal_db:.0f} dB'),
@@ -200,8 +199,7 @@ class V8PacketReader:
                     aspect_screen=details.screen_aspect,
                     picture_ratio=details.ratio,
                     direction=details.direction, loop=self._loop(details),
-                    finest=bool(picture.finest), deep=bool(picture.deep),
-                    display_grids=picture.shapes, v8_detail=round(
-                        picture.detail+picture.finest+picture.deep, 2))
+                    parts=picture.parts,
+                    display_grids=picture.shapes)
         return [P.Result(details.source_index+1, 'received', picture.values,
                          diag)], info

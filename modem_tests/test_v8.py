@@ -58,7 +58,7 @@ def find(audio, scale=1.0):
 class PacketTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.sender = v8.Sender(1e6)          # no hurry: the same packets every time
+        cls.sender = v8.Sender()
         cls.sources = [scenery(index) for index in range(6)]
         cls.packets = [cls.sender.packet(source, v8.pack_details(1, index))
                        for index, source in enumerate(cls.sources)]
@@ -80,21 +80,16 @@ class PacketTests(unittest.TestCase):
             self.assertLess(error(picture, self.sources[index]), 20)
 
     def test_the_sender_knows_what_the_receiver_shows(self):
-        sender = v8.Sender(1e6)
+        sender = v8.Sender()
         self.assertIsNone(sender.shown())
-        for budget in (1e6, 0.0):           # with the finest detail, without
-            sender.budget_ms = budget
-            source = v8.Source(self.sources[0], 1)
-            packet = sender.send(source, v8.pack_details(1, 1))
-            got = self._read(packet)
-            shown = np.concatenate([p.ravel() for p in sender.shown()])
-            self.assertEqual((got.finest, got.deep), (budget > 0,)*2)
-            error = np.abs(shown/127.5-1-got.values)*127.5
-            self.assertLess(error.mean(), 0.7)
-            self.assertLess(np.quantile(error, .999), 1.5)
-            before = np.concatenate([p.ravel() for p in source.planes()])
-            if got.finest:                  # after coding, not before
-                self.assertGreater(np.abs(shown-before.astype(float)).mean(), .5)
+        sender.keep_shown()
+        source = v8.Source(self.sources[0], 1)
+        got = self._read(sender.send(source, v8.pack_details(1, 1)))
+        shown = np.concatenate([plane.ravel() for plane in sender.shown()])
+        self.assertEqual(got.parts, v8.PARTS)
+        self.assertLess(np.abs(shown/127.5-1-got.values).max()*127.5, .51)
+        before = np.concatenate([plane.ravel() for plane in source.planes()])
+        self.assertGreater(np.abs(shown-before.astype(float)).mean(), .5)   # after coding
 
     def test_every_packet_stands_alone(self):
         """A receiver that has seen others, in any order, reads each packet
@@ -138,21 +133,19 @@ class PacketTests(unittest.TestCase):
         """No steps: every bit of noise takes a bit of detail. Too much gives
         nothing, never a broken picture."""
         rng = np.random.default_rng(6)
-        details, errors = [], []
-        for noise in (0, .004, .010, .020, .035):
+        parts, errors = [], []
+        for noise in (0, .0002, .001, .004, .010, .020, .035):
             pictures = [self._read(packet+rng.normal(0, noise, PACKET))
                         for packet in self.packets]
-            self.assertEqual([picture.finest for picture in pictures],
-                             [not noise]*len(pictures), noise)
-            details.append(np.mean([picture.detail for picture in pictures]))
+            parts.append(np.mean([picture.parts for picture in pictures]))
             errors.append(np.mean([error(picture, source) for picture, source
                                    in zip(pictures, self.sources)]))
-        self.assertEqual(details[0], 1)
-        self.assertEqual(details, sorted(details, reverse=True))
-        self.assertGreater(details[-1], .1)
+        self.assertEqual(parts[0], v8.PARTS)
+        self.assertEqual(parts, sorted(parts, reverse=True))
+        self.assertGreaterEqual(len(set(parts)), 5, parts)
         self.assertEqual(errors, sorted(errors))
         for packet in self.packets:
-            self.assertIsNone(self._read(packet+rng.normal(0, .12, PACKET)))
+            self.assertIsNone(self._read(packet+rng.normal(0, .25, PACKET)))
 
     @staticmethod
     def _wiped(packet, share, seed):
@@ -163,12 +156,12 @@ class PacketTests(unittest.TestCase):
         return packet
 
     def test_random_holes_cost_only_some_detail(self):
-        for share, least in ((.05, .6), (.1, .5), (.2, .3)):
+        for share, least in ((.05, 3), (.1, 2), (.2, 1)):
             with self.subTest(share=share):
                 for index, packet in enumerate(self.packets):
                     picture = self._read(self._wiped(packet, share, index))
                     self.assertIsNotNone(picture)
-                    self.assertGreater(picture.detail, least)
+                    self.assertGreaterEqual(picture.parts, least)
                     self.assertLess(error(picture, self.sources[index]), 30)
         for index, packet in enumerate(self.packets):     # one long hole, a fifth
             packet = packet.copy()
@@ -205,7 +198,7 @@ class PacketTests(unittest.TestCase):
                                   least=4)
         self.assertGreaterEqual(read, 27)      # of 30
 
-    def test_clocks_that_differ_do_not_cost_the_finest_detail(self):
+    def test_clocks_that_differ_cost_no_detail(self):
         sound = np.concatenate([np.zeros(600), self.packets[0], np.zeros(600)])
         spectrum = np.fft.rfft(sound, 1 << 13)
         turns = np.arange(len(spectrum))*2*np.pi/(1 << 13)
@@ -218,12 +211,11 @@ class PacketTests(unittest.TestCase):
                 for some in np.array_split(at, 20)])/(1 << 13)
             got = v8.Receiver().picture(late, 600, 1.0)
             self.assertIsNotNone(got, parts)
-            self.assertTrue(got.finest, parts)
+            self.assertEqual(got.parts, v8.PARTS, parts)
 
-    def test_a_clean_line_gives_the_large_picture(self):
+    def test_a_clean_line_gives_everything(self):
         """Also through 16 bits at half the level, a device that starts between
-        two samples, and one that runs at 44.1 kHz. With some hiss it is the
-        finest detail's picture, as if the rest had not been sent."""
+        two samples, and one that runs at 44.1 kHz."""
         rng = np.random.default_rng(8)
         packet = np.concatenate([np.zeros(960), self.packets[0], np.zeros(960)])
         turn = np.exp(-2j*np.pi*np.fft.rfftfreq(len(packet))*.37)
@@ -235,12 +227,37 @@ class PacketTests(unittest.TestCase):
                                        window=('kaiser', 12.)), 147/160)}
         for name, (sound, scale) in ways.items():
             picture = v8.Receiver().picture(sound, 960*scale, scale)
-            self.assertTrue(picture.deep, name)
-            self.assertEqual(picture.shapes[0], (240, 320))
-        noisy = packet+rng.normal(0, 1e-4, len(packet))
-        picture = v8.Receiver().picture(noisy, 960., 1.)
-        self.assertEqual((picture.finest, picture.deep), (True, False))
-        self.assertEqual(picture.shapes[0], (144, 192))
+            # (16 bits at half level, and another rate, leave a noise of their own
+            # under the finest steps)
+            self.assertGreaterEqual(
+                picture.parts, v8.PARTS-{'16 bits': 1, '44.1 kHz': 2}.get(name, 0),
+                name)
+            self.assertEqual(picture.shapes[0], (180, 240))
+
+    def test_packets_in_a_row_arrive_whole_on_a_clean_line(self):
+        """The cleaner the line, the harder a wrong idea of the levels hits:
+        a few bits that are certain and wrong lose the whole picture."""
+        sound = np.concatenate([np.zeros(960), *self.packets, *self.packets,
+                                np.zeros(960)])
+        receiver = v8.Receiver()
+        for made in (sound, np.round(sound*32767)/32767):
+            for i in range(2*len(self.packets)):
+                picture = receiver.picture(made, 960+PACKET*i, 1.)
+                self.assertIsNotNone(picture, i)
+                self.assertEqual(picture.parts, v8.PARTS, i)
+
+    def test_broken_samples_and_settings_do_no_harm(self):
+        packet = self.packets[0].copy()
+        packet[[700, 1900]] = np.nan, np.inf
+        self.assertIsNotNone(self._read(packet))
+        receiver = v8.Receiver()
+        for start, scale in ((0., 0.), (0., 1e9), (1e12, 1.), (-1e12, 1.),
+                             (np.nan, 1.), (0., np.inf)):
+            self.assertIsNone(receiver.picture(packet, start, scale))
+        rgb = np.zeros((240, 320, 3), np.uint8)
+        for bright, gamma in ((np.nan, 1.), (1., 0.), (1., np.inf)):
+            with self.assertRaises(ValueError):
+                v8.Source(rgb, 1, bright, gamma)
 
     def test_a_start_that_is_a_little_off_costs_no_detail(self):
         """A packet is found to a fraction of a sample, sometimes only to a few."""
@@ -248,7 +265,7 @@ class PacketTests(unittest.TestCase):
         for off in (.1, .5, 1., 2.2, 3.3):
             got = v8.Receiver().picture(sound, 600+off, 1.0)
             self.assertIsNotNone(got, off)
-            self.assertTrue(got.finest, off)
+            self.assertEqual(got.parts, v8.PARTS, off)
             self.assertGreater(got.signal_db, 60, off)    # differs by picture
 
     def test_a_packet_is_found_without_its_header(self):
@@ -340,40 +357,22 @@ class PacketTests(unittest.TestCase):
                 self.assertIsNone(receiver.picture(audio, start, scale))
         self.assertIsNotNone(self._read(self.packets[0], receiver=receiver))
 
-    def test_every_size_of_packet_is_told_apart(self):
-        """The bytes a picture takes choose the error correction, and nothing
-        in the packet says which: plain to busy pictures, all sizes."""
-        sizes = ((225, 245, 262, 278, 295), (660, 700, 740, 780, 820),
-                 (620, 680, 730, 780, 830))
-        used = (set(), set(), set())
-        noise = np.random.default_rng(5).normal(0, 1, (240, 320, 3))
-        sender, receiver = v8.Sender(1e6), v8.Receiver()
-        for index in range(200):
-            source = np.uint8(np.clip(
-                scenery(index)*(.3+.7*(index % 7)/6)+noise*(index % 11)*3, 0, 255))
-            packet = sender.packet(source, v8.pack_details(1, index))
-            for part, room, count in zip(used, sizes, sender.info['bytes']):
-                self.assertLessEqual(count, room[-1])
-                part.add(min(size for size in room if size >= count))
-            picture = self._read(packet, receiver=receiver)
-            self.assertTrue(picture.deep, sender.info)
-            self.assertEqual(picture.details, v8.unpack_details(v8.pack_details(1, index)))
-            if all(part == set(room) for part, room in zip(used, sizes)):
-                break
-        for part, room in zip(used, sizes):
-            self.assertEqual(part, set(room))
-
-    def test_a_picture_is_compressed_only_a_few_times(self):
-        """Three parts, so three is the least; noise fits only when blurred."""
+    def test_every_picture_fills_the_packet(self):
+        """Plain, busy or nothing but noise: compressed once, cut to fit."""
         noise = np.random.default_rng(6).integers(0, 256, (240, 320, 3), np.uint8)
-        sender = v8.Sender(1e6)
-        tries = []
         for source in (*self.sources, np.zeros_like(noise), noise):
-            sender.packet(source, v8.pack_details(1, 0))
-            tries.append(sender.info['tries'])
-        self.assertLessEqual(max(tries[:-1]), 6, tries)
-        self.assertLessEqual(np.mean(tries[:-1]), 3.8, tries)
-        self.assertLessEqual(tries[-1], 9)
+            packet = self.sender.packet(source, v8.pack_details(1, 0))
+            self.assertEqual(self._read(packet).parts, v8.PARTS)
+
+    def test_tall_pictures_stay_upright(self):
+        tall = np.zeros((400, 300, 3), np.uint8)
+        tall[:100, :75] = (255, 0, 0)               # red in the top left corner
+        picture = self._read(self.sender.packet(tall, v8.pack_details(5, 0)))
+        self.assertEqual(picture.shapes[0], (240, 180))
+        light = luma(picture)
+        self.assertGreater(light[5:55, 5:40].mean(), light.min()+.4)
+        self.assertLess(light[70:].max(), -.8)
+        self.assertLess(light[:, 55:].max(), -.8)
 
     def test_hard_and_odd_pictures_are_sent(self):
         rng = np.random.default_rng(2)
@@ -675,13 +674,12 @@ class LiveToolTests(unittest.TestCase):
         self.assertLess(float(middle.min()), 80)
 
     def test_a_hard_sharp_picture_is_sent_at_full_size(self):
-        """Letters and charts are the hardest pictures to code, and the ones
-        that lose most by being made smaller. Only noise may be."""
+        """Letters and charts are the hardest pictures to code."""
         rng = np.random.default_rng(0)
         chart = np.kron(rng.integers(0, 2, (60, 80, 3)),
                         np.ones((8, 8, 1))).astype(np.uint8)*255
         code = wire.aspect_wire_code((640, 480))
-        sender, receiver = v8.Sender(1e6), v8.Receiver()
+        sender, receiver = v8.Sender(), v8.Receiver()
         for number in range(3):
             sound = sender.packet(chart, v8.pack_details(code, number))
             got = receiver.picture(np.concatenate(
@@ -695,7 +693,7 @@ class LiveToolTests(unittest.TestCase):
         rgb = np.stack([cols*255//639, rows*255//479,
                         128+100*np.sin(cols/40)], 2).astype(np.uint8)
         code = wire.aspect_wire_code((640, 480))
-        sender, receiver = v8.Sender(1e6), v8.Receiver()
+        sender, receiver = v8.Sender(), v8.Receiver()
         for tones in ((1.0, 1.0), (1.2, 1.4)):
             sent = v8.Source(rgb, code, *tones).planes()
             sound = sender.packet(rgb, v8.pack_details(code, 0), *tones)

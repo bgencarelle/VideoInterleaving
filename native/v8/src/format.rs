@@ -19,20 +19,27 @@ pub const PILOT: f32 = 1.4 * std::f32::consts::SQRT_2;
 /// packet details, bytes
 pub const META: usize = 5;
 
-/// Coded parts of a packet (grids.rs), and which of a value's twelve bits, coarse to fine, each is made of. The five bits
-/// between them are not coded: they are the numbers of the map (detail.rs).
-pub const GRIDS: usize = 3;
-pub const SPAN: [(usize, usize); 2] = [(0, 2), (7, 12)];
-/// Bytes of picture each may hold: the base, and the finest detail. A picture is compressed once, and the smallest size
-/// that holds the outcome is taken: more bytes leave a little less error correction, fewer a little more. The receiver
-/// sees by itself which one it is (`Block::agrees`). Version 13 had 295 and 780: the base,
-/// which every picture needs, is never less safe than it was then, the finest detail hardly ever.
-/// The numbers are part of the format.
-pub const SIZES: [[usize; 5]; GRIDS] = [[225, 245, 262, 278, 295], [660, 700, 740, 780, 820], [620, 680, 730, 780, 830]];
-/// Bytes to aim at.
-pub const AIM: [usize; GRIDS] = [278, 790, 740];
+/// Coded parts of a packet (grids.rs): the bytes of the picture (csrc/coder.c) in order, cut into so many stretches.
+pub const GRIDS: usize = 14;
+/// From this part on the line is clean: every guess must be certain.
+pub const CLEAR: usize = 7;
+/// Bytes of every part, and how far apart the two halves of each are (below). Both were searched for together, on the noise
+/// that MP3, AAC, ChowTape and plain conversion really leave in the values: every part is as full as the line it is meant for allows.
+/// Were each distance half of the one before, a part's room would end where the next begins, and the first ones would stay
+/// half empty however clean the line.
+pub const STRETCH: [usize; GRIDS] = [92, 90, 98, 122, 166, 94, 250, 244, 240, 234, 222, 203, 183, 159];
+pub const APART: [f32; GRIDS] = { let mut a = [1.56448, 0.92774, 0.66612, 0.45629, 0.18252, 0.07301, 0.02920, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]; let mut j = 7; while j < GRIDS { a[j] = a[j - 1] / 2.0; j += 1; } a };
+/// The mean square of all parts from j on: what they look like while they are not known.
+pub const fn below(j: usize) -> f32 { let (mut s, mut i) = (0.0, GRIDS); while i > j { i -= 1; s += APART[i] * APART[i] / 4.0; } s }
+/// The first part that the details' places carry too.
+pub const UNDER: usize = 3;
+/// Size of the picture sent, (height, width), whatever its shape: a wider one is squeezed and drawn wider again by the
+/// window, a tall one lies on its side.
+pub const SHOWN: (usize, usize) = (180, 240);
+/// Of all of them.
+pub const ALL_STRETCHES: usize = { let (mut n, mut j) = (0, 0); while j < GRIDS { n += STRETCH[j]; j += 1; } n };
 
-/// Turn of every tone cell, the filtered header, and the AV1 openings (see `openings`); made by make_tables.
+/// Turn of every tone cell and the filtered header; made by make_tables.
 static TABLES: &[u8] = include_bytes!("tables.bin");
 fn floats(from: usize, n: usize) -> Vec<f32> { TABLES[4 * from..4 * (from + n)].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect() }
 
@@ -54,25 +61,7 @@ impl Format {
     }
 }
 
-/// width over height for the eight aspect codes
-const ASPECT: [(usize, usize); 8] = [(1, 1), (4, 3), (3, 2), (16, 9), (1, 1), (3, 4), (2, 3), (9, 16)];
-/// Kinds of picture: the base (AV1), the finest (AV1, starting from the two others), and the map's (detail.rs).
-pub const KINDS: usize = 3;
-pub const BASE: usize = 0;
-pub const FINEST: usize = 1;
-/// One more AV1 picture on top of the finest, larger: for clean lines (grids.rs, the deep bits).
-pub const DEEP: usize = 2;
-pub const MAP: usize = 3;
-/// Short side of each kind. Busier pictures get smaller ones, so that what is there looks soft and even, like a weak
-/// TV picture, and not squeezed.
-pub const PLANS: [[usize; KINDS + 1]; 4] = [[64, 144, 240, 80], [48, 96, 160, 64], [40, 88, 144, 64], [32, 80, 128, 48]];
-/// (height, width) of a kind's picture: multiples of 8, the map's of 16
-pub fn size(aspect: usize, plan: usize, kind: usize) -> (usize, usize) {
-    let (w, h) = ASPECT[aspect & 7]; let short = PLANS[plan & 3][kind]; let m = w.min(h); let of = if kind == MAP { 16 } else { 8 }; let side = |x: usize| (2 * short * x + of * m) / (2 * of * m) * of; (side(h), side(w))
-}
-/// What every encoder of a size writes first: (sequence header, one grey picture). Known, so never sent.
-pub fn openings(aspect: usize, plan: usize, kind: usize) -> Option<(&'static [u8], &'static [u8])> {
-    let mut i = 4 * (2 * CELLS + HEAD); let want = (aspect * PLANS.len() + plan) * KINDS + kind;
-    for k in 0.. { let n = *TABLES.get(i)? as usize; let m = *TABLES.get(i + 1 + n)? as usize; let r = (TABLES.get(i + 1..i + 1 + n)?, TABLES.get(i + 2 + n..i + 2 + n + m)?); if k == want { return Some(r); } i += 2 + n + m; }
-    None
-}
+/// Aspect codes: 1:1, 4:3, 3:2, 16:9, (1:1), 3:4, 2:3, 9:16.
+pub fn tall(aspect: usize) -> bool { aspect & 7 > 4 }
+/// (height, width) of the picture of an aspect code
+pub fn size(aspect: usize) -> (usize, usize) { if tall(aspect) { (SHOWN.1, SHOWN.0) } else { SHOWN } }

@@ -1,7 +1,6 @@
 //! Shrinking the source.
-use crate::av1::Planes;
 use std::sync::{Arc, Mutex};
-/// The source, averaged in whole blocks down to at least OVER times what the largest stage needs: red, green, blue
+/// The source, averaged in whole blocks down to at least OVER times what is needed: red, green, blue
 /// in 0..255, then YCbCr. A block average lets false detail through, so it must stay well away from the final size.
 const OVER: usize = 4;
 /// Pixels taken together.
@@ -98,23 +97,5 @@ impl Source {
     /// One plane at a size, -1..1.
     pub fn plane(&self, p: usize, h: usize, w: usize) -> Vec<f32> {
         let r = &self.rough; let mut t = vec![0f32; h * w]; resize(&r.c[p], r.w, &weights(r.h, r.high, h), &weights(r.w, r.wide, w), &mut t); if p == 0 { hold(&r.c[p], (r.h, r.w), (r.high, r.wide), &mut t, (h, w)); } for x in t.iter_mut() { *x = x.clamp(0.0, 255.0) / 127.5 - 1.0; } t
-    }
-}
-/// Brightness is coded at this share of its range, so that colour gets a finer step than brightness: at an
-/// equal step small coloured things come out grey in places.
-pub const LUMA: f32 = 0.5;
-/// Colour at full size (cut = 1) in turn at this share of its range: at more it takes too much from the brightness.
-pub fn colour(cut: usize) -> f32 { if cut == 1 { 0.38 } else { 1.0 } }
-impl Source {
-    /// Step one of two: the one picture that everything in a packet is about, at the size of its finest part, as near to
-    /// the source as that size allows. Step two, the coding, only ever looks at this.
-    pub fn ideal(&self, s: (usize, usize)) -> Source {
-        let c = std::array::from_fn(|p| self.plane(p, s.0, s.1).into_iter().map(|x| (x + 1.0) * 127.5).collect());
-        Source { rough: Rough { h: s.0, w: s.1, high: s.0 as f64, wide: s.1 as f64, c } }
-    }
-    /// The picture at a size for the coder: 10 bits, colour at half size (cut = 2) or full.
-    pub fn planes(&self, s: (usize, usize), cut: usize) -> Planes { self.planes_at(s, cut, colour(cut)) }
-    pub fn planes_at(&self, s: (usize, usize), cut: usize, share: f32) -> Planes {
-        let mut o = Planes::new(s.0, s.1, cut); o.share = share; for p in 0..3 { let (h, w) = o.shape(p); let (k, mid) = if p == 0 { (511.5 * LUMA, 511.5 * LUMA) } else { (511.5 * share, 511.5) }; for (o, x) in o.plane_mut(p).iter_mut().zip(self.plane(p, h, w)) { *o = (x * k + mid + 0.5) as u16; } } o
     }
 }

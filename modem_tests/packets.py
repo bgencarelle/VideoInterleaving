@@ -21,7 +21,7 @@ def _packet(index, loop, direction, turn):
 
 @lru_cache(maxsize=None)
 def _sender():
-    return v8.Sender(1e6)
+    return v8.Sender()
 
 
 def stream(indices, loop=None, directions=None):

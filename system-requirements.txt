@@ -14,7 +14,6 @@ ninja-build
 # V8 modem mode (native/v8)
 cargo
 rustc
-libaom-dev
 python-is-python3
 
 # Python packages (system-installed)

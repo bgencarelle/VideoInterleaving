@@ -20,7 +20,8 @@ from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
-VERSION = 15                     # must match VERSION in native/v8/src/lib.rs
+VERSION = 20                     # must match VERSION in native/v8/src/lib.rs
+PARTS = 14                         # GRIDS in native/v8/src/format.rs
 PACKET = 3920
 META = 5
 # Loop details take turns, one kind per packet (the length, then the phase).
@@ -94,9 +95,8 @@ def library(may_build=True):
                     ('v8_version', ctypes.c_uint32, ()),
                     ('v8_sender_new', pointer, ()),
                     ('v8_sender_free', None, (pointer,)),
-                    ('v8_sender_open', ctypes.c_int32, (pointer, ctypes.c_uint32)),
                     ('v8_send', ctypes.c_int32,
-                     (pointer, pointer, pointer, real, pointer, pointer)),
+                     (pointer, pointer, pointer, pointer, pointer)),
                     ('v8_source_new', pointer,
                      (pointer, size, size, real, real, ctypes.c_uint32)),
                     ('v8_source_free', None, (pointer,)),
@@ -151,8 +151,8 @@ RATIO_UNIT = 8192
 
 def pack_details(aspect_code, source_index, loop=None, direction=1, turn=0,
                  ratio=None):
-    """The five bytes in front of the picture: aspect (3 bits), screen bit, the
-    picture's plan (2 bits, which the library fills in), loop kind (2 bits),
+    """The five bytes in front of the picture: aspect (3 bits), screen bit,
+    two bits that are 0, loop kind (2 bits),
     direction and index + 1, the loop length or phase.
     ``ratio``: the picture's exact width over height; not sent with a loop."""
     kind, field = LOOP_NONE, 0
@@ -210,6 +210,8 @@ class Source:
         rgb = np.ascontiguousarray(rgb, np.uint8)
         if rgb.ndim != 3 or rgb.shape[2] != 3 or min(rgb.shape[:2]) < 8:
             raise ValueError('V8 needs an RGB picture of at least 8x8')
+        if not (np.isfinite(brightness) and np.isfinite(gamma) and gamma > 0):
+            raise ValueError('brightness and gamma must be numbers, gamma above 0')
         self._lib = library()
         self.aspect = int(aspect_code) & 7
         self._source = self._lib.v8_source_new(
@@ -237,9 +239,8 @@ class Source:
 class Sender:
     """Pictures in, packets out. Not for two threads at once."""
 
-    def __init__(self, budget_ms=30.0):
+    def __init__(self):
         self._lib = library()
-        self.budget_ms = float(budget_ms)
         self._sender = self._lib.v8_sender_new()
         self.info = {}
 
@@ -254,11 +255,6 @@ class Sender:
         room = np.zeros(300, np.uint8)
         count = self._lib.v8_sender_error(self._sender, _address(room), room.size)
         raise RuntimeError('V8 sender: '+bytes(room[:count]).decode(errors='replace'))
-
-    def open(self, aspect_code):
-        """Prepare an aspect before its first picture is due."""
-        if self._lib.v8_sender_open(self._sender, int(aspect_code) & 7):
-            self._fail()
 
     def keep_shown(self, keep=True):
         """Hold on to what ``shown`` gives, from the next packet on."""
@@ -285,12 +281,11 @@ class Sender:
         meta = np.frombuffer(details, np.uint8)
         if source.aspect != details[0] >> 5:
             raise ValueError('the picture was made ready for another aspect')
-        audio, info = np.empty(PACKET, np.float32), np.zeros(8, np.float32)
+        audio, took = np.empty(PACKET, np.float32), np.zeros(1, np.float32)
         if self._lib.v8_send(self._sender, source._source, _address(meta),
-                             self.budget_ms, _address(audio), _address(info)):
+                             _address(audio), _address(took)):
             self._fail()
-        self.info = {'plan': int(info[0]), 'bytes': (int(info[1]), int(info[2]), int(info[5])),
-                     'tries': int(info[3]), 'ms': float(info[4])}
+        self.info = {'ms': float(took[0])}
         return audio
 
 
@@ -298,9 +293,7 @@ class Sender:
 class Picture:
     values: np.ndarray            # brightness, then two colour planes, -1..1
     shapes: tuple                 # their (rows, columns)
-    detail: float                 # 0..1: how much of the mapped detail arrived
-    finest: bool                  # did the finest detail arrive too
-    deep: bool                    # and the deep detail, on a clean line
+    parts: int                    # how many of the PARTS arrived, the first ones
     signal_db: float              # sound quality: signal over noise in the values
     details: Details
     info: dict
@@ -346,7 +339,7 @@ class Receiver:
     def picture(self, audio, start, scale):
         """``start`` and ``scale``: the header hit in ``audio``, as
         transport3.measure_pulses gives it (template start, captured samples
-        per nominal one). None when the base picture cannot
+        per nominal one). None when the first part cannot
         be read."""
         audio = np.ascontiguousarray(audio, np.float64)
         if audio.ndim == 2:
@@ -361,6 +354,6 @@ class Receiver:
             return None
         rows, cols = int(info[0]), int(info[1])
         return Picture(self._planes[:3*rows*cols].copy(), ((rows, cols),)*3,
-                       float(info[6]), info[7] > 0, info[7] > 1,
+                       int(info[3]),
                        float(-10*np.log10(max(info[2], 1e-9))),
                        unpack_details(bytes(meta)), self.info)

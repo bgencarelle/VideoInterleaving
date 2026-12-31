@@ -66,7 +66,7 @@ class PictureTests(unittest.TestCase):
 
     def test_every_picture_arrives(self):
         rows, cols = np.mgrid[:240, :320]
-        sender, receiver = v8.Sender(1e6), v8.Receiver()
+        sender, receiver = v8.Sender(), v8.Receiver()
         packets = [sender.packet(np.uint8(np.stack([
             127+100*np.sin(rows/(9+k)+i)*np.cos(cols/(14-k)-i) for k in range(3)],
             2)), v8.pack_details(1, i)) for i in range(5)]

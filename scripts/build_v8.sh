@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Get the newest version of this branch, compile the V8 library (native/v8) for
 # this machine and check it. --no-pull builds what is here.
-# Needs Rust, a C compiler, pkg-config and libaom: ./scripts/setup_modem.sh
-# installs them. The senders and receivers also build it on first use.
+# Needs Rust and a C compiler: ./scripts/setup_modem.sh installs them. The senders and receivers also build it on first use.
 set -euo pipefail
 
 cd "$(dirname "${BASH_SOURCE[0]}")/.."

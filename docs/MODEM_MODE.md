@@ -111,7 +111,7 @@ pictures.
 
 **The load log.** While the sender or receiver window runs, a line every five seconds goes to
 the terminal it was started from: processor time by part (in % of one core), milliseconds for
-reading, enlarging and drawing or for encoding, pictures received, with and without finest detail,
+reading, enlarging and drawing or for encoding, pictures received and how many of their parts,
 sound quality, gaps and memory. **Copy** at the bottom right of either window copies the last two
 minutes of it along with the message there. Without a window, `--log` prints it
 (`tools/modem_load.py`).

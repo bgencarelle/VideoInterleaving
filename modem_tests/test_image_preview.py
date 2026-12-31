@@ -244,10 +244,9 @@ class ImagePreviewTests(unittest.TestCase):
                     mock.patch('tools.modem_live._capture',
                                return_value=OneFrame()), \
                     mock.patch('animation_modem.v8.Sender',
-                               side_effect=lambda _ms, make=v8.Sender: make(1e6)), \
+                               wraps=v8.Sender), \
                     mock.patch('tools.modem_capture.Throttled',
                                side_effect=lambda grab, _hz: grab):
-                # (no time limit: a busy machine would leave out detail)
                 modem_live.run_send(args)
             return tuple(OutputStream.writes)
 

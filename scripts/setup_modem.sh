@@ -58,8 +58,8 @@ fi
 
 # --- 1. System packages ---
 # The modem: Python 3.11+, PortAudio, libsndfile, GLFW/Mesa, FFmpeg, and on
-# Linux Tk for the file picker (macOS has its own); Rust, libaom and
-# pkg-config to build the V8 library.
+# Linux Tk for the file picker (macOS has its own); Rust to build the V8
+# library.
 if [ "$SKIP_SYSTEM" = false ]; then
     step "Installing system packages"
     if [ "$IS_MAC" = true ]; then
@@ -69,7 +69,7 @@ if [ "$SKIP_SYSTEM" = false ]; then
         fi
         # One at a time: brew's answer for a list says "failed" when any one
         # of them had trouble, and does not say which.
-        for package in python@3.12 portaudio libsndfile glfw ffmpeg aom rust pkgconf; do
+        for package in python@3.12 portaudio libsndfile glfw ffmpeg rust; do
             if "$brew_bin" list --versions "$package" >/dev/null 2>&1; then
                 echo "$package is already installed"
             elif ! "$brew_bin" install "$package" &&
@@ -82,22 +82,22 @@ if [ "$SKIP_SYSTEM" = false ]; then
         sudo apt-get install -y python3 python3-venv python3-dev python3-pip python3-tk \
             build-essential libportaudio2 libsndfile1 libasound2-dev \
             libglfw3 libgl1-mesa-dri libegl1 ffmpeg
-        sudo apt-get install -y libaom-dev cargo rustc pkg-config ||
-            problem "The packages for V8 did not install: libaom-dev cargo rustc pkg-config"
+        sudo apt-get install -y cargo rustc ||
+            problem "The packages for V8 did not install: cargo rustc"
     elif command -v dnf >/dev/null 2>&1; then
         sudo dnf install -y python3 python3-devel python3-pip python3-tkinter gcc gcc-c++ \
             portaudio libsndfile alsa-lib-devel glfw mesa-dri-drivers ffmpeg-free
-        sudo dnf install -y libaom-devel cargo rust pkgconf ||
-            problem "The packages for V8 did not install: libaom-devel cargo rust pkgconf"
+        sudo dnf install -y cargo rust ||
+            problem "The packages for V8 did not install: cargo rust"
     elif command -v pacman >/dev/null 2>&1; then
         sudo pacman -S --needed --noconfirm python python-pip tk base-devel \
             portaudio libsndfile alsa-lib glfw mesa ffmpeg
-        sudo pacman -S --needed --noconfirm aom rust pkgconf ||
-            problem "The packages for V8 did not install: aom rust pkgconf"
+        sudo pacman -S --needed --noconfirm rust ||
+            problem "The packages for V8 did not install: rust"
     else
         echo "No supported package manager (apt, dnf, pacman, Homebrew) found." >&2
         echo "Install Python 3.11+, Tk, PortAudio, libsndfile and GLFW yourself (and for V8" >&2
-        echo "Rust, libaom and pkg-config), then rerun with --skip-system." >&2
+        echo "Rust), then rerun with --skip-system." >&2
         exit 1
     fi
 fi

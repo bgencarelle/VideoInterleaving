@@ -223,7 +223,7 @@ impl Rx {
                 if it > 1 { let mut e = [0f32; SY];
                     for s in 0..SY { turn(d[s], &mut c, &mut q);
                         let mut w = 1e-20f32; for &b in &self.pilot[s] { let (r, i) = self.even(s, b, &c, &q, &hr, &hi, g[s]); let p = hr[b] * hr[b] + hi[b] * hi[b]; e[s] += p * ((r - self.pv) * (r - self.pv) + i * i); w += 2.0 * p; } e[s] /= w; }      // by strength: a tone that is missing says nothing about the block
-                    let md = median(&e) + 1e-6; for s in 0..SY { tr[s] = if en[s] > 0.3 * me && e[s] < (12.0 * md).max(0.02) { 1.0 / (1.0 + e[s] / md) } else { 0.0 }; }
+                    let md = median(&e).max(0.002); for s in 0..SY { tr[s] = if en[s] > 0.3 * me && e[s] < (12.0 * md).max(0.1) { 1.0 / (1.0 + e[s] / md) } else { 0.0 }; }
                     if tr.iter().filter(|&&t| t > 0.02).count() < 5 { return None; } } }
             if ps + 1 < self.passes { for s in 0..SY { warp[s] -= d[s]; } } }
         // noise per tone as it arrived, spread smoothly from the pilots, and per block; evening a weak tone out raises it
