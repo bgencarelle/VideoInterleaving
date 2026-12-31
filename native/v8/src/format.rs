@@ -8,7 +8,7 @@ use std::f64::consts::PI;
 
 pub const PACKET: usize = 3920;
 pub const HEAD: usize = 288;
-pub const TAIL_MARK: usize = 3896;
+pub const TAIL_MARK: usize = 3888;
 pub const SY: usize = 13;
 pub const NB: usize = 95;
 pub const B0: usize = 2;

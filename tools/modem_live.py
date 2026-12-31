@@ -1205,6 +1205,7 @@ class _ChannelProbe:
         self.last_position = None
         self.audio = None
         self._v8 = None                 # made when a damaged V8 packet is met
+        self._v8_heard = False
 
     def add(self, block):
         self.input.add(block)
@@ -1216,10 +1217,9 @@ class _ChannelProbe:
 
     def _v8_packet(self, mono, position, scale, direction, mode=None):
         """A V8 packet whose end mark or ID is damaged is known by its details.
-        Without an ID it is looked at only once V8 was heard on this leg."""
+        With no ID it is looked at only once V8 was heard on this leg."""
         from tools import v8_receiver
-        if mode != v8_receiver.V8PacketReader.status_mode and (
-                mode is not None or self._v8 is None):
+        if mode is None and not self._v8_heard:
             return False
         if self._v8 is None:
             self._v8 = v8_receiver.V8PacketReader()
@@ -1260,11 +1260,13 @@ class _ChannelProbe:
             if mono.ndim == 2:
                 mono = mono.mean(axis=1)
             mode = profile_by_position.get(int(round(position)))
-            if mode is None and self._v8_packet(mono, position, scale, direction):
-                mode = self._v8.status_mode         # an echo smeared its ID
+            if (mode != v8.V8_MODE and
+                    self._v8_packet(mono, position, scale, direction, mode)):
+                mode = v8.V8_MODE       # an echo smeared its ID, or a coder bent it
             elif (P._measure_eof_marker(mono, position, scale) is None and
                     not self._v8_packet(mono, position, scale, direction, mode)):
                 continue
+            self._v8_heard |= mode == v8.V8_MODE
             # A whole packet (header to end marker): the audio gate cuts it.
             events.append({'position': absolute, 'scale': scale,
                            'side_index': self.side_index, 'mode': mode,
@@ -1294,6 +1296,7 @@ class _PictureChannel:
     def reset(self):
         self.reader.reset()
         self._seen = self._claimed = None
+        self._old = 0                  # packets in a row with an old version's ID
 
     def input(self, probes):
         """The input whose level the window shows between packets."""
@@ -1328,12 +1331,16 @@ class _PictureChannel:
                 sides = [side for side in sides if side == self.preferred]
             if sides:
                 self.side = sides[-1]          # right, when both carry it
+            # one alone may be a V8 packet too damaged to know
+            if v8.V8_MODE in modes:
+                self._old = 0
+            elif any(mode is not None for mode in modes):
+                self._old += 1
             decisions.append({
                 'position': position, 'scale': scale,
                 'side_index': sides[-1] if sides else None,
                 'confirmed': any(mode is not None for mode in modes),
-                'old_wire': any(mode not in (None, v8.V8_MODE) for mode in modes)
-                            and v8.V8_MODE not in modes,
+                'old_wire': self._old > 1,
                 'channel_modes': tuple(modes)})
         return decisions
 

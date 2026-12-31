@@ -20,7 +20,7 @@ from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
-VERSION = 20                     # must match VERSION in native/v8/src/lib.rs
+VERSION = 21                     # must match VERSION in native/v8/src/lib.rs
 PARTS = 14                         # GRIDS in native/v8/src/format.rs
 PACKET = 3920
 META = 5

@@ -23,13 +23,13 @@ use picture::Source;
 use pictures::Shown;
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, from_raw_parts_mut}, time::Instant};
 
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 
-pub struct Sender { f: Format, l: Layout, grids: Grids, error: String, keep: bool, shown: Option<Shown> }
+pub struct Sender { blocks: fft::Blocks, f: Format, l: Layout, grids: Grids, error: String, keep: bool, shown: Option<Shown> }
 #[no_mangle]
-pub extern "C" fn v8_sender_new() -> *mut Sender { let f = Format::new(); let l = Layout::new(&f); Box::into_raw(Box::new(Sender { f, l, grids: Grids::new(), error: String::new(), keep: false, shown: None })) }
+pub extern "C" fn v8_sender_new() -> *mut Sender { let f = Format::new(); let l = Layout::new(&f); Box::into_raw(Box::new(Sender { blocks: fft::Blocks::new(), f, l, grids: Grids::new(), error: String::new(), keep: false, shown: None })) }
 /// # Safety
 /// `s` comes from v8_sender_new and is not used again.
 #[no_mangle]
@@ -38,7 +38,7 @@ impl Sender {
     fn packet(&mut self, src: &Source, meta: &[u8], out: &mut [f32], took: &mut f32) {
         let start = Instant::now(); let (bytes, shown) = pictures::compress(src, (meta[0] >> 5) as usize, self.keep); self.shown = shown;
         let mut values = vec![0f32; 2 * CELLS]; for (&p, x) in self.l.places.iter().zip(self.grids.values(&bytes, &layout::coded(meta))) { values[p as usize] = x; }
-        send::packet(&self.f, &values, out); *took = start.elapsed().as_secs_f32() * 1e3;
+        send::packet(&mut self.blocks, &self.f, &values, out); *took = start.elapsed().as_secs_f32() * 1e3;
     }
 }
 /// One picture to one packet. src: made for the aspect that is in meta. meta: 5 bytes. out: 3,920 samples.
@@ -159,9 +159,9 @@ fn read(grids: &mut Grids, rx: &mut receive::Rx, l: &Layout, p: &mut receive::Pa
             // all but the last part is known now: timing and channel once more with that and with the sound read exactly
             let mut last = f32::MAX; for _ in 0..2 * GRIDS { if known.got == GRIDS { break; } let had = known.got; let (x, open) = grids.guess(&y, &v, &known); if !rx.exact { rx.exactly(); } rx.better(l, p, &x, &open); let (a, b) = p.look(l); let m = noise(&b); if m >= last { break; } let better = m < 0.9 * last; last = m; (y, v) = (a, b); grids.read(&y, &v, &mut known); if known.got == had && !better || known.got < GRIDS && m > 4.0 * REACH[known.got] { break; } }
             rx.exact = false; return (known, (y, v)); }
-        if known.got == before { idle += 1; } else { idle = 0; } if idle > looks { return (known, (y, v)); }
+        if known.got == before { idle += 1; } else { idle = 0; } if idle > looks { if grids.last(&y, &v, &mut known) { idle = 0; } else { return (known, (y, v)); } }
         if known.settled { let m = noise(&v); // the next part is out of reach: only worth it for as long as the noise goes down
-            if m > REACH[known.got] { if more == 0 || m > 0.93 * last { return (known, (y, v)); } last = m; more -= 1; idle = 0; } }
+            if m > REACH[known.got] { if more == 0 || m > 0.93 * last { if grids.last(&y, &v, &mut known) { continue; } return (known, (y, v)); } last = m; more -= 1; idle = 0; } }
         let (x, open) = grids.guess(&y, &v, &known); if known.got >= 1 { known.settled = true; } rx.better(l, p, &x, &open);
     }
 }

@@ -529,14 +529,15 @@ class LiveInput:
         stretch of picture data as a preamble (a confidence of about 0.5,
         where real ones read 0.99); the real next header can only come a
         whole packet later. Tape speed drift is far inside the margin.
-        A stronger header there is kept: then the earlier one was false."""
+        A stronger header there is kept: then the earlier one was false. So is
+        a clear one: a splice took out part of the earlier packet."""
         if direction <= 0 or not self._headers:
             return False
         last, scale, last_confidence, last_direction = self._headers[-1]
         if last_direction <= 0:
             return False
         inside = position-last < PULSE_FRAME*scale*_PACKET_SPAN_MARGIN
-        return inside and confidence < last_confidence
+        return inside and confidence < min(last_confidence, _CLEAR_HEADER)
 
     def _count_complete(self, audio):
         """Forward packets whose end marker has arrived since the last call.

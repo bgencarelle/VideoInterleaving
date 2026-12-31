@@ -15,7 +15,7 @@ import numpy as np
 from PIL import Image
 
 HERE = Path(__file__).resolve().parent
-ROWS, COLUMNS, BYTES = 180, 240, 2280        # in src/format.rs
+ROWS, COLUMNS, BYTES = 180, 240, 2397        # in src/format.rs
 
 
 def compiled(folder):

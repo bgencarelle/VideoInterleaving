@@ -8,6 +8,8 @@ use crate::fast::{self, sum, Eight, W};
 use crate::format::*;
 use crate::layout::{Layout, ALL, FREE};
 
+/// Rounds without progress after which error correction waits for the next look at the sound.
+const STUCK: usize = 12;
 /// What everything finer than a part looks like while it is not known (squared).
 const fn finer(j: usize) -> f32 { below(j + 1) }
 /// Do the parts after j halve from one to the next? Then all of them together are spread evenly over twice the next one's step.
@@ -35,7 +37,7 @@ fn has(j: usize, i: usize) -> bool { if j < UNDER { i < FREE } else { j != GUARD
 
 /// `slots`: the value every coded bit belongs to. `again`: coded bits, and the guards that repeat them.
 struct Part { code: Block, slots: Vec<u16>, again: Vec<(u16, u16)> }
-pub struct Grids { parts: Vec<Part>, work: Work, llr: Vec<f32> }
+pub struct Grids { parts: Vec<Part>, work: Work, llr: Vec<f32>, all_out: bool }
 /// What is known of a packet's values: parts read, their bytes, and the middle of what each value can still be.
 /// `lean`: how sure the error correction is of the next part's bits where it could not finish. Worth a better look.
 pub struct Known { pub got: usize, pub data: Vec<u8>, pub settled: bool, mid: Vec<f32>, lean: Vec<f32>, guards: Vec<(u16, bool)> }
@@ -65,7 +67,7 @@ fn how(no: &Eight, yes: &Eight) -> Eight { fast::ln(&std::array::from_fn(|k| (no
 
 impl Grids {
     pub fn new() -> Grids {
-        Grids { work: Work::new(), llr: vec![], parts: (0..GRIDS).map(|j| {
+        Grids { all_out: false, work: Work::new(), llr: vec![], parts: (0..GRIDS).map(|j| {
             let mut slots: Vec<u16> = (0..ALL).filter(|&i| has(j, i)).map(|i| i as u16).collect();
             let mut r = Rng::new((2000 + j) as u64); for i in (1..slots.len()).rev() { slots.swap(i, r.below(i + 1)); } let cols = slots.len() / Z; slots.truncate(cols * Z);
             // the highest tones first
@@ -95,7 +97,7 @@ impl Grids {
         self.llr.clear(); self.llr.extend(p.slots.iter().map(|&s| sure[s as usize])); for &(k, i) in &p.again { let x = &mut self.llr[k as usize]; *x = (*x + also[i as usize]).clamp(-25.0, 25.0); } let mut worth = [0f32; W];
         for x in self.llr.chunks_exact(W) { let a: Eight = std::array::from_fn(|j| x[j].abs()); let e = fast::exp(&a.map(|a| -a)); let l = fast::ln(&e.map(|e| 1.0 + e)); for j in 0..W { worth[j] += 1.0 - (l[j] + a[j] * e[j] / (1.0 + e[j])) * std::f32::consts::LOG2_E; } }
         let share = sum(&worth) / (8.0 * p.code.bytes as f32); known.lean.clear(); if share < 0.85 { return false; }
-        if !p.code.decode(&self.llr, &mut self.work, if share < 1.02 { 12 } else { 50 }) { known.lean.resize(ALL, 0.0); for (k, &s) in p.slots.iter().enumerate() { known.lean[s as usize] = self.work.sure(p.code.perm[k] as usize).clamp(-12.0, 12.0); } return false; }
+        if !p.code.decode(&self.llr, &mut self.work, if share < 1.02 { 12 } else { 50 }, if self.all_out { usize::MAX } else { STUCK }) { known.lean.resize(ALL, 0.0); for (k, &s) in p.slots.iter().enumerate() { known.lean[s as usize] = self.work.sure(p.code.perm[k] as usize).clamp(-12.0, 12.0); } return false; }
         let mut by = vec![0u8; p.code.bytes]; for i in 0..8 * by.len() { by[i / 8] = by[i / 8] << 1 | (self.work.bit(i) as u8 ^ p.code.wh[i]); } let (a, b) = by.split_at(STRETCH[j]); if crc(a, j as u8).to_be_bytes() != b { return false; }
         known.data.extend_from_slice(a); for i in 0..ALL { if has(j, i) { known.mid[i] += half(j, false); } }
         for (k, &s) in p.slots.iter().enumerate() { if self.work.bit(p.code.perm[k] as usize) { known.mid[s as usize] += w; } } for &(k, i) in &p.again { known.guards.push((i, self.work.bit(p.code.perm[k as usize] as usize))); }
@@ -103,6 +105,8 @@ impl Grids {
     }
     /// Read as many parts as can be.
     pub fn read(&mut self, y: &[f32], v: &[f32], known: &mut Known) { while known.got < GRIDS { if !self.part(y, v, known) { return; } } }
+    /// The same with all the error correction can do: for the last look, when no better one follows.
+    pub fn last(&mut self, y: &[f32], v: &[f32], known: &mut Known) -> bool { let had = known.got; self.all_out = true; self.read(y, v, known); self.all_out = false; known.got > had }
     /// The best guess of every value, and how much of its noise that leaves (squared; negative: the guess has
     /// followed the noise by so much).
     pub fn guess(&self, y: &[f32], v: &[f32], known: &Known) -> (Vec<f32>, Vec<f32>) {

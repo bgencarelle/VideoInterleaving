@@ -19,13 +19,13 @@ from animation_modem.input_kernels import (_magnitude_peak, _magnitude_percentil
 # ------------------------------------------------------------------ timing
 RATE = 48000
 # One packet: the header (288 samples), then the picture's sound with the end mark
-# in its last 32 samples. 12.245 packets, so pictures, a second.
+# at the start of its last 32 samples. 12.245 packets, so pictures, a second.
 PULSE_FRAME = 3920
 PULSE_FPS = RATE/PULSE_FRAME
 
 EOF_MARKER_RUNS = (4, 8, 6, 6)
 EOF_MARKER_LENGTH = sum(EOF_MARKER_RUNS)
-EOF_MARKER_PREFIX = 32-EOF_MARKER_LENGTH
+EOF_MARKER_PREFIX = 0           # its edges are round: the last 8 samples are their tail
 EOF_MARKER_OFFSET = PULSE_FRAME-32+EOF_MARKER_PREFIX
 
 EOF_MARKER_LEVELS = (1, -1, 1, -1)
@@ -212,7 +212,7 @@ def _shaped_eof_marker():
     marker = np.concatenate([
         np.full(run, level, np.float32)
         for run, level in zip(EOF_MARKER_RUNS, EOF_MARKER_LEVELS)])
-    out[EOF_MARKER_OFFSET:, :] = marker[:, None]
+    out[EOF_MARKER_OFFSET:EOF_MARKER_OFFSET+EOF_MARKER_LENGTH, :] = marker[:, None]
     shaped = shape_emission(out, EMISSION_EDGE_HZ, RATE)
     shaped = (shaped*np.float32(HEADER_PEAK/float(np.max(np.abs(shaped)))))
     shaped = shaped.astype(np.float32)
@@ -526,7 +526,8 @@ def _measure_eof_marker(samples, frame_start, start_scale, radius=None):
     if not out[0]:
         return None
     marker_start, fitted_scale = float(out[1]), float(out[2])
-    marker_end = marker_start+EOF_MARKER_LENGTH*fitted_scale
+    # the packet's end: the mark's last run, and the tail of its round edge
+    marker_end = marker_start+(PULSE_FRAME-EOF_MARKER_OFFSET)*fitted_scale
     return {
         'start': marker_start,
         'end': marker_end,

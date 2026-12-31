@@ -103,7 +103,7 @@ fn line(w: &[f32; SY]) -> Option<(f64, f64)> {
 /// Samples at both ends of a block and its gap in which its neighbour may already be heard (send::soften).
 const EDGE: f32 = 4.0;
 /// How much of a block's first samples counts, against the same ones at its end.
-fn fade() -> &'static [f32; GAP] { static F: std::sync::OnceLock<[f32; GAP]> = std::sync::OnceLock::new(); F.get_or_init(|| std::array::from_fn(|j| 0.5 - 0.5 * (PI * ((j as f32 + 0.5 - EDGE) / (GAP as f32 - 2.0 * EDGE)).clamp(0.0, 1.0)).cos())) }
+pub fn fade() -> &'static [f32; GAP] { static F: std::sync::OnceLock<[f32; GAP]> = std::sync::OnceLock::new(); F.get_or_init(|| std::array::from_fn(|j| 0.5 - 0.5 * (PI * ((j as f32 + 0.5 - EDGE) / (GAP as f32 - 2.0 * EDGE)).clamp(0.0, 1.0)).cos())) }
 impl Rx {
     pub fn new(f: &Format) -> Rx {
         let (mut twr, mut twi) = (vec![0f32; CELLS], vec![0f32; CELLS]);

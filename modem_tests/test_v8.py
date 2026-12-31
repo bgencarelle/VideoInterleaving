@@ -213,6 +213,29 @@ class PacketTests(unittest.TestCase):
             self.assertIsNotNone(got, parts)
             self.assertEqual(got.parts, v8.PARTS, parts)
 
+    def test_nothing_is_sent_above_the_tones(self):
+        """AAC spends bits on whatever there is up to 20 kHz and more, and has
+        fewer left for the picture."""
+        sound = np.tile(np.concatenate(self.packets), 2)
+        power = np.abs(np.fft.rfft(sound*np.hanning(len(sound))))**2
+        at = np.fft.rfftfreq(len(sound), 1/48000)
+        self.assertLess(10*np.log10(power[at > 19500].sum()/power.sum()), -50)
+        self.assertLess(10*np.log10(power[at > 21000].sum()/power.sum()), -60)
+
+    def test_distortion_that_does_not_fold_back(self):
+        """Tape and amplifiers leave the harmonics above the sound; samples cut
+        off in a digital device fold them back into it. Both are taken off."""
+        sound = np.concatenate([np.zeros(960), *self.packets, np.zeros(960)])
+        most = 1.3*np.sqrt(np.mean(np.square(sound)))
+        analogue = resample_poly(np.clip(resample_poly(sound, 8, 1), -most, most),
+                                 1, 8)
+        for name, heard in (('analogue', analogue),
+                            ('digital', np.clip(sound, -most, most))):
+            for i in range(len(self.packets)):
+                picture = v8.Receiver().picture(heard, 960+PACKET*i, 1.)
+                self.assertIsNotNone(picture, name)
+                self.assertGreaterEqual(picture.parts, 5, name)
+
     def test_a_clean_line_gives_everything(self):
         """Also through 16 bits at half the level, a device that starts between
         two samples, and one that runs at 44.1 kHz."""
@@ -705,6 +728,18 @@ class LiveToolTests(unittest.TestCase):
                 part = got.values[at:at+plane.size].reshape(plane.shape)
                 at += plane.size
                 self.assertLess(np.abs((part+1)*127.5-plane).mean(), 4)
+
+    def test_a_foreign_id_alone_is_not_an_old_version(self):
+        """Compression garbles the ID of a V8 packet now and then."""
+        from tools.modem_live import _PictureChannel
+        channel = _PictureChannel()
+        channel.start(2, 48000)
+        def old(number, mode):
+            return channel.observe([{'position': PACKET*number, 'scale': 1.,
+                                     'side_index': 1, 'mode': mode}])[0]['old_wire']
+        self.assertEqual([old(i+1, mode) for i, mode in enumerate(
+            (v8.V8_MODE, 3, v8.V8_MODE, 3, 3))], [False]*4+[True])
+
 
 
 if __name__ == '__main__':
