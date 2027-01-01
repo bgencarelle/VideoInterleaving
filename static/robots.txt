@@ -1,0 +1,4 @@
+# The front page may be listed; nothing behind it.
+User-agent: *
+Allow: /$
+Disallow: /

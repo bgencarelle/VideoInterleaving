@@ -33,6 +33,7 @@ DRY_RUN=false
 VERBOSE=false
 ADDITIONAL_DOMAINS=()
 REPLACEMENT_DOMAINS=()
+SSH_PORT=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --dry-run)
@@ -67,12 +68,30 @@ while [ "$#" -gt 0 ]; do
             REPLACEMENT_DOMAINS+=("${1#*=}")
             shift
             ;;
+        --ssh-port)
+            if [ "$#" -lt 2 ]; then
+                echo "❌ --ssh-port requires a port number" >&2
+                exit 2
+            fi
+            SSH_PORT="$2"
+            shift 2
+            ;;
+        --ssh-port=*)
+            SSH_PORT="${1#*=}"
+            shift
+            ;;
         *)
             # Unknown option
             shift
             ;;
     esac
 done
+
+source "$PROJECT_DIR/scripts/firewall.sh"
+if [ -n "$SSH_PORT" ] && ! valid_port "$SSH_PORT"; then
+    echo "❌ Invalid SSH port: $SSH_PORT" >&2
+    exit 2
+fi
 
 # --- LOGGING FUNCTIONS ---
 log_info() {
@@ -597,8 +616,17 @@ ${CUSTOM_DIRECTIVES:-}
     root $PROJECT_DIR;
     index index.html;
 
+    # --- Not for the public ---
+    # Logs hold visitors' addresses, and the sound card is not a visitor's to
+    # change.
+    location ~ /log/?$ { return 404; }
+    location ~ /scope/device/?$ { return 404; }
+
+    location = /robots.txt { proxy_pass http://127.0.0.1:8080/static/robots.txt; }
+
     # --- Redirects ---
     location = /monitor { return 301 /monitor/; }
+    location = /monitor_ascii { return 301 /monitor_ascii/; }
 
     # /scope MUST redirect to /scope/. The page fetches "data" and
     # "scope/sound" relatively, so without the slash the browser resolves
@@ -631,7 +659,6 @@ ${CUSTOM_DIRECTIVES:-}
         proxy_read_timeout 3600s;
     }
 
-    location = /monitor_ascii { return 301 /monitor_ascii/; }
     location = /ascii { return 301 /ascii/; }
 
     # --- 1. Main Stream (Web Mode) ---
@@ -654,7 +681,7 @@ ${CUSTOM_DIRECTIVES:-}
         gzip off;
     }
 
-    # --- 2. Web Monitor Dashboard ---
+    # --- Web Monitor Dashboard (public; the page leaves out the hostname) ---
     location /monitor/ {
         proxy_pass http://127.0.0.1:1978/;
         proxy_http_version 1.1;
@@ -711,7 +738,7 @@ ${CUSTOM_DIRECTIVES:-}
         proxy_read_timeout 3600s;
     }
 
-    # --- 3. ASCII Monitor Dashboard ---
+    # --- ASCII Monitor Dashboard (public; the page leaves out the hostname) ---
     location /monitor_ascii/ {
         proxy_pass http://127.0.0.1:1980/;
         proxy_http_version 1.1;
@@ -722,7 +749,7 @@ ${CUSTOM_DIRECTIVES:-}
         proxy_read_timeout 3600s;
     }
 
-    # --- 4. ASCII Viewer Page (Proxied to Python) ---
+    # --- 2. ASCII Viewer Page (Proxied to Python) ---
     location /ascii/ {
         proxy_pass http://127.0.0.1:1980/ascii;
         proxy_http_version 1.1;
@@ -730,7 +757,7 @@ ${CUSTOM_DIRECTIVES:-}
         proxy_buffering off;
     }
 
-    # --- 5. Static Assets ---
+    # --- 3. Static Assets ---
     # Proxy to Python because 'www-data' cannot read user home dir
     location /static/ {
         proxy_pass http://127.0.0.1:1978;
@@ -739,7 +766,7 @@ ${CUSTOM_DIRECTIVES:-}
         proxy_buffering off;
     }
 
-    # --- 6. ASCII WebSocket Tunnel ---
+    # --- 4. ASCII WebSocket Tunnel ---
     location /ascii_ws/ {
         proxy_pass http://127.0.0.1:2424/;
         proxy_http_version 1.1;
@@ -821,37 +848,17 @@ fi
 if command -v ufw >/dev/null 2>&1; then
     log_step "🔥 Configuring Firewall..."
     
-    firewall_rules=(
-        "Nginx Full:Nginx Full"
-        "1978/tcp:Monitor (WEB mode)"
-        "1980/tcp:Monitor (ASCIIWEB mode)"
-        "2424/tcp:ASCII WebSocket (ASCIIWEB mode)"
-        "8080/tcp:Web stream"
-    )
-    
+    configure_ssh_firewall
+
+    # Visitors come through nginx only; the application's own ports stay shut.
     if [ "$DRY_RUN" = true ]; then
-        for rule_info in "${firewall_rules[@]}"; do
-            rule=$(echo "$rule_info" | cut -d: -f1)
-            desc=$(echo "$rule_info" | cut -d: -f2)
-            log_info "[DRY-RUN] Would run: ufw allow $rule  # $desc"
-        done
+        log_info "[DRY-RUN] Would run: ufw allow 'Nginx Full'"
+    elif ufw allow "Nginx Full" >/dev/null; then
+        log_success "Nginx is allowed in the firewall"
     else
-        added_count=0
-        for rule_info in "${firewall_rules[@]}"; do
-            rule=$(echo "$rule_info" | cut -d: -f1)
-            # Check if rule already exists
-            if ufw status | grep -q "$rule"; then
-                log_verbose "Firewall rule for $rule already exists"
-            else
-                ufw allow "$rule" >/dev/null 2>&1 && added_count=$((added_count + 1)) || true
-            fi
-        done
-        if [ "$added_count" -gt 0 ]; then
-            log_success "Added $added_count firewall rule(s)"
-        else
-            log_success "Firewall rules already configured"
-        fi
+        log_warning "Could not allow Nginx in the firewall"
     fi
+    report_old_firewall_rules 1978 1980 2324 2423 2424 8080 8888
 fi
 
 # --- FINAL SUMMARY ---

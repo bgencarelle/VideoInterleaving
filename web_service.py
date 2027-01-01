@@ -77,6 +77,12 @@ def get_real_ip(handler):
     return real_ip
 
 
+def _came_through_proxy(handler):
+    """True for a visitor nginx passed on, False on this machine itself."""
+    return any(handler.headers.get(name) for name in
+               ('X-Real-IP', 'X-Forwarded-For', 'Forwarded'))
+
+
 def _serve_static_file(handler):
     """
     Serve static files safely (prevents traversal, supports query strings).
@@ -463,7 +469,10 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
-            self.wfile.write(json.dumps(monitor_data).encode('utf-8'))
+            data = dict(monitor_data)
+            if _came_through_proxy(self):
+                data.pop('hostname', None)       # the scope pages are public
+            self.wfile.write(json.dumps(data).encode('utf-8'))
 
         elif self.path.startswith("/scope/stream.mjpg"):
             self._scope_mjpeg()
@@ -493,26 +502,6 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(blob)
-
-        elif self.path == "/log":
-            try:
-                log_path = getattr(settings, 'LOG_FILE_PATH', 'runtime.log')
-                if os.path.exists(log_path):
-                    log_size = os.path.getsize(log_path)
-                    read_size = 64 * 1024
-                    with open(log_path, "rb") as f:
-                        if log_size > read_size:
-                            f.seek(-read_size, os.SEEK_END)
-                        content = f.read()
-                    self.send_response(200)
-                    self.send_header('Content-Type', 'text/plain; charset=utf-8')
-                    self.end_headers()
-                    self.wfile.write(content)
-                else:
-                    self.send_error(404, "Log file not found")
-            except Exception as e:
-                print(f"[Web] Error serving log file: {e}", file=sys.stderr)
-                self.send_error(500)
 
         elif self.path == "/ascii":
             try:
@@ -680,7 +669,7 @@ class MonitorHandler(RobustHandlerMixin, http.server.BaseHTTPRequestHandler):
 
     def do_POST(self):
         """Control endpoints (the scope page's device picker)."""
-        if self.path == "/scope/device":
+        if self.path == "/scope/device" and not _came_through_proxy(self):
             try:
                 length = int(self.headers.get("Content-Length") or 0)
                 if length > 4096:                      # nothing legitimate is
