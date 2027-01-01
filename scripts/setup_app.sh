@@ -30,8 +30,21 @@ PYTHON_BIN=python3
 # Parse command line arguments
 DRY_RUN=false
 VERBOSE=false
+SSH_PORT=""                      # --ssh-port N; asked for when not given
+next_is_ssh_port=false
 for arg in "$@"; do
+    if [ "$next_is_ssh_port" = true ]; then
+        SSH_PORT=$arg
+        next_is_ssh_port=false
+        continue
+    fi
     case $arg in
+        --ssh-port)
+            next_is_ssh_port=true
+            ;;
+        --ssh-port=*)
+            SSH_PORT=${arg#*=}
+            ;;
         --dry-run)
             DRY_RUN=true
             shift
@@ -45,6 +58,12 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+source "$PROJECT_DIR/scripts/firewall.sh"
+if [ "$next_is_ssh_port" = true ] || { [ -n "$SSH_PORT" ] && ! valid_port "$SSH_PORT"; }; then
+    echo "❌ --ssh-port requires a port number" >&2
+    exit 2
+fi
 
 # --- LOGGING FUNCTIONS ---
 log_info() {
@@ -1300,27 +1319,40 @@ fi
 # --------------------------------------------
 # 6. Firewall (Linux only)
 # --------------------------------------------
+# ufw, sshd live in sbin, which is not on a Debian user's PATH.
+PATH="$PATH:/usr/sbin:/sbin"
 if command -v ufw >/dev/null 2>&1; then
     log_step "🔥 Configuring Firewall..."
 
     # Check if firewall is active
-    firewall_status=$(ufw status 2>/dev/null | head -1 || echo "inactive")
-    if echo "$firewall_status" | grep -q "inactive"; then
+    if [ "$DRY_RUN" = true ] && [ "$(id -u)" -ne 0 ]; then
+        firewall_status="unknown"            # only root may ask
+    else
+        firewall_status=$(as_root ufw status 2>/dev/null | head -1 || echo "inactive")
+    fi
+    if [ "$firewall_status" = "unknown" ]; then
+        log_info "[DRY-RUN] Would check whether the firewall is active"
+    elif echo "$firewall_status" | grep -q "inactive"; then
         log_warning "UFW firewall is inactive"
     else
         log_success "UFW firewall is active"
     fi
 
-    ports_to_add=(
-        "1978/tcp:Monitor (WEB mode)"
-        "1980/tcp:Monitor (ASCIIWEB mode)"
-        "2323/tcp:ASCII Telnet"
-        "2324/tcp:ASCII Monitor (ASCII mode)"
-        "2423/tcp:ASCII-Web mode (primary port)"
-        "2424/tcp:ASCII WebSocket (ASCIIWEB mode)"
-        "8080/tcp:Web stream"
-        "8888/tcp:Monitor (LOCAL mode)"
-    )
+    configure_ssh_firewall
+
+    # The dashboards listen on this machine only and reach visitors through
+    # nginx, so they need no rule. Behind nginx the picture ports need none either.
+    ports_to_add=("2323/tcp:ASCII Telnet")
+    unneeded_ports=(1978 1980 2324 2423 8888)
+    if [ -e /etc/nginx/sites-enabled/videointerleaving ]; then
+        unneeded_ports+=(2424 8080)
+    else
+        ports_to_add+=(
+            "2424/tcp:ASCII WebSocket (ASCIIWEB mode)"
+            "8080/tcp:Web stream"
+        )
+    fi
+    report_old_firewall_rules "${unneeded_ports[@]}"
 
     if [ "$DRY_RUN" = true ]; then
         for port_info in "${ports_to_add[@]}"; do
@@ -1333,7 +1365,7 @@ if command -v ufw >/dev/null 2>&1; then
         for port_info in "${ports_to_add[@]}"; do
             port=$(echo "$port_info" | cut -d: -f1)
             # Check if rule already exists
-            if ufw status | grep -q "$port"; then
+            if as_root ufw status | grep -qE "^$port[[:space:]]"; then
                 log_verbose "Firewall rule for $port already exists"
             else
                 sudo ufw allow "$port" >/dev/null 2>&1 && added_count=$((added_count + 1)) || true

@@ -54,7 +54,6 @@ This is a **multi-protocol video/ASCII art streaming system** that takes rendere
 **Endpoints**:
 - `/` → HTML dashboard (from `lightweight_monitor`)
 - `/data` → JSON metrics (FPS, CPU, memory, etc.)
-- `/log` → Last 64KB of runtime log
 - `/ascii` → ASCII viewer HTML page
 - `/static/*` → Static files (CSS, JS, images)
 - `/pagename` → Dynamic template serving (`templates/pagename.html`)

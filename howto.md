@@ -24,7 +24,7 @@ cd /Users/ben/PycharmProjects/VideoInterleaving   # CWD must be the repo root
 
 | mode | what it does | check it at | tests |
 |---|---|---|---|
-| `web` | MJPEG stream + monitor | `http://<IP>:8080`, monitor `:1978` | lazy-imports only |
+| `web` | MJPEG stream + monitor | `http://<IP>:8080`, monitor `127.0.0.1:1978` | lazy-imports only |
 | `ascii` | telnet ASCII video | `telnet <IP> 2323` / `nc <IP> 2323` | `test_ascii_converter_adjustments` |
 | `asciiweb` | ASCII over telnet + web | ports `2423`/`2424` (reserved) | lazy-imports only |
 | `local` | windowed GL playback | a window opens | lazy-imports only |
@@ -37,7 +37,8 @@ cd /Users/ben/PycharmProjects/VideoInterleaving   # CWD must be the repo root
 .venv/bin/python main.py --mode web --dir ./images_sbs
 ```
 
-- Stream: `http://<IP>:8080`, monitor: `http://<IP>:1978`. Binds both or exits
+- Stream: `http://<IP>:8080`, monitor: `http://127.0.0.1:1978` (this machine;
+  public at `/monitor/` through nginx). Binds both or exits
   on a busy port (`require_ports()`).
 - Needs SBS JPEGs in `--dir` (see Bakes).
 
