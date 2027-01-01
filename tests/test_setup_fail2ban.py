@@ -92,6 +92,27 @@ class Fail2BanSetupTests(unittest.TestCase):
         self.assertEqual(self.jail.read_text(), "mine")
         self.assertEqual(len(self.files()), 1)
 
+    def test_an_existing_setup_gets_the_login_address_in_its_own_file(self):
+        listed = ("case \"$1\" in get) printf 'These IP addresses/networks are ignored:\\n"
+                  "|- 127.0.0.0/8\\n`- 198.51.100.4\\n' ;; {} esac")
+        safe = self.dir / "f2b/jail.d/zz-botswarm-safe.local"
+        for stub, login, answer, added in (
+                ("", "203.0.113.7", "\n", True), ("", "203.0.113.7", "n\n", False),
+                ("", "198.51.100.4", "", False),                   # safe already
+                ("", "100.100.1.2", "\n", True),                   # not in this list
+                ("-t) exit 1 ;;", "203.0.113.7", "\n", False)):    # refused
+            with self.subTest(login=login, answer=answer, stub=stub):
+                self.stub("fail2ban-client", listed.format(stub))
+                self.jail.write_text("mine")
+                safe.unlink(missing_ok=True)
+                done = self.run_it(answer=answer, login=login)
+                self.assertEqual(done.returncode, 1 if stub else 0, done.stderr)
+                self.assertEqual(self.jail.read_text(), "mine")
+                self.assertEqual(safe.exists(), added, done.stdout + done.stderr)
+                if added:
+                    self.assertEqual(safe.read_text().count(
+                        f"ignoreip = 127.0.0.0/8 198.51.100.4 {login}\n"), 2)
+
     def test_refused_files_are_taken_away(self):
         self.stub("fail2ban-client", "exit 1")
         self.assertEqual(self.run_it().returncode, 1)
