@@ -1,0 +1,86 @@
+"""setup_fail2ban.sh in a temporary folder, with stand-ins for root and the server."""
+import os
+import shutil
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts/setup_fail2ban.sh"
+REGEX = shutil.which("fail2ban-regex")
+LINE = '{ip} - - [01/Jan/2027:10:00:00 +0100] "GET {path} HTTP/1.1" {code} 330 "-" "{agent}"\n'
+
+
+class Fail2BanSetupTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        for name in ("bin", "f2b/filter.d", "f2b/jail.d"):
+            (self.dir / name).mkdir(parents=True)
+        self.log = self.dir / "access.log"
+        self.log.write_text("")
+        self.stub("id", "echo 0")
+        self.stub("iptables", "true")
+        self.stub("fail2ban-client", "true")
+        self.jail = self.dir / "f2b/jail.d/botswarm.local"
+
+    def stub(self, name, body):
+        path = self.dir / "bin" / name
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+
+    def run_it(self, *args):
+        env = dict(os.environ, FAIL2BAN_DIR=str(self.dir / "f2b"), NGINX_LOG=str(self.log),
+                   PATH=f"{self.dir}/bin:{os.environ['PATH']}")
+        return subprocess.run([str(SCRIPT), *args], env=env, capture_output=True,
+                              text=True, stdin=subprocess.DEVNULL, timeout=20)
+
+    def files(self):
+        return [p for p in (self.dir / "f2b").rglob("*") if p.is_file()]
+
+    def test_writes_jails_that_touch_no_other(self):
+        done = self.run_it("--ignore-ip", "203.0.113.9")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        text = self.jail.read_text()
+        self.assertNotIn("\n[DEFAULT]", text)
+        self.assertEqual(text.count("port      = 80,443"), 2)
+        self.assertEqual(text.count("100.64.0.0/10 203.0.113.9\n"), 2)
+
+    def test_an_existing_setup_is_left_alone(self):
+        self.jail.write_text("mine")
+        self.assertEqual(self.run_it().returncode, 0)
+        self.assertEqual(self.jail.read_text(), "mine")
+        self.assertEqual(len(self.files()), 1)
+
+    def test_refused_files_are_taken_away(self):
+        self.stub("fail2ban-client", "exit 1")
+        self.assertEqual(self.run_it().returncode, 1)
+        self.assertEqual(self.files(), [])
+
+    def test_dry_run_and_bad_address_write_nothing(self):
+        self.assertEqual(self.run_it("--dry-run").returncode, 0)
+        self.assertEqual(self.run_it("--ignore-ip", "me").returncode, 2)
+        self.assertEqual(self.files(), [])
+
+    @unittest.skipUnless(REGEX, "Fail2Ban is not installed")
+    def test_filters_catch_bots_and_let_visitors_be(self):
+        self.assertEqual(self.run_it().returncode, 0)
+        firefox = "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Firefox/140.0"
+        cases = {"bots": [("/", 200, "python-requests/2.31"),
+                          ("/", 200, "Mozilla/5.0 (compatible; CensysInspect/1.1)")],
+                 "scanners": [("/wp-login.php", 404, firefox), ("/.env", 404, firefox)],
+                 None: [("/", 200, firefox), ("/monitor/", 200, firefox),
+                        ("/scope/data", 200, firefox), ("/favicon.ico", 404, firefox)]}
+        self.log.write_text("".join(
+            LINE.format(ip="203.0.113.1", path=p, code=c, agent=a)
+            for lines in cases.values() for p, c, a in lines))
+        for name in ("bots", "scanners"):
+            out = subprocess.run([REGEX, str(self.log),
+                                  str(self.dir / f"f2b/filter.d/botswarm-{name}.conf")],
+                                 capture_output=True, text=True, timeout=30).stdout
+            self.assertIn("8 lines, 0 ignored, 2 matched, 6 missed", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

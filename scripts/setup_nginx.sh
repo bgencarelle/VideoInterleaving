@@ -34,6 +34,8 @@ VERBOSE=false
 ADDITIONAL_DOMAINS=()
 REPLACEMENT_DOMAINS=()
 SSH_PORT=""
+FAIL2BAN=true
+FAIL2BAN_ARGS=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --dry-run)
@@ -66,6 +68,22 @@ while [ "$#" -gt 0 ]; do
             ;;
         --replace-domain=*)
             REPLACEMENT_DOMAINS+=("${1#*=}")
+            shift
+            ;;
+        --no-fail2ban)
+            FAIL2BAN=false
+            shift
+            ;;
+        --ignore-ip)
+            if [ "$#" -lt 2 ]; then
+                echo "❌ --ignore-ip requires an address" >&2
+                exit 2
+            fi
+            FAIL2BAN_ARGS+=(--ignore-ip "$2")
+            shift 2
+            ;;
+        --ignore-ip=*)
+            FAIL2BAN_ARGS+=("$1")
             shift
             ;;
         --ssh-port)
@@ -859,6 +877,14 @@ if command -v ufw >/dev/null 2>&1; then
         log_warning "Could not allow Nginx in the firewall"
     fi
     report_old_firewall_rules 1978 1980 2324 2423 2424 8080 8888
+fi
+
+# 9. Fail2Ban: block addresses that scan the site
+if [ "$FAIL2BAN" = true ]; then
+    log_step "🛡️  Configuring Fail2Ban..."
+    [ "$DRY_RUN" = false ] || FAIL2BAN_ARGS+=(--dry-run)
+    "$PROJECT_DIR/scripts/setup_fail2ban.sh" ${FAIL2BAN_ARGS[@]+"${FAIL2BAN_ARGS[@]}"} ||
+        log_warning "Fail2Ban was not set up; the site works without it"
 fi
 
 # --- FINAL SUMMARY ---
