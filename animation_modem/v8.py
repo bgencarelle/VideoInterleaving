@@ -20,7 +20,15 @@ from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
-VERSION = 21                     # must match VERSION in native/v8/src/lib.rs
+# Separate builds keep study packets out of normal V8 sessions.
+_STUDY = os.environ.get('V8_PLACEMENT', '')
+if _STUDY not in ('', 'shuffle', 'spread', 'high', 'low', 'split', 'deep', 'stair',
+                  'light-whole', 'light-split', 'light-deep', 'light-stair'):
+    raise ValueError(f'Unknown V8_PLACEMENT study {_STUDY!r}')
+_TARGET = FOLDER/'target'
+if _STUDY:
+    _TARGET = _TARGET/'study'/_STUDY
+VERSION = 22
 PARTS = 14                         # GRIDS in native/v8/src/format.rs
 PACKET = 3920
 META = 5
@@ -39,7 +47,7 @@ class V8Unavailable(RuntimeError):
 def library_path():
     name = {'darwin': 'libv8modem.dylib', 'win32': 'v8modem.dll'}.get(
         sys.platform, 'libv8modem.so')
-    return FOLDER/'target'/'release'/name
+    return _TARGET/'release'/name
 
 
 def _stale(path):
@@ -60,7 +68,12 @@ def build(quiet=True):
     environment = dict(os.environ)
     environment['RUSTFLAGS'] = (environment.get('RUSTFLAGS', '')+
                                 ' -C target-cpu=native').strip()
-    done = subprocess.run([cargo, 'build', '--release', '--offline'],
+    command = [cargo, 'build', '--release', '--offline']
+    if _STUDY:
+        environment['V8_PLACEMENT'] = _STUDY
+        feature = 'lighter-fifth' if _STUDY.startswith('light-') else 'placement-study'
+        command.extend(['--no-default-features', '--features', feature, '--target-dir', str(_TARGET)])
+    done = subprocess.run(command,
                           cwd=FOLDER, env=environment, text=True,
                           capture_output=quiet)
     if done.returncode:

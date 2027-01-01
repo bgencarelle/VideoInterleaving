@@ -36,13 +36,16 @@ fn guard() -> &'static [bool] {
 fn has(j: usize, i: usize) -> bool { if j < UNDER { i < FREE } else { j != GUARDED || !guard()[i] } }
 
 /// `slots`: the value every coded bit belongs to. `again`: coded bits, and the guards that repeat them.
-struct Part { code: Block, slots: Vec<u16>, again: Vec<(u16, u16)> }
+struct Part {
+    #[cfg(feature = "placement-study")]
+    split: Option<crate::placement::Split>,
+    code: Block, slots: Vec<u16>, again: Vec<(u16, u16)> }
 pub struct Grids { parts: Vec<Part>, work: Work, llr: Vec<f32>, all_out: bool }
 /// What is known of a packet's values: parts read, their bytes, and the middle of what each value can still be.
 /// `lean`: how sure the error correction is of the next part's bits where it could not finish. Worth a better look.
 pub struct Known { pub got: usize, pub data: Vec<u8>, pub settled: bool, mid: Vec<f32>, lean: Vec<f32>, guards: Vec<(u16, bool)> }
 
-fn crc(b: &[u8], tag: u8) -> u16 { let mut c: u16 = 0x1d0f; for &x in b.iter().chain(std::iter::once(&tag)) { c ^= (x as u16) << 8; for _ in 0..8 { c = if c & 0x8000 != 0 { (c << 1) ^ 0x1021 } else { c << 1 }; } } c }
+pub(crate) fn crc(b: &[u8], tag: u8) -> u16 { let mut c: u16 = 0x1d0f; for &x in b.iter().chain(std::iter::once(&tag)) { c ^= (x as u16) << 8; for _ in 0..8 { c = if c & 0x8000 != 0 { (c << 1) ^ 0x1021 } else { c << 1 }; } } c }
 fn half(j: usize, bit: bool) -> f32 { if bit { 0.5 * APART[j] } else { -0.5 * APART[j] } }
 /// How likely it is to hear a value `d` from the middle of a step `w` wide, with noise 1.702 / `q` (its root): what is finer
 /// is spread evenly over the step, it does not thin out to its edges. (The logistic curve for the sum of a normal one.)
@@ -70,41 +73,118 @@ impl Grids {
         Grids { all_out: false, work: Work::new(), llr: vec![], parts: (0..GRIDS).map(|j| {
             let mut slots: Vec<u16> = (0..ALL).filter(|&i| has(j, i)).map(|i| i as u16).collect();
             let mut r = Rng::new((2000 + j) as u64); for i in (1..slots.len()).rev() { slots.swap(i, r.below(i + 1)); } let cols = slots.len() / Z; slots.truncate(cols * Z);
+            let code = Block::new(STRETCH[j] + 2, cols, (3000 + j) as u64);
+            #[cfg(feature = "placement-study")]
+            if j < 6 {
+                crate::placement::arrange(crate::placement::MODE, &code, &mut slots, &Layout::new(&Format::new()), 9000 + j as u64);
+            }
             // the highest tones first
             let again = if j > 0 { vec![] } else { let l = Layout::new(&Format::new()); let mut high: Vec<u16> = (0..slots.len() as u16).collect(); high.sort_by_key(|&k| std::cmp::Reverse((l.places[slots[k as usize] as usize] / 2) as usize % NB)); high.truncate(REPEAT); for i in (1..high.len()).rev() { high.swap(i, r.below(i + 1)); } high.into_iter().zip((0..ALL).filter(|&i| guard()[i]).map(|i| i as u16)).collect() };
-            Part { code: Block::new(STRETCH[j] + 2, cols, (3000 + j) as u64), slots, again } }).collect() }
+            Part {
+                #[cfg(feature = "placement-study")]
+                split: crate::placement::Split::new(crate::placement::MODE, j, cols),
+                code, slots, again } }).collect() }
     }
     /// The picture's bytes and the details' coded bits -> the values by place.
     pub fn values(&self, data: &[u8], details: &[u8]) -> Vec<f32> {
         // bits past the last whole column are sent as 0
         let mut o: Vec<f32> = (0..ALL).map(|i| if i < FREE { 0.0 } else { strong(details[i - FREE]) } + (0..GRIDS).filter(|&j| i < FREE || j >= UNDER).map(|j| half(j, false)).sum::<f32>()).collect(); let mut left = data;
         for (j, p) in self.parts.iter().enumerate() { let (a, b) = left.split_at(STRETCH[j]); left = b; let mut by = a.to_vec(); by.extend_from_slice(&crc(a, j as u8).to_be_bytes());
-            let mut bits = vec![0u8; p.code.n]; p.code.encode(&by, &mut bits); for (&s, &x) in p.slots.iter().zip(&bits) { if x == 1 { o[s as usize] += APART[j]; } } for &(k, i) in &p.again { if bits[k as usize] == 1 { o[i as usize] += APART[GUARDED]; } } }
+            let mut bits = vec![0u8; p.code.n];
+            {
+                #[cfg(feature = "placement-study")]
+                if let Some(split) = &p.split { split.encode(a, j, &mut bits); }
+                else { p.code.encode(&by, &mut bits); }
+                #[cfg(not(feature = "placement-study"))]
+                p.code.encode(&by, &mut bits);
+            }
+            for (&s, &x) in p.slots.iter().zip(&bits) { if x == 1 { o[s as usize] += APART[j]; } } for &(k, i) in &p.again { if bits[k as usize] == 1 { o[i as usize] += APART[GUARDED]; } } }
         o
     }
     pub fn start(&self, details: &[u8]) -> Known { Known { got: 0, data: vec![], settled: false, mid: (0..ALL).map(|i| if i < FREE { 0.0 } else { strong(details[i - FREE]) }).collect(), lean: vec![], guards: vec![] } }
     /// The next part: how sure each bit is, error correction, check.
     fn part(&mut self, y: &[f32], v: &[f32], known: &mut Known) -> bool {
         const ROOM: usize = ALL.next_multiple_of(W); let j = known.got; let p = &self.parts[j]; let (mut sure, mut also) = ([0f32; ROOM], [0f32; ROOM]); let w = APART[j];
+        // Only the repeated bits need the expensive sum over all coarser bits.
+        // Pack their places together so every lane contributes, except in the tail.
+        for group in p.again.chunks(W) {
+            let place = |k: usize| group[k.min(group.len() - 1)].1 as usize;
+            let d: Eight = std::array::from_fn(|k| y[place(k)] - known.mid[place(k)]);
+            let q: Eight = std::array::from_fn(|k| 1.702 / v[place(k)].max(1e-9).sqrt());
+            let (mut no, mut yes) = ([0f32; W], [0f32; W]);
+            for n in 0..1usize << GUARDED {
+                let mut o = 0.0;
+                for j in 0..GUARDED { o += half(j, n >> j & 1 != 0); }
+                for bit in [false, true] {
+                    let x = rest(GUARDED, &d.map(|d| d - o - half(GUARDED, bit)), &q);
+                    let to = if bit { &mut yes } else { &mut no };
+                    for k in 0..W { to[k] += x[k]; }
+                }
+            }
+            let weights = how(&std::array::from_fn(|k| no[k] + ASTRAY * (no[k] + yes[k])),
+                              &std::array::from_fn(|k| yes[k] + ASTRAY * (no[k] + yes[k])));
+            for (&(_, i), weight) in group.iter().zip(weights) { also[i as usize] = weight; }
+        }
         for at in (0..ALL).step_by(W) { let get = |x: &[f32], or: f32| -> Eight { std::array::from_fn(|k| x.get(at + k).copied().unwrap_or(or)) };
             let (y, v, mid) = (get(y, 0.0), get(v, 1.0), get(&known.mid, 0.0)); let d: Eight = std::array::from_fn(|k| y[k] - mid[k]);
-            // the guards' bit, whatever the coarser ones are
-            if j == 0 && (at..at + W).any(|i| i < ALL && guard()[i]) { let q = v.map(|v| 1.702 / v.max(1e-9).sqrt()); let (mut no, mut yes) = ([0f32; W], [0f32; W]);
-                for n in 0..1usize << GUARDED { let mut o = 0.0; for j in 0..GUARDED { o += half(j, n >> j & 1 != 0); } for bit in [false, true] { let x = rest(GUARDED, &d.map(|d| d - o - half(GUARDED, bit)), &q); let to = if bit { &mut yes } else { &mut no }; for k in 0..W { to[k] += x[k]; } } }
-                also[at..at + W].copy_from_slice(&how(&std::array::from_fn(|k| no[k] + ASTRAY * (no[k] + yes[k])), &std::array::from_fn(|k| yes[k] + ASTRAY * (no[k] + yes[k])))); }
             let s: Eight = if j + 1 < GRIDS { let q = v.map(|v| 1.702 / v.max(1e-9).sqrt()); let (no, yes) = (rest(j, &d.map(|d| d + 0.5 * w), &q), rest(j, &d.map(|d| d - 0.5 * w), &q)); if HALVES[j] { how(&no, &yes) } else { let l = rest(j, &[0.5 * APART[j + 1]; W], &q).map(|x| x * ASTRAY); how(&std::array::from_fn(|k| no[k] + l[k]), &std::array::from_fn(|k| yes[k] + l[k])) } } else { std::array::from_fn(|k| (-d[k] * w / v[k]).clamp(-25.0, 25.0)) };
             sure[at..at + W].copy_from_slice(&s); }
         self.llr.clear(); self.llr.extend(p.slots.iter().map(|&s| sure[s as usize])); for &(k, i) in &p.again { let x = &mut self.llr[k as usize]; *x = (*x + also[i as usize]).clamp(-25.0, 25.0); } let mut worth = [0f32; W];
+        #[cfg(feature = "placement-study")]
+        if let Some(split) = &p.split {
+            let mut data = Vec::new();
+            let mut bits = Vec::new();
+            let full = split.decode(&self.llr, j, &mut self.work, self.all_out, &mut data, &mut bits);
+            // Keep the longest verified prefix across channel estimates.
+            let start: usize = STRETCH[..j].iter().sum();
+            if start + data.len() > known.data.len() {
+                known.data.truncate(start);
+                known.data.extend_from_slice(&data);
+            }
+            known.lean.clear();
+            if !full {
+                known.lean.resize(ALL, 0.0);
+                for (&slot, bit) in p.slots.iter().zip(bits) {
+                    known.lean[slot as usize] = if bit { -12.0 } else { 12.0 };
+                }
+                return false;
+            }
+            for i in 0..ALL { if has(j, i) { known.mid[i] += half(j, false); } }
+            for (&slot, bit) in p.slots.iter().zip(bits) {
+                if bit { known.mid[slot as usize] += w; }
+            }
+            return Self::advance(known);
+        }
         for x in self.llr.chunks_exact(W) { let a: Eight = std::array::from_fn(|j| x[j].abs()); let e = fast::exp(&a.map(|a| -a)); let l = fast::ln(&e.map(|e| 1.0 + e)); for j in 0..W { worth[j] += 1.0 - (l[j] + a[j] * e[j] / (1.0 + e[j])) * std::f32::consts::LOG2_E; } }
         let share = sum(&worth) / (8.0 * p.code.bytes as f32); known.lean.clear(); if share < 0.85 { return false; }
-        if !p.code.decode(&self.llr, &mut self.work, if share < 1.02 { 12 } else { 50 }, if self.all_out { usize::MAX } else { STUCK }) { known.lean.resize(ALL, 0.0); for (k, &s) in p.slots.iter().enumerate() { known.lean[s as usize] = self.work.sure(p.code.perm[k] as usize).clamp(-12.0, 12.0); } return false; }
+        // Spend extra rounds on a marginal part only once the channel estimate is final.
+        let rounds = if self.all_out { 80 } else if share < 1.02 { 12 } else { 50 };
+        let patience = if self.all_out { usize::MAX } else { STUCK };
+        if !p.code.decode(&self.llr, &mut self.work, rounds, patience) { known.lean.resize(ALL, 0.0); for (k, &s) in p.slots.iter().enumerate() { known.lean[s as usize] = self.work.sure(p.code.perm[k] as usize).clamp(-12.0, 12.0); } return false; }
         let mut by = vec![0u8; p.code.bytes]; for i in 0..8 * by.len() { by[i / 8] = by[i / 8] << 1 | (self.work.bit(i) as u8 ^ p.code.wh[i]); } let (a, b) = by.split_at(STRETCH[j]); if crc(a, j as u8).to_be_bytes() != b { return false; }
         known.data.extend_from_slice(a); for i in 0..ALL { if has(j, i) { known.mid[i] += half(j, false); } }
         for (k, &s) in p.slots.iter().enumerate() { if self.work.bit(p.code.perm[k] as usize) { known.mid[s as usize] += w; } } for &(k, i) in &p.again { known.guards.push((i, self.work.bit(p.code.perm[k as usize] as usize))); }
-        known.got += 1; if known.got == GUARDED { for i in 0..ALL { if guard()[i] { known.mid[i] += half(GUARDED, false); } } for &(i, bit) in &known.guards { if bit { known.mid[i as usize] += APART[GUARDED]; } } } true
+        Self::advance(known)
     }
-    /// Read as many parts as can be.
-    pub fn read(&mut self, y: &[f32], v: &[f32], known: &mut Known) { while known.got < GRIDS { if !self.part(y, v, known) { return; } } }
+
+    fn advance(known: &mut Known) -> bool {
+        known.got += 1;
+        if known.got == GUARDED {
+            for i in 0..ALL { if guard()[i] { known.mid[i] += half(GUARDED, false); } }
+            for &(i, bit) in &known.guards {
+                if bit { known.mid[i as usize] += APART[GUARDED]; }
+            }
+        }
+        true
+    }
+    /// Read as many parts as possible. Only an unfinished correction leaves
+    /// soft bits in lean and could benefit from more rounds on the same input.
+    pub fn read(&mut self, y: &[f32], v: &[f32], known: &mut Known) -> bool {
+        while known.got < GRIDS {
+            if !self.part(y, v, known) { return !known.lean.is_empty(); }
+        }
+        false
+    }
     /// The same with all the error correction can do: for the last look, when no better one follows.
     pub fn last(&mut self, y: &[f32], v: &[f32], known: &mut Known) -> bool { let had = known.got; self.all_out = true; self.read(y, v, known); self.all_out = false; known.got > had }
     /// The best guess of every value, and how much of its noise that leaves (squared; negative: the guess has

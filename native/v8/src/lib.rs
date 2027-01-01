@@ -11,6 +11,8 @@ pub mod fast;
 mod fft;
 mod find;
 mod grids;
+#[cfg(feature = "placement-study")]
+mod placement;
 pub mod layout;
 pub mod picture;
 pub mod pictures;
@@ -23,7 +25,10 @@ use picture::Source;
 use pictures::Shown;
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, from_raw_parts_mut}, time::Instant};
 
-pub const VERSION: u32 = 21;
+#[cfg(not(feature = "placement-study"))]
+pub const VERSION: u32 = 22;
+#[cfg(feature = "placement-study")]
+pub const VERSION: u32 = 22;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 
@@ -120,7 +125,7 @@ pub unsafe extern "C" fn v8_receive(r: *mut Receiver, audio: *const f64, n: usiz
         // no picture, or one with noisy detail: is there an echo to take off?
         for later in [false, true] {
             if known.got > 0 && (later || noise(&values.1) < NOISY) { break; } let Some((x, a)) = echo::clean(audio, start, scale, later) else { break };
-            let Some(mut q) = r.rx.packet(&r.l, &x, start - a as f64, scale, looks) else { continue }; if q.meta != p.meta { continue; } let k = read(&mut r.grids, &mut r.rx, &r.l, &mut q, looks); if k.0.got > known.got || k.0.got == known.got && noise(&k.1.1) < noise(&values.1) { (known, values) = k; p = q; }
+            let Some(mut q) = r.rx.packet(&r.l, &x, start - a as f64, scale, looks) else { continue }; if q.meta != p.meta { continue; } let k = read(&mut r.grids, &mut r.rx, &r.l, &mut q, looks); if k.0.data.len() > known.data.len() || k.0.data.len() == known.data.len() && noise(&k.1.1) < noise(&values.1) { (known, values) = k; p = q; }
         }
         info[2] = noise(&values.1) as f64; if known.got == 0 { return None; }
         let x = pictures::restore((p.meta[0] >> 5) as usize, &known.data); from_raw_parts_mut(planes, x.data.len()).copy_from_slice(&x.data);
@@ -152,16 +157,17 @@ fn read(grids: &mut Grids, rx: &mut receive::Rx, l: &Layout, p: &mut receive::Pa
         if before == 0 { if first.is_empty() { first = v.clone(); } else { for (v, f) in v.iter_mut().zip(&first) { *v = v.max((0.5 * f).min(0.1)); } } }
         // and every value is as the clearest look so far had it
         if before == 0 { if let Some((a, b)) = &clearest { for i in 0..y.len() { if b[i] < v[i] { y[i] = a[i]; v[i] = b[i]; } } } clearest = Some((y.clone(), v.clone())); }
-        grids.read(&y, &v, &mut known);
+        // Keep the retry decision for this look even if the timing probe below fails.
+        let retry = grids.read(&y, &v, &mut known);
         // clean enough, but the third part is not to be read: maybe only our own timing is in the way. Look once as if the line were clean.
         if known.got + 1 == CLEAR && known.settled && !tried && noise(&v) < REACH[known.got] { tried = true; let (x, open) = grids.guess(&y, &v, &known); let kept = rx.keep(p); rx.exactly(); rx.better(l, p, &x, &open); let (a, b) = p.look(l); grids.read(&a, &b, &mut known); if known.got >= CLEAR { (y, v) = (a, b); } else { rx.back(p, kept); } }
         if known.got >= CLEAR {
             // all but the last part is known now: timing and channel once more with that and with the sound read exactly
             let mut last = f32::MAX; for _ in 0..2 * GRIDS { if known.got == GRIDS { break; } let had = known.got; let (x, open) = grids.guess(&y, &v, &known); if !rx.exact { rx.exactly(); } rx.better(l, p, &x, &open); let (a, b) = p.look(l); let m = noise(&b); if m >= last { break; } let better = m < 0.9 * last; last = m; (y, v) = (a, b); grids.read(&y, &v, &mut known); if known.got == had && !better || known.got < GRIDS && m > 4.0 * REACH[known.got] { break; } }
             rx.exact = false; return (known, (y, v)); }
-        if known.got == before { idle += 1; } else { idle = 0; } if idle > looks { if grids.last(&y, &v, &mut known) { idle = 0; } else { return (known, (y, v)); } }
+        if known.got == before { idle += 1; } else { idle = 0; } if idle > looks { if retry && grids.last(&y, &v, &mut known) { idle = 0; } else { return (known, (y, v)); } }
         if known.settled { let m = noise(&v); // the next part is out of reach: only worth it for as long as the noise goes down
-            if m > REACH[known.got] { if more == 0 || m > 0.93 * last { if grids.last(&y, &v, &mut known) { continue; } return (known, (y, v)); } last = m; more -= 1; idle = 0; } }
+            if m > REACH[known.got] { if more == 0 || m > 0.93 * last { if retry && grids.last(&y, &v, &mut known) { continue; } return (known, (y, v)); } last = m; more -= 1; idle = 0; } }
         let (x, open) = grids.guess(&y, &v, &known); if known.got >= 1 { known.settled = true; } rx.better(l, p, &x, &open);
     }
 }

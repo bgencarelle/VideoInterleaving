@@ -27,6 +27,9 @@ pub const CLEAR: usize = 7;
 /// that MP3, AAC, ChowTape and plain conversion really leave in the values: every part is as full as the line it is meant for allows.
 /// Were each distance half of the one before, a part's room would end where the next begins, and the first ones would stay
 /// half empty however clean the line.
+#[cfg(feature = "lighter-fifth")]
+pub const STRETCH: [usize; GRIDS] = [92, 90, 98, 122, 138, 94, 250, 248, 244, 238, 226, 207, 187, 163];
+#[cfg(not(feature = "lighter-fifth"))]
 pub const STRETCH: [usize; GRIDS] = [92, 90, 98, 122, 166, 94, 250, 244, 240, 234, 222, 203, 183, 159];
 pub const APART: [f32; GRIDS] = { let mut a = [1.56448, 0.92774, 0.66612, 0.45629, 0.18252, 0.07301, 0.02920, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]; let mut j = 7; while j < GRIDS { a[j] = a[j - 1] / 2.0; j += 1; } a };
 /// The mean square of all parts from j on: what they look like while they are not known.

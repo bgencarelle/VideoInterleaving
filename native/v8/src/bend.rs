@@ -28,7 +28,7 @@ const OVER: usize = 3;
 const fn over(kind: usize) -> usize { if kind == DIGITAL { 1 } else { OVER } }
 const PAIRS: usize = SY.div_ceil(2);
 
-pub struct Bend { now_re: Vec<f32>, now_im: Vec<f32>, turn_re: Vec<f32>, turn_im: Vec<f32>, wave: Vec<f32>, blocks: Blocks, bent: Box<[Fft<L>; PAIRS]>, all: [(Vec<V>, Vec<V>); RECORD.len()], lift: [[(f32, f32); NB]; RECORD.len()], record: Option<usize>, idle: bool }
+pub struct Bend { turns: [(Vec<f32>, Vec<f32>); OVER], wave: Vec<f32>, blocks: Blocks, bent: Box<[Fft<L>; PAIRS]>, all: [(Vec<V>, Vec<V>); RECORD.len()], lift: [[(f32, f32); NB]; RECORD.len()], record: Option<usize>, idle: bool }
 
 /// how much the record equaliser lifts a tone, and its turn
 fn lift(kind: usize, b: usize) -> (f32, f32) {
@@ -36,16 +36,23 @@ fn lift(kind: usize, b: usize) -> (f32, f32) {
     let w = 2.0 * std::f32::consts::PI * (b + B0) as f32 * 187.5 * tau; let q = w / most; let d = 1.0 + q * q; ((1.0 + w * q) / d, (w - q) / d)
 }
 impl Bend {
-    pub fn new(f: &Format) -> Bend { Bend { now_re: vec![0.0; CELLS], now_im: vec![0.0; CELLS], turn_re: f.turn_re.clone(), turn_im: f.turn_im.clone(), wave: vec![0.0; SY * N], blocks: Blocks::new(), bent: Box::new(std::array::from_fn(|_| Fft::new())), all: std::array::from_fn(|_| (vec![[0.0; L]; CELLS], vec![[0.0; L]; CELLS])), lift: std::array::from_fn(|k| std::array::from_fn(|b| lift(k, b))), record: None, idle: false } }
+    pub fn new(f: &Format) -> Bend {
+        // Fractional delays depend only on the format. Digital uses delay zero.
+        let turns = std::array::from_fn(|k| {
+            (0..CELLS).map(|c| {
+                let w = 2.0 * std::f32::consts::PI * (c % NB + B0) as f32 / N as f32 * k as f32 / OVER as f32;
+                let (s, q) = w.sin_cos();
+                (f.turn_re[c] * q - f.turn_im[c] * s, f.turn_re[c] * s + f.turn_im[c] * q)
+            }).unzip()
+        });
+        Bend { turns, wave: vec![0.0; SY * N], blocks: Blocks::new(), bent: Box::new(std::array::from_fn(|_| Fft::new())), all: std::array::from_fn(|_| (vec![[0.0; L]; CELLS], vec![[0.0; L]; CELLS])), lift: std::array::from_fn(|k| std::array::from_fn(|b| lift(k, b))), record: None, idle: false } }
     /// A new packet: look for a bend, and for the record equaliser, again.
     pub fn reset(&mut self) { self.record = None; self.idle = false; }
 
-    /// The turns of a wave that is read the `k`th fraction of a sample later.
-    fn late(&mut self, kind: usize, k: usize) { for c in 0..CELLS { let w = 2.0 * std::f32::consts::PI * (c % NB + B0) as f32 / N as f32 * k as f32 / over(kind) as f32; let (s, q) = w.sin_cos(); (self.now_re[c], self.now_im[c]) = (self.turn_re[c] * q - self.turn_im[c] * s, self.turn_re[c] * s + self.turn_im[c] * q); } }
     /// The wave as it was sent, behind this record equaliser.
     fn rebuild(&mut self, a: &[f32], b: &[f32], kind: usize, late: usize) {
-        self.late(kind, late);
-        let (tr, ti, lift) = (&self.now_re, &self.now_im, &self.lift[kind]);
+        let (tr, ti) = &self.turns[late];
+        let lift = &self.lift[kind];
         self.blocks.sound(|k| { let (lr, li) = lift[k % NB]; let (p, q) = (a[k] * lr - b[k] * li, a[k] * li + b[k] * lr); (p * tr[k] - q * ti[k], p * ti[k] + q * tr[k]) }, &mut self.wave);
         let mut e = 0f32; for x in self.wave.chunks_exact(N) { e += x.iter().chain(&x[N - GAP..]).map(|x| x * x).sum::<f32>(); }
         let g = 1.0 / (e / (SY * (GAP + N)) as f32).sqrt().max(1e-9); for x in self.wave.iter_mut() { *x *= g; }
@@ -60,7 +67,7 @@ impl Bend {
         let (re, im) = &mut self.all[kind];
         for (z, f) in self.bent.iter_mut().enumerate() { f.forward();
             for b in 0..NB { let v = f.both(b + B0); let (lr, li) = self.lift[kind][b]; let d = 2.0 / (N * over(kind)) as f32 / (lr * lr + li * li);     // playback undoes the record equaliser
-                for (s, r, i) in [(2 * z, &v[0], &v[1]), (2 * z + 1, &v[2], &v[3])] { if s == SY { break; } let m = s * NB + b; let (tr, ti) = (self.now_re[m], self.now_im[m]); let (c, e) = ((tr * lr - ti * li) * d, (tr * li + ti * lr) * d);
+                for (s, r, i) in [(2 * z, &v[0], &v[1]), (2 * z + 1, &v[2], &v[3])] { if s == SY { break; } let m = s * NB + b; let (tr, ti) = (self.turns[late].0[m], self.turns[late].1[m]); let (c, e) = ((tr * lr - ti * li) * d, (tr * li + ti * lr) * d);
                     let (x, y) = (&mut re[m], &mut im[m]); if late == 0 { x.fill(0.0); y.fill(0.0); } for j in 0..L { x[j] += r[j] * c + i[j] * e; y[j] += i[j] * c - r[j] * e; } } } }
     }
     /// The part of each bend that is only a louder or quieter copy belongs to the channel, which is known already.
