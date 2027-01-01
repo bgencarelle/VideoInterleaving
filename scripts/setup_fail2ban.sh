@@ -5,9 +5,11 @@
 # They read nginx's log and block the web ports only, so a wrong ban cannot cut
 # off SSH. Files that are there already are left as they are.
 #
-#   sudo ./scripts/setup_fail2ban.sh [--ignore-ip ADDRESS]... [--dry-run]
+#   sudo bash setup_fail2ban.sh [--ignore-ip ADDRESS]... [--dry-run]
 #
-# setup_nginx.sh runs this too (--no-fail2ban skips it).
+# The website's setup runs this too: setup_nginx.sh in VideoInterleaving,
+# setup_server.sh in PyTV. Both projects have this same file; whichever is set
+# up first adds the jails.
 # Unban:  sudo fail2ban-client set botswarm-bots unbanip <IP>
 set -euo pipefail
 
@@ -17,6 +19,22 @@ DRY_RUN=false
 IGNORE=()
 
 valid_address() { [[ "$1" =~ ^[0-9a-fA-F.:]+(/[0-9]+)?$ ]] && [[ "$1" == *[.:]* ]]; }
+
+# The address this SSH login comes from. sudo drops SSH_CONNECTION, so look for
+# it in the programs this one was started from.
+ssh_login_address() {
+    local pid=$$ found
+    while [ "${pid:-0}" -gt 1 ]; do
+        found=$(tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" |
+                sed -n 's/^SSH_CONNECTION=\([^ ]*\) .*/\1/p' | head -1) || true
+        found=${found#::ffff:}
+        if [ -n "$found" ]; then
+            if valid_address "$found"; then echo "$found"; fi
+            return 0
+        fi
+        pid=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$pid/status" 2>/dev/null) || return 0
+    done
+}
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -61,7 +79,16 @@ if [ ! -f "$LOG" ]; then
     exit 0
 fi
 
-if [ "${#IGNORE[@]}" -eq 0 ] && [ -t 0 ]; then
+LOGIN=""
+if [ "${#IGNORE[@]}" -eq 0 ] && [ -t 0 ]; then LOGIN=$(ssh_login_address); fi
+if [[ "$LOGIN" =~ ^(127\.|::1$|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.) ]]; then
+    echo "ℹ️  You are logged in from $LOGIN, which is never banned anyway"
+elif [ -n "$LOGIN" ]; then
+    read -r -p "You are logged in from $LOGIN. Never ban this address? [Y/n]: " answer || answer=n
+    case "$answer" in
+        ""|[Yy]*) IGNORE=("$LOGIN"); echo "✅ $LOGIN will never be banned" ;;
+    esac
+elif [ "${#IGNORE[@]}" -eq 0 ] && [ -t 0 ]; then
     while read -r -p "Your own IP address, never to be banned (Enter for none): " answer && [ -n "$answer" ]; do
         if valid_address "$answer"; then
             IGNORE=("$answer")
@@ -109,7 +136,7 @@ ignoreip  = 127.0.0.1/8 ::1 100.64.0.0/10${IGNORE[*]+ ${IGNORE[*]}}
 EOT
 }
 {
-    echo "# Written by VideoInterleaving's scripts/setup_fail2ban.sh. Every setting is in"
+    echo "# Written by setup_fail2ban.sh (VideoInterleaving, PyTV). Every setting is in"
     echo "# its own jail: under [DEFAULT] it would change the SSH jail too."
     echo "# (100.64.0.0/10: Tailscale)"
     jail botswarm-bots 1 86400

@@ -1,5 +1,6 @@
 """setup_fail2ban.sh in a temporary folder, with stand-ins for root and the server."""
 import os
+import pty
 import shutil
 import subprocess
 import tempfile
@@ -30,11 +31,33 @@ class Fail2BanSetupTests(unittest.TestCase):
         path.write_text(f"#!/bin/sh\n{body}\n")
         path.chmod(0o755)
 
-    def run_it(self, *args):
+    def run_it(self, *args, answer=None, login=None):
         env = dict(os.environ, FAIL2BAN_DIR=str(self.dir / "f2b"), NGINX_LOG=str(self.log),
                    PATH=f"{self.dir}/bin:{os.environ['PATH']}")
-        return subprocess.run([str(SCRIPT), *args], env=env, capture_output=True,
-                              text=True, stdin=subprocess.DEVNULL, timeout=20)
+        env.pop("SSH_CONNECTION", None)
+        command = [str(SCRIPT), *args]
+        if login:
+            # as with sudo: only the program above has the variable
+            command = ["env", f"SSH_CONNECTION={login} 50000 192.0.2.1 22", "bash", "-c",
+                       'env -u SSH_CONNECTION "$@"; exit $?', "-", *command]
+        if answer is None:
+            return subprocess.run(command, env=env, capture_output=True, text=True,
+                                  stdin=subprocess.DEVNULL, timeout=20)
+        master, slave = pty.openpty()
+        try:
+            os.write(master, answer.encode())
+            return subprocess.run(command, env=env, capture_output=True, text=True,
+                                  stdin=slave, timeout=20)
+        finally:
+            os.close(master)
+            os.close(slave)
+
+    def safe(self):
+        """The addresses added to those that are always safe, and then start afresh."""
+        line = [x for x in self.jail.read_text().splitlines() if x.startswith("ignoreip")][0]
+        for path in self.files():
+            path.unlink()
+        return line.split("100.64.0.0/10")[1].split()
 
     def files(self):
         return [p for p in (self.dir / "f2b").rglob("*") if p.is_file()]
@@ -46,6 +69,22 @@ class Fail2BanSetupTests(unittest.TestCase):
         self.assertNotIn("\n[DEFAULT]", text)
         self.assertEqual(text.count("port      = 80,443"), 2)
         self.assertEqual(text.count("100.64.0.0/10 203.0.113.9\n"), 2)
+
+    def test_offers_the_address_of_the_ssh_login(self):
+        for login, answer, safe in (("203.0.113.7", "\n", ["203.0.113.7"]),
+                                    ("203.0.113.7", "y\n", ["203.0.113.7"]),
+                                    ("203.0.113.7", "n\n", []),
+                                    ("2001:db8::7", "\n", ["2001:db8::7"]),
+                                    ("::ffff:203.0.113.7", "\n", ["203.0.113.7"]),
+                                    ("100.100.1.2", "", []),         # Tailscale: safe already
+                                    ("203.0.113.7", None, [])):      # nobody to ask
+            with self.subTest(login=login, answer=answer):
+                done = self.run_it(answer=answer, login=login)
+                self.assertEqual(done.returncode, 0, done.stderr)
+                self.assertEqual(self.safe(), safe)
+        self.assertEqual(self.run_it("--ignore-ip", "203.0.113.9", answer="",
+                                     login="203.0.113.7").returncode, 0)
+        self.assertEqual(self.safe(), ["203.0.113.9"])
 
     def test_an_existing_setup_is_left_alone(self):
         self.jail.write_text("mine")
