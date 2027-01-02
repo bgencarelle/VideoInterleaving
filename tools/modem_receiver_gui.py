@@ -1893,7 +1893,7 @@ class ReceiverGui:
             shown = _image_only_viewport(buffer, aspect)
         else:
             shown = self._picture_viewport((self.width, self.height), buffer, aspect)
-        return shown[2]*shown[3] < .97*rows*cols
+        return shown[2] < .99*cols or shown[3] < .99*rows
 
     def _picture_size(self):
         """Columns × rows of the picture on show, and of what if part of it
@@ -2794,7 +2794,7 @@ class ReceiverGui:
                             window_size, framebuffer_size, aspect)
                 if self.pixel_display and picture_viewport is not None:
                     picture_viewport = whole_pixels(
-                        picture_viewport, self.current_frame.shapes[0])
+                        picture_viewport, self.current_frame.shapes[0], aspect)
                 picture_needs_draw = (
                     self.picture_dirty and
                     (self.page == 'info' or self.image_only))

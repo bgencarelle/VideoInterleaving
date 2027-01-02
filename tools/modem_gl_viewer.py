@@ -273,15 +273,31 @@ def fit_viewport(framebuffer_size, image_aspect):
             view_width, view_height)
 
 
-def whole_pixels(viewport, shape):
+def whole_pixels(viewport, shape, aspect=None):
     """``viewport`` cut down so that every pixel of a (rows, columns) picture
-    covers the same whole number of screen pixels; as it is when too small."""
+    covers the same whole number of screen pixels; as it is when too small.
+
+    ``aspect``: the picture's true width over height. V8 squeezes every shape
+    into a 4:3 or 3:4 grid, so a pixel of another shape is not square: it is a
+    whole number of screen pixels one way and a little longer the other way
+    (by one screen pixel more or less from one to the next)."""
     x, y, width, height = viewport
-    times = min(width//shape[1], height//shape[0])
+    rows, cols = shape
+    grid = cols/rows
+    aspect = aspect if aspect and aspect > 0 else grid
+    if abs(aspect/grid-1) <= .005:
+        times = min(width//cols, height//rows)
+        new = times*cols, times*rows
+    elif aspect > grid:                         # wider: whole from top to bottom
+        times = height//rows
+        new = round(times*rows*aspect), times*rows
+    else:
+        times = width//cols
+        new = times*cols, round(times*cols/aspect)
     if times < 1:
         return viewport
-    return (x+(width-times*shape[1])//2, y+(height-times*shape[0])//2,
-            times*shape[1], times*shape[0])
+    new = min(new[0], width), min(new[1], height)
+    return x+(width-new[0])//2, y+(height-new[1])//2, *new
 
 
 def title_for_status(meter, details=False, view='tv'):
@@ -682,7 +698,7 @@ def run(frame_source, status_source, aspect_ratios, fullscreen=False,
                          panel_height+picture_viewport[1],
                          picture_viewport[2], picture_viewport[3]))
             if frame is not None and picture.view == 'pixels':
-                viewport = whole_pixels(viewport, frame.shapes[0])
+                viewport = whole_pixels(viewport, frame.shapes[0], ratio)
             if viewport != last_viewport:
                 last_viewport = viewport
                 dirty = True

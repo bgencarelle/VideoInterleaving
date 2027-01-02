@@ -29,6 +29,25 @@ class GLViewerHelperTests(unittest.TestCase):
                          (40, 45, 1040, 800))
         self.assertEqual(whole_pixels((0, 0, 60, 50), (80, 104)), (0, 0, 60, 50))
 
+    def test_exact_pixels_keep_the_shape_of_the_picture(self):
+        for rows, cols in ((180, 240), (240, 320), (360, 480), (480, 640)):
+            for ratio in (1, 4/3, 3/2, 16/9, 2.39):
+                with self.subTest(size=(cols, rows), ratio=ratio):
+                    for shape, aspect in (((rows, cols), ratio),
+                                          ((cols, rows), 1/ratio)):
+                        area = fit_viewport((1900, 1900), aspect)
+                        x, y, width, height = whole_pixels(area, shape, aspect)
+                        self.assertAlmostEqual(width/height, aspect, delta=.01*aspect)
+                        # every pixel is there, and whole at least one way
+                        self.assertGreaterEqual(width, shape[1])
+                        self.assertGreaterEqual(height, shape[0])
+                        self.assertTrue(width % shape[1] == 0 or height % shape[0] == 0)
+                        self.assertGreaterEqual(x, area[0])
+                        self.assertLessEqual(x+width, area[0]+area[2])
+        # As wide as TV shows it: 16:9 was drawn as 4:3.
+        area = fit_viewport((1280, 720), 16/9)
+        self.assertEqual(whole_pixels(area, (360, 480), 16/9), (0, 0, 1280, 720))
+
     def test_toolbar_has_its_buttons_and_is_drawn(self):
         self.assertEqual(set(toolbar_layout(960)),
                          {'view_button', 'panel_button', 'fullscreen_button'})
