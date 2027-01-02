@@ -124,6 +124,9 @@ FIELD_HELP = {
                         'the other.'),
     'source_audio': ("Sound for the other output: the video's own, an input "
                      'device, or none.'),
+    'picture_size': ('Picture size at 4:3. Larger shows finer lines and letters over '
+                     'clean sound; after tape or MP3 all sizes look alike. '
+                     'The receiver finds the size by itself.'),
     'aspect_layout': ('Auto sends every picture in its own shape. A fixed '
                       'shape boxes the picture into it. The receiver follows '
                       'either.'),
@@ -152,11 +155,16 @@ FIELD_LABELS = {
     'source_audio_gain': 'Audio gain',
     'source_audio_delay_ms': 'Audio delay (ms)',
     'aspect_layout': 'Picture shape',
+    'picture_size': 'Picture size',
 }
 # What the two picture settings are when untouched. Rows show it, and Delete or
 # the Defaults button puts it back.
 TONE_DEFAULTS = {'brightness': '', 'gamma': '1'}
 LIVE_GROUPS = (('Tone', LIVE_FIELDS),)
+# animation_modem/v8.py SIZES
+PICTURE_SIZE_CHOICES = (
+    ('240 × 180 · standard', '240x180'), ('320 × 240', '320x240'),
+    ('480 × 360', '480x360'), ('640 × 480 · finest lines', '640x480'))
 
 
 VIDEO_FILE_GLOB = '*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.mpeg *.mpg *.wmv *.ts'
@@ -336,7 +344,7 @@ def _match_device(devices, identity):
 
 SAVED_SETTING_FIELDS = (
     'output_mode', 'wav_path', 'channels', 'rate', 'frames', 'seconds',
-    'source_passes', 'rotation', 'mirror',
+    'source_passes', 'rotation', 'mirror', 'picture_size',
     'source', 'mono_video_side', 'source_audio',
     'source_audio_input_side', 'source_audio_gain',
     'source_audio_delay_ms', 'speed', 'brightness', 'gamma',
@@ -934,8 +942,11 @@ def validate_settings(settings, devices, sd_module=None, audio_devices=()):
     source = settings.get('source')
     if source not in dict(SOURCE_CHOICES).values():
         raise ValueError('Choose a capture source before starting.')
-    from animation_modem.v8 import available
-    ready, reason = available()
+    from animation_modem.v8 import SIZES, available
+    picture_size = settings.get('picture_size') or '240x180'
+    if picture_size not in SIZES:
+        raise ValueError('Choose a supported picture size.')
+    ready, reason = available(picture_size)
     if not ready:
         raise ValueError(reason)
     from animation_modem.audio_common import pair
@@ -1133,6 +1144,7 @@ def validate_settings(settings, devices, sd_module=None, audio_devices=()):
         'display': display,
         'region': region,
         'aspect_layout': aspect_layout,
+        'picture_size': picture_size,
     }
 
 
@@ -1171,6 +1183,9 @@ def build_command(settings, devices, sd_module=None, python=None,
     if checked['mirror']:
         command.append('--mirror')
 
+    from animation_modem.v8 import SIZE
+    if checked['picture_size'] != SIZE:
+        command.extend(('--picture-size', checked['picture_size']))
     if checked['aspect_layout'] != 'auto':
         command.extend(('--aspect-layout', checked['aspect_layout']))
     command.extend(('--mono-video-side', checked['mono_video_side'],
@@ -1349,7 +1364,7 @@ class SenderGui:
         ('Live controls', LIVE_FIELDS),
         ('Send', ('output_mode', 'device', 'wav_path', 'source',
                   'video_source', 'stream_url', 'video_live', 'camera', 'screen_target',
-                  'mono_video_side', 'preview', 'source_audio',
+                  'picture_size', 'mono_video_side', 'preview', 'source_audio',
                   'source_audio_device', 'source_audio_input_side')),
         ('Playback', ('source_passes', 'frames', 'seconds', 'rotation',
                       'mirror')),
@@ -1374,6 +1389,7 @@ class SenderGui:
         'mono_video_side', 'source_audio', 'source_audio_device',
         'source_audio_input_side', 'screen_backend',
         'camera', 'screen_target', 'aspect_layout', 'preview',
+        'picture_size',
     )
 
     # A new notice replaces the help line in the footer until the selection
@@ -1437,6 +1453,7 @@ class SenderGui:
             'capture_width': '160',
             'open_sections': [],
             'aspect_layout': 'auto',
+            'picture_size': '240x180',
         }
         self._defaults = dict(self.settings)
         self.notice = 'Choose an output device and a capture source.'
@@ -1576,6 +1593,8 @@ class SenderGui:
             return (('mss · lightweight', 'mss'), ('FFmpeg', 'ffmpeg'))
         if dest == 'aspect_layout':
             return ASPECT_LAYOUT_CHOICES
+        if dest == 'picture_size':
+            return PICTURE_SIZE_CHOICES
         if dest == 'camera':
             return self.capture_choice_cache.get(dest, ())
         if dest == 'screen_target':
@@ -2188,7 +2207,7 @@ class SenderGui:
             return next((label for label, candidate in choices
                          if candidate == value), str(value))
         if dest in ('source', 'screen_backend', 'preview', 'aspect_layout',
-                    'mono_video_side', 'source_audio',
+                    'picture_size', 'mono_video_side', 'source_audio',
                     'source_audio_input_side', 'capture_fps'):
             choices = self._choices(dest)
             label = next((label for label, candidate in choices

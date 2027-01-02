@@ -1461,7 +1461,7 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
         # Everything the page offered before the sections still has a place.
         before = (
             'output_mode', 'wav_path', 'channels', 'rate', 'frames', 'seconds',
-            'source_passes', 'rotation', 'mirror',
+            'source_passes', 'rotation', 'mirror', 'picture_size',
             'device', 'source', 'video_source', 'stream_url', 'preview',
             'video_live',
             'camera', 'screen_target', 'source_audio', 'source_audio_device',
@@ -1588,6 +1588,29 @@ class SenderGuiButtonLayoutTests(unittest.TestCase):
         self._click(gui, f'option:{index}')
         command = build_command(gui.settings, self.devices, sd)
         self.assertEqual(command[command.index('--aspect-layout')+1], '16:9')
+
+    def test_the_picture_size_reaches_the_sender(self):
+        import tools.modem_send_gui as module
+        from animation_modem import v8
+        self.assertEqual([value for _label, value in module.PICTURE_SIZE_CHOICES],
+                         list(v8.SIZES))
+        gui = SenderGui()
+        self.assertEqual(gui.settings['picture_size'], '240x180')
+        gui._assign('picture_size', '640x480')
+        self.assertIn('640 × 480', gui._plain_value_label('picture_size'))
+        saved = module._serialize_sender_settings(gui.settings)
+        self.assertEqual(saved['picture_size'], '640x480')
+        devices = (module.OutputDevice(0, 'out', 2, 48000),)
+        settings = {**gui.settings, 'output_mode': 'export', 'wav_path': 'a.wav',
+                    'source': 'video', 'video_source': 'a.mp4'}
+        with patch.object(v8, 'available', return_value=(True, '')) as ready:
+            command = module.build_command(settings, devices)
+            ready.assert_called_with('640x480')
+            at = command.index('--picture-size')
+            self.assertEqual(command[at+1], '640x480')
+            settings['picture_size'] = '800x600'
+            with self.assertRaisesRegex(ValueError, 'picture size'):
+                module.build_command(settings, devices)
 
     def test_build_command_is_unchanged_for_a_fixed_settings_dict(self):
         settings = {

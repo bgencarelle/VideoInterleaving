@@ -1891,6 +1891,8 @@ class ReceiverGui:
         rows, cols = frame.shapes[0]
         text = f'{cols} × {rows}'
         from animation_modem import v8
+        if f'{max(rows, cols)}x{min(rows, cols)}' in v8.SIZES:
+            return text                     # all of one of the sizes sent
         full = v8.full_size(frame.aspect)
         if full is not None and full[0]*full[1] > rows*cols:
             text += f' of {full[1]} × {full[0]} (detail lost)'

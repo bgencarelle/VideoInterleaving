@@ -18,4 +18,8 @@ codegen-units = 1
 # Incompatible packets for local comparisons only.
 placement-study = []
 lighter-fifth = ["placement-study"]
+# Larger pictures in the same packet; each size is a format of its own.
+weighted-320 = ["lighter-fifth"]
+weighted-480 = ["lighter-fifth"]
+weighted-640 = ["lighter-fifth"]
 default = ["lighter-fifth"]

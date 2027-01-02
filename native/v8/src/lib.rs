@@ -25,10 +25,14 @@ use picture::Source;
 use pictures::Shown;
 use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, from_raw_parts_mut}, time::Instant};
 
-#[cfg(not(feature = "placement-study"))]
+#[cfg(not(any(feature = "weighted-320", feature = "weighted-480", feature = "weighted-640")))]
 pub const VERSION: u32 = 22;
-#[cfg(feature = "placement-study")]
-pub const VERSION: u32 = 22;
+#[cfg(feature = "weighted-320")]
+pub const VERSION: u32 = 23;
+#[cfg(feature = "weighted-480")]
+pub const VERSION: u32 = 24;
+#[cfg(feature = "weighted-640")]
+pub const VERSION: u32 = 25;
 #[no_mangle]
 pub extern "C" fn v8_version() -> u32 { VERSION }
 

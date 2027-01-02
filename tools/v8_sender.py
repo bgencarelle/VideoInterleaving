@@ -72,7 +72,7 @@ def build(args):
     fit_aspect = (None if wire.layout == 'auto' else
                   P.ASPECT_NAMES.index(wire.layout))
     speed = float(getattr(args, 'speed', 1.0) or 1.0)
-    sender = v8.Sender()
+    sender = v8.Sender(getattr(args, 'picture_size', None))
     lock = threading.Lock()                  # the producer; warm-up before it
     previewing = threading.Event()
     sent = {}                                # packet number: its picture
@@ -106,7 +106,7 @@ def build(args):
         if isinstance(rgb, Image.Image):
             rgb = rgb.convert('RGB')
         rgb = np.ascontiguousarray(np.asarray(rgb, np.uint8))
-        value = v8.Source(rgb, aspect, float(brightness), float(gamma))
+        value = v8.Source(rgb, aspect, float(brightness), float(gamma), sender.size)
         value.ratio = ratio
         if preview:
             sender.keep_shown()

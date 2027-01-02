@@ -15,5 +15,8 @@ case "${1:-}" in
     --no-pull) ;;
     *) echo "usage: $0 [--no-pull]" >&2; exit 2 ;;
 esac
-.venv/bin/python -c 'from animation_modem import v8; print("built", v8.build(quiet=False))'
+# Every picture size, so that the receiver can read them all. With V8_RESOLUTION or V8_PLACEMENT set: only that one.
+.venv/bin/python -c 'import os; from animation_modem import v8
+one = os.environ.get("V8_RESOLUTION") or os.environ.get("V8_PLACEMENT")
+for size in [v8.SIZE] if one else v8.SIZES: print("built", size, v8.build(quiet=False, size=size))'
 .venv/bin/python native/v8/make_tables.py --check

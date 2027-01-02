@@ -57,6 +57,11 @@ picture (right by default). A stream without sound is sent without.
 boxes every picture into it. `--rotation 0|90|180|270` turns the source clockwise, `--mirror`
 mirrors it after that. **Brightness** and **gamma** can be changed while sending.
 
+**Picture size** (`--picture-size 240x180|320x240|480x360|640x480`): every size takes the
+same sound and time. A larger one shows finer lines and letters over clean sound; after tape
+or MP3 they look alike, so 240 × 180 is the standard. The receiver finds the size by itself.
+Run `./scripts/build_v8.sh --no-pull` on the receiving computer first: it builds them all.
+
 **Preview**: off, in the window, or in a separate window. It shows the source, the
 "Encoder input" (the picture at the size it is coded) or the "Sent pixels" (what the packet
 holds). For a video file the Live page has pause, restart and a seek bar; while paused the

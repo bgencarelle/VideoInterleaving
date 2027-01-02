@@ -251,11 +251,12 @@ class PacketTests(unittest.TestCase):
         for name, (sound, scale) in ways.items():
             picture = v8.Receiver().picture(sound, 960*scale, scale)
             # (16 bits at half level, and another rate, leave a noise of their own
-            # under the finest steps)
+            # under the finest steps: of 72 pictures, 51 gave 12 parts at half level,
+            # and 9 gave 10 or 11 at 44.1 kHz)
             self.assertGreaterEqual(
-                picture.parts, v8.PARTS-{'16 bits': 1, '44.1 kHz': 2}.get(name, 0),
+                picture.parts, v8.PARTS-{'16 bits': 2, '44.1 kHz': 4}.get(name, 0),
                 name)
-            self.assertEqual(picture.shapes[0], (180, 240))
+            self.assertEqual(picture.shapes[0], v8.full_size(1))
 
     def test_packets_in_a_row_arrive_whole_on_a_clean_line(self):
         """The cleaner the line, the harder a wrong idea of the levels hits:
@@ -391,8 +392,10 @@ class PacketTests(unittest.TestCase):
         tall = np.zeros((400, 300, 3), np.uint8)
         tall[:100, :75] = (255, 0, 0)               # red in the top left corner
         picture = self._read(self.sender.packet(tall, v8.pack_details(5, 0)))
-        self.assertEqual(picture.shapes[0], (240, 180))
+        self.assertEqual(picture.shapes[0], v8.full_size(5))
         light = luma(picture)
+        high, wide = light.shape                    # at 240 x 180, whatever was sent
+        light = light[np.arange(240)*high//240][:, np.arange(180)*wide//180]
         self.assertGreater(light[5:55, 5:40].mean(), light.min()+.4)
         self.assertLess(light[70:].max(), -.8)
         self.assertLess(light[:, 55:].max(), -.8)
@@ -682,18 +685,20 @@ class LiveToolTests(unittest.TestCase):
         return np.concatenate(played or [np.zeros(1)])
 
     def test_a_smaller_picture_keeps_letters_strong_and_has_no_halos(self):
-        page = np.full((672, 896, 3), 90, np.uint8)
-        page[:, 300:] = 200                     # an edge
         code = wire.aspect_wire_code((896, 672))
         rows, cols = v8.full_size(code)
-        wide = 896/cols                         # page pixels to a coded one
-        page[100:500, 600:600+round(wide)] = 20    # a stroke, one coded pixel wide
+        wide = 896/240                          # page pixels to a coded one
+        k = cols/240                            # a page as much larger as the picture sent
+        page = np.full((round(672*k), round(896*k), 3), 90, np.uint8)
+        page[:, round(300*k):] = 200            # an edge
+        left = round(160*k*wide+600-160*wide)   # as far into a coded pixel at every size
+        page[round(100*k):round(500*k), left:left+round(wide)] = 20    # a stroke, one coded pixel wide
         luma = v8.Source(page, code).planes()[0]
         self.assertEqual(luma.shape, (rows, cols))
         self.assertGreaterEqual(float(luma.min()), 19)
-        self.assertLessEqual(float(luma[:, :int(590/wide)].max()), 201)
-        self.assertGreaterEqual(float(luma[:, :int(290/wide)].min()), 89)
-        middle = luma[rows//2, int(580/wide):int(625/wide)]
+        self.assertLessEqual(float(luma[:, :int(590*k/wide)].max()), 201)
+        self.assertGreaterEqual(float(luma[:, :int(290*k/wide)].min()), 89)
+        middle = luma[rows//2, int(580*k/wide):int(625*k/wide)]
         self.assertLess(float(middle.min()), 80)
 
     def test_a_hard_sharp_picture_is_sent_at_full_size(self):

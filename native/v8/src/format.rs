@@ -38,7 +38,14 @@ pub const fn below(j: usize) -> f32 { let (mut s, mut i) = (0.0, GRIDS); while i
 pub const UNDER: usize = 3;
 /// Size of the picture sent, (height, width), whatever its shape: a wider one is squeezed and drawn wider again by the
 /// window, a tall one lies on its side.
+#[cfg(not(any(feature = "weighted-320", feature = "weighted-480", feature = "weighted-640")))]
 pub const SHOWN: (usize, usize) = (180, 240);
+#[cfg(feature = "weighted-320")]
+pub const SHOWN: (usize, usize) = (240, 320);
+#[cfg(feature = "weighted-480")]
+pub const SHOWN: (usize, usize) = (360, 480);
+#[cfg(feature = "weighted-640")]
+pub const SHOWN: (usize, usize) = (480, 640);
 /// Of all of them.
 pub const ALL_STRETCHES: usize = { let (mut n, mut j) = (0, 0); while j < GRIDS { n += STRETCH[j]; j += 1; } n };
 

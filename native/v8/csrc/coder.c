@@ -13,8 +13,15 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef V8_WIDTH
+#define W V8_WIDTH
+#define H (W*3/4)
+#define BAND_PADDING 60000           // 640 x 480 takes 47808
+#else
 #define H 180
 #define W 240
+#define BAND_PADDING 24000
+#endif
 #define N (H*W+2*(H/2)*(W/2))
 #define LEVELS 6
 #define PLANES 13                    // bits of a value
@@ -22,14 +29,19 @@
 inline_ int least(int a,int b){ return a<b?a:b; }
 
 // ---- the wavelet's bands. kind: 0 averages, 1 differences across, 2 down, 3 both; level 1 is the finest
-enum { SIDE=8, EDGE=3, ROOM=N+24000 };      // free places beside and above every band, so that nobody has to ask for its end
+enum { SIDE=8, EDGE=3, ROOM=N+BAND_PADDING }; // free places beside and above every band
 typedef struct { int plane,level,kind,w,h; int px,row;      // place in the picture, and to the next line there
   int at,st;                                                // the same among the values
   float weight; int parent,cousins,cousin[4],kids,kid[8],live; } Band;
 static Band B[64]; static int bands;
 static const int PH[3]={H,H/2,H/2},PW[3]={W,W/2,W/2},PO[3]={0,H*W,H*W+(H/2)*(W/2)};
 // how much a value counts: by level, those both across and down, the averages (brightness, colour), the second colour
-static const float LUMA[LEVELS+1]={1,.46f,.73f,1.23f,1.47f,1.35f,1.1f},CHROMA[LEVELS+1]={1,.88f,1.13f,1.34f,1.43f,1.6f,2.1f},BOTH[2][LEVELS+1]={{1,1,.8f,.75f,.8f,1,1},{1,1,1,.75f,1,1,1}},SECOND=.9f,POWER=.85f;
+#ifdef V8_WIDTH
+static const float LUMA[LEVELS+1]={1,.53f,.85f,1.35f,1.47f,1.35f,1.1f};
+#else
+static const float LUMA[LEVELS+1]={1,.46f,.73f,1.23f,1.47f,1.35f,1.1f};
+#endif
+static const float CHROMA[LEVELS+1]={1,.88f,1.13f,1.34f,1.43f,1.6f,2.1f},BOTH[2][LEVELS+1]={{1,1,.8f,.75f,.8f,1,1},{1,1,1,.75f,1,1,1}},SECOND=.9f,POWER=.85f;
 void setup(void){ memset(B,0,sizeof B); bands=0; int at=0;
  for(int c=0;c<3;c++) for(int l=0,L=LEVELS-(c>0);l<=L;l++){ int level=l==0?L:L-l+1,w=PW[c],h=PH[c],lw=w,lh=h; for(int k=0;k<level;k++){ w=lw;h=lh; lw=(lw+1)/2; lh=(lh+1)/2; }
   for(int o=l>0;o<(l?4:1);o++){ Band*b=&B[bands++]; *b=(Band){.plane=c,.level=level,.kind=o,.w=o&1?w-lw:lw,.h=o&2?h-lh:lh,.row=PW[c],.px=PO[c]+(o&2?lh*PW[c]:0)+(o&1?lw:0),.weight=(c?CHROMA:LUMA)[level]*(o==3?BOTH[c>0][level]:1)*(c==2?SECOND:1),.parent=-1}; b->st=b->w+SIDE; b->at=at+EDGE*b->st+SIDE; at+=(b->h+2*EDGE)*b->st; } }

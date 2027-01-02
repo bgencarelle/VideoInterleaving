@@ -10,6 +10,8 @@ RAW-Bench (Sony, Interspeech 2025, github.com/SonyResearch/raw_bench): 18 of its
 Audio Degradation Toolbox (Mauch & Ewert, ISMIR 2013): its real-world chains.
 Ours: the files a recording is likely to be kept in, MP3 and AAC, with the picture on
     one channel and nothing or a film's sound on the other.
+ChowTape (Chowdhury, github.com/jatinchowdhury18/AnalogTapeModel): the real tape
+    plugin, official Linux build. Needs ``pip install pedalboard``.
 
 Written anew after their settings. Background noise and rooms come from the
 toolbox's recordings (GPL; fetched into tmp/, never committed), where RAW-Bench
@@ -50,6 +52,10 @@ ROOT = Path(__file__).resolve().parent.parent
 RECORDINGS = ROOT/'tmp/audio_damage/recordings'
 SOURCE = ('https://media.githubusercontent.com/media/sevagh/'
           'audio-degradation-toolbox/master/samples/')
+CHOW = ROOT/'tmp/audio_damage/chowtape'
+CHOW_DEB = ('https://github.com/jatinchowdhury18/AnalogTapeModel/releases/download/'
+            'v2.11.4/ChowTapeModel-Linux-x64-2.11.4.deb',
+            '71aaae1c454ac83ac16b248d4cc99c12bf6d11452a87376fcb6b1e79060e3a5c')
 SHA256 = {
     'IR_GoogleNexusOneFrontMic':
         'a5582971dfe2c13a9ff0119711bae245b2bae503a5f8ecf3ab53fc00ad1246a6',
@@ -249,6 +255,25 @@ def codec(x, extension, encoder, kbits, sound=False):
         return heard[:, 1] if sound else heard
 
 
+def chow(**settings):
+    """The ChowTape plugin with these settings, all others as it opens."""
+    def through(x, _rng):
+        plugin = CHOW/'usr/lib/vst3/CHOWTapeModel.vst3'
+        try:
+            import pedalboard
+        except ImportError:
+            raise FileNotFoundError('pedalboard') from None
+        if not plugin.exists():
+            raise FileNotFoundError(plugin)
+        tape = pedalboard.load_plugin(str(plugin))
+        for name, value in settings.items():
+            setattr(tape, name, value)
+        twice = np.float32(resample_poly(x, 2, 1))      # it runs at 96 kHz
+        out = np.asarray(tape(np.stack([twice, twice]), 2*RATE, reset=True))[0]
+        return resample_poly(np.float64(out), 1, 2)[:len(x)]
+    return through
+
+
 def _both(name, function, mild, strong):
     return [(f'{name}, {word}', lambda x, rng, v=value: function(x, v, rng))
             for word, value in (('mild', mild), ('strong', strong))]
@@ -311,7 +336,22 @@ FILES = [
     *((f'AAC at {v} kbit/s, picture and sound',
        lambda x, rng, v=v: codec(x, 'm4a', 'aac', v, True)) for v in (320, 256)),
 ]
-CASES = RAW_BENCH+TOOLBOX+FILES
+TAPE = [
+    ('ChowTape, as it opens', chow()),
+    ('ChowTape, preset Old Tape', chow(
+        degrade_on_off=True, degrade_depth=.2, degrade_amount=.15,
+        degrade_variance=.25)),
+    ('ChowTape, 7.5 inches a second', chow(tape_speed=7.5)),
+    ('ChowTape, cassette speed', chow(tape_speed=1.875)),
+    ('ChowTape, driven hard', chow(tape_drive=.8, tape_saturation=.8)),
+    ('ChowTape, wow 0.25', chow(wow_depth=.25)),
+    ('ChowTape, flutter 0.25', chow(flutter_depth=.25)),
+    ('ChowTape, worn 0.25', chow(
+        degrade_on_off=True, degrade_depth=.25, degrade_amount=.25)),
+    ('ChowTape, chewed 0.25', chow(chew_on_off=True, chew_depth=.25, chew_freq=.25)),
+]
+# The case numbers seed the damage: add new ones at the end.
+CASES = RAW_BENCH+TOOLBOX+FILES+TAPE
 
 
 def damaged(sound, case, channel=0):
@@ -335,6 +375,18 @@ def fetch(_args=None):
             raise SystemExit(f'{name}: not the recording this test was made with')
         path.write_bytes(data)
         print(path)
+    if not (CHOW/'usr/lib/vst3/CHOWTapeModel.vst3').exists():
+        address, wanted = CHOW_DEB
+        with urllib.request.urlopen(address, timeout=60) as reply:
+            data = reply.read()
+        if hashlib.sha256(data).hexdigest() != wanted:
+            raise SystemExit('ChowTape: not the build this test was made with')
+        CHOW.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(suffix='.deb') as package:
+            package.write(data)
+            package.flush()
+            subprocess.run(['dpkg-deb', '-x', package.name, str(CHOW)], check=True)
+        print(CHOW)
 
 
 def pictures(args):
@@ -362,6 +414,8 @@ def pictures(args):
 
 
 def run(args):
+    if args.resolution is not None:
+        os.environ['V8_RESOLUTION'] = args.resolution
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     chosen = [i for i, (name, _) in enumerate(CASES)
@@ -391,7 +445,7 @@ def run(args):
         for i, picture in (seen or {}).items():
             if i in LOOK:
                 results[f'{case}|{i}'] = picture
-        print(f'{CASES[case][0]:46s} '+('recording missing: fetch' if seen is None
+        print(f'{CASES[case][0]:46s} '+('missing: fetch' if seen is None
               else f'{len(seen):2d} of {COUNT} pictures'), flush=True)
     np.savez_compressed(out/f'part{args.part}.npz', **results)
 
@@ -618,6 +672,8 @@ def main(argv=None):
                    help='as for the sender of an older --tree')
     p.add_argument('--out', required=True)
     p.add_argument('--tree', help='another checkout to test')
+    p.add_argument('--resolution', metavar='NAME',
+                   help='V8 picture size: weighted-320, weighted-480 or weighted-640')
     p.add_argument('--only', default='', help='only damage with this in its name')
     p.add_argument('--video', action='append',
                    help='take the pictures from this video (repeat for more)')

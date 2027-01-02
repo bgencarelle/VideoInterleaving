@@ -1,7 +1,16 @@
 //! The packet's details as bits: checked, coded (rate 1/3, 64 states) and read back softly.
 pub const STATES: usize = 64;
 const TAPS: [u32; 3] = [0o133, 0o165, 0o171];
-fn crc(b: &[u8]) -> u16 { let mut c: u16 = 0x1d0f; for &x in b { c ^= (x as u16) << 15; c = if c & 0x8000 != 0 { (c << 1) ^ 0x1021 } else { c << 1 }; } c }
+// A different seed rejects the other picture coder's metadata before restore.
+#[cfg(feature = "weighted-320")]
+const CRC_SEED: u16 = 0xe2f0;
+#[cfg(feature = "weighted-480")]
+const CRC_SEED: u16 = 0x4b87;
+#[cfg(feature = "weighted-640")]
+const CRC_SEED: u16 = 0xb43c;
+#[cfg(not(any(feature = "weighted-320", feature = "weighted-480", feature = "weighted-640")))]
+const CRC_SEED: u16 = 0x1d0f;
+fn crc(b: &[u8]) -> u16 { let mut c = CRC_SEED; for &x in b { c ^= (x as u16) << 15; c = if c & 0x8000 != 0 { (c << 1) ^ 0x1021 } else { c << 1 }; } c }
 fn out(reg: u32) -> [u8; 3] { TAPS.map(|t| ((reg & t).count_ones() & 1) as u8) }
 /// data bits -> coded bits: 3 x (data + 16 check + 6 closing)
 pub fn encode(data: &[u8]) -> Vec<u8> {

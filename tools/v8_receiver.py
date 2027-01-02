@@ -31,8 +31,7 @@ class HeaderlessFinder:
     def _open(self):
         if self._receiver is None and not self._broken:
             try:
-                v8.library(may_build=False)
-                self._receiver = v8.Receiver()
+                self._receiver = v8.AnyReceiver()
             except (v8.V8Unavailable, OSError):
                 self._broken = True
         return not self._broken
@@ -120,8 +119,7 @@ class V8PacketReader:
     def _open(self):
         if self._receiver is None and self.problem is None:
             try:
-                v8.library(may_build=False)
-                self._receiver = v8.Receiver()
+                self._receiver = v8.AnyReceiver()
             except (v8.V8Unavailable, OSError) as exc:
                 self.problem = str(exc)
                 print({'status': 'v8_unavailable', 'reason': self.problem}, flush=True)

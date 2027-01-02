@@ -22,13 +22,22 @@ PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
 # Separate builds keep study packets out of normal V8 sessions.
 _STUDY = os.environ.get('V8_PLACEMENT', '')
+_RESOLUTION = os.environ.get('V8_RESOLUTION', '')
+# Larger pictures in the same packet, and the library version of each.
+RESOLUTIONS = {'weighted-320': 23, 'weighted-480': 24, 'weighted-640': 25}
+# The same by the size of a 4:3 picture, as people choose it.
+SIZES = {'240x180': '', '320x240': 'weighted-320', '480x360': 'weighted-480',
+         '640x480': 'weighted-640'}
 if _STUDY not in ('', 'shuffle', 'spread', 'high', 'low', 'split', 'deep', 'stair',
                   'light-whole', 'light-split', 'light-deep', 'light-stair'):
     raise ValueError(f'Unknown V8_PLACEMENT study {_STUDY!r}')
-_TARGET = FOLDER/'target'
-if _STUDY:
-    _TARGET = _TARGET/'study'/_STUDY
-VERSION = 22
+if _RESOLUTION and _RESOLUTION not in RESOLUTIONS:
+    raise ValueError(f'Unknown V8_RESOLUTION study {_RESOLUTION!r}')
+if _RESOLUTION and _STUDY:
+    raise ValueError('Select either V8_RESOLUTION or V8_PLACEMENT')
+# The size where none is asked for. A placement study exists at this one only.
+SIZE = next(size for size, name in SIZES.items() if name == _RESOLUTION)
+VERSION = RESOLUTIONS.get(_RESOLUTION, 22)
 PARTS = 14                         # GRIDS in native/v8/src/format.rs
 PACKET = 3920
 META = 5
@@ -37,17 +46,28 @@ LOOP_NONE, LOOP_FRAMES, LOOP_PHASE = 0, 1, 2
 INDEX_DOWN = 0x8000
 
 _lock = threading.Lock()
-_library = None
+_libraries = {}                     # by size: each is a library of its own
 
 
 class V8Unavailable(RuntimeError):
     """The compiled library is missing and could not be built."""
 
 
-def library_path():
+def _target(size):
+    if size not in SIZES:
+        raise ValueError(f'Picture size must be one of {", ".join(SIZES)}')
+    target = FOLDER/'target'
+    if _STUDY:
+        if size != SIZE:
+            raise V8Unavailable('A V8_PLACEMENT study has one picture size')
+        return target/'study'/_STUDY
+    return target/'resolution'/SIZES[size] if SIZES[size] else target
+
+
+def library_path(size=None):
     name = {'darwin': 'libv8modem.dylib', 'win32': 'v8modem.dll'}.get(
         sys.platform, 'libv8modem.so')
-    return _TARGET/'release'/name
+    return _target(size or SIZE)/'release'/name
 
 
 def _stale(path):
@@ -59,12 +79,13 @@ def _stale(path):
     return any(source.stat().st_mtime > built for source in sources)
 
 
-def build(quiet=True):
+def build(quiet=True, size=None):
     """Compile the library for this machine. Nothing is downloaded."""
     cargo = shutil.which('cargo')
     if cargo is None:
         raise V8Unavailable('V8 needs Rust: run '
                             './scripts/setup_modem.sh, then ./scripts/build_v8.sh')
+    target, name = _target(size or SIZE), SIZES[size or SIZE]
     environment = dict(os.environ)
     environment['RUSTFLAGS'] = (environment.get('RUSTFLAGS', '')+
                                 ' -C target-cpu=native').strip()
@@ -72,35 +93,37 @@ def build(quiet=True):
     if _STUDY:
         environment['V8_PLACEMENT'] = _STUDY
         feature = 'lighter-fifth' if _STUDY.startswith('light-') else 'placement-study'
-        command.extend(['--no-default-features', '--features', feature, '--target-dir', str(_TARGET)])
+        command.extend(['--no-default-features', '--features', feature, '--target-dir', str(target)])
+    if name:
+        command.extend(['--features', name, '--target-dir', str(target)])
     done = subprocess.run(command,
                           cwd=FOLDER, env=environment, text=True,
                           capture_output=quiet)
     if done.returncode:
         detail = (done.stderr or '').strip().splitlines()[-12:]
         raise V8Unavailable('V8 did not build:\n'+'\n'.join(detail))
-    return library_path()
+    return library_path(size)
 
 
-def library(may_build=True):
+def library(may_build=True, size=None):
     """The loaded library, built first when missing or older than its source.
     With ``may_build`` false (a receiver that is running) it must be there."""
-    global _library
+    chosen = size or SIZE
     with _lock:
-        if _library is None:
-            path = library_path()
+        if chosen not in _libraries:
+            path = library_path(chosen)
             if not may_build and not path.exists():
                 raise V8Unavailable('This is a V8 signal and the V8 library is '
                                     'not built here: run ./scripts/build_v8.sh')
             if may_build and _stale(path):
                 try:
-                    build()
+                    build(size=chosen)
                 except V8Unavailable:
                     if not path.exists():
                         raise
             lib = ctypes.CDLL(str(path))
             lib.v8_version.restype = ctypes.c_uint32
-            if lib.v8_version() != VERSION:
+            if lib.v8_version() != RESOLUTIONS.get(SIZES[chosen], 22):
                 raise V8Unavailable('The V8 library is from another version: '
                                     'run ./scripts/build_v8.sh')
             pointer, size, real = ctypes.c_void_p, ctypes.c_size_t, ctypes.c_float
@@ -132,22 +155,22 @@ def library(may_build=True):
                     continue            # built before the windows used it
                 function = getattr(lib, name)
                 function.restype, function.argtypes = result, arguments
-            _library = lib
-        return _library
+            _libraries[chosen] = lib
+        return _libraries[chosen]
 
 
-def available():
+def available(size=None):
     """(True, '') or (False, why not)."""
     try:
-        library()
+        library(size=size)
     except (V8Unavailable, OSError) as exc:
         return False, str(exc)
     return True, ''
 
 
-def full_size(aspect_code):
+def full_size(aspect_code, size=None):
     """(rows, columns) of a picture when everything arrives, or None."""
-    lib = library(may_build=False)
+    lib = library(may_build=False, size=size)
     if not hasattr(lib, 'v8_picture_size'):
         return None
     size = lib.v8_picture_size(int(aspect_code) & 7)
@@ -218,14 +241,14 @@ class Source:
     """A picture made ready for one aspect's packets: shrunk most of the way,
     toned, in YCbCr. Never changes, so threads may share it."""
 
-    def __init__(self, rgb, aspect_code, brightness=1.0, gamma=1.0):
+    def __init__(self, rgb, aspect_code, brightness=1.0, gamma=1.0, size=None):
         self._source = None
         rgb = np.ascontiguousarray(rgb, np.uint8)
         if rgb.ndim != 3 or rgb.shape[2] != 3 or min(rgb.shape[:2]) < 8:
             raise ValueError('V8 needs an RGB picture of at least 8x8')
         if not (np.isfinite(brightness) and np.isfinite(gamma) and gamma > 0):
             raise ValueError('brightness and gamma must be numbers, gamma above 0')
-        self._lib = library()
+        self._lib = library(size=size)
         self.aspect = int(aspect_code) & 7
         self._source = self._lib.v8_source_new(
             _address(rgb), rgb.shape[0], rgb.shape[1], brightness, gamma, self.aspect)
@@ -252,8 +275,9 @@ class Source:
 class Sender:
     """Pictures in, packets out. Not for two threads at once."""
 
-    def __init__(self):
-        self._lib = library()
+    def __init__(self, size=None):
+        self.size = size or SIZE
+        self._lib = library(size=self.size)
         self._sender = self._lib.v8_sender_new()
         self.info = {}
 
@@ -287,13 +311,16 @@ class Sender:
         return _split(room, *(int(n) for n in shape))
 
     def packet(self, rgb, details, brightness=1.0, gamma=1.0):
-        return self.send(Source(rgb, details[0] >> 5, brightness, gamma), details)
+        return self.send(Source(rgb, details[0] >> 5, brightness, gamma, self.size),
+                         details)
 
     def send(self, source, details):
         """``packet`` for a Source made for the aspect in ``details``."""
         meta = np.frombuffer(details, np.uint8)
         if source.aspect != details[0] >> 5:
             raise ValueError('the picture was made ready for another aspect')
+        if source._lib is not self._lib:
+            raise ValueError('the picture was made ready for another size')
         audio, took = np.empty(PACKET, np.float32), np.zeros(1, np.float32)
         if self._lib.v8_send(self._sender, source._source, _address(meta),
                              _address(audio), _address(took)):
@@ -315,8 +342,9 @@ class Picture:
 class Receiver:
     """The sound of one packet in, one picture out. Not for two threads at once."""
 
-    def __init__(self, looks=3):
-        self._lib = library()
+    def __init__(self, looks=3, size=None, may_build=True):
+        self.size = size or SIZE
+        self._lib = library(may_build, self.size)
         self._receiver = self._lib.v8_receiver_new()
         self._planes = np.empty(self._lib.v8_most_pixels(), np.float32)
         self.looks = int(looks)
@@ -370,3 +398,63 @@ class Receiver:
                        int(info[3]),
                        float(-10*np.log10(max(info[2], 1e-9))),
                        unpack_details(bytes(meta)), self.info)
+
+
+class AnyReceiver:
+    """A Receiver for every picture size that is built here. A packet says by
+    its check which size it is. Builds nothing.
+
+    Until a packet was read every size is tried. From then on a packet that is
+    not of the last size is tried as one other, in turn: on a bad line a missed
+    packet costs two tries and not four, and when the sender changes its size
+    at most two pictures are missed."""
+
+    def __init__(self, looks=3):
+        self._receivers, reason = [], None
+        for size in sorted(SIZES, key=lambda size: size != SIZE):
+            try:
+                self._receivers.append(Receiver(looks, size, may_build=False))
+            except (V8Unavailable, OSError) as exc:
+                reason = reason or exc
+        if not self._receivers:
+            raise reason
+        self._known = False
+        self.info = {}
+
+    @property
+    def size(self):
+        """That of the last packet read."""
+        return self._receivers[0].size
+
+    def _other(self, audio, start, scale):
+        """The receiver of another size whose packet this is, now the first."""
+        for _ in range(1 if self._known else len(self._receivers)-1):
+            if len(self._receivers) < 2:
+                break
+            other = self._receivers.pop(1)
+            if other.is_packet(audio, start, scale):
+                self._receivers.insert(0, other)
+                self._known = True
+                return other
+            self._receivers.append(other)
+        return None
+
+    def is_packet(self, audio, start, scale):
+        if self._receivers[0].is_packet(audio, start, scale):
+            self._known = True
+            return True
+        return self._other(audio, start, scale) is not None
+
+    def find(self, audio, scale=1.0):
+        return self._receivers[0].find(audio, scale)    # the same for all sizes
+
+    def picture(self, audio, start, scale):
+        receiver = self._receivers[0]
+        picture, self.info = receiver.picture(audio, start, scale), receiver.info
+        if picture is not None:
+            self._known = True
+            return picture
+        receiver = self._other(audio, start, scale)
+        if receiver is not None:
+            picture, self.info = receiver.picture(audio, start, scale), receiver.info
+        return picture

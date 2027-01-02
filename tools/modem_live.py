@@ -2461,6 +2461,10 @@ def parser():
         '--aspect-layout', choices=ASPECT_LAYOUT_CHOICES, default='auto',
         help='picture shape: auto sends every picture in its own (default); a '
              'fixed one boxes the picture into it')
+    send.add_argument('--picture-size', choices=tuple(v8.SIZES), default=None,
+                      help='size of a 4:3 picture as sent (default: '
+                           f'{v8.SIZE}); larger shows finer lines over clean '
+                           'sound, and the receiver finds the size by itself')
     send.add_argument('--profile', choices=(v8.PROFILE,), default=v8.PROFILE,
                       help=argparse.SUPPRESS)
     send.add_argument('--camera', type=int, default=0)
