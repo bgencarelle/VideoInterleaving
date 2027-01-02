@@ -6,11 +6,22 @@
 //! (layout.rs), and all others the picture's bits (grids.rs).
 use std::f64::consts::PI;
 
+#[cfg(not(feature = "fast-30"))]
 pub const PACKET: usize = 3920;
+#[cfg(feature = "fast-30")]
+pub const PACKET: usize = 1470;
 pub const HEAD: usize = 288;
-pub const TAIL_MARK: usize = 3888;
+pub const TAIL_MARK: usize = PACKET - 32;
+#[cfg(not(feature = "fast-30"))]
 pub const SY: usize = 13;
+#[cfg(feature = "fast-30")]
+pub const SY: usize = 4;
+#[cfg(not(feature = "fast-30"))]
 pub const NB: usize = 95;
+#[cfg(feature = "fast-30")]
+pub const NB: usize = 110;
+/// Where the end mark is timed.
+pub const MARK_AT: f64 = (TAIL_MARK + 4) as f64;
 pub const B0: usize = 2;
 pub const N: usize = 256;
 pub const GAP: usize = 16;
@@ -27,7 +38,9 @@ pub const CLEAR: usize = 7;
 /// that MP3, AAC, ChowTape and plain conversion really leave in the values: every part is as full as the line it is meant for allows.
 /// Were each distance half of the one before, a part's room would end where the next begins, and the first ones would stay
 /// half empty however clean the line.
-#[cfg(feature = "lighter-fifth")]
+#[cfg(feature = "fast-30")]
+pub const STRETCH: [usize; GRIDS] = [12, 16, 24, 38, 44, 32, 87, 87, 85, 83, 79, 72, 65, 56];
+#[cfg(all(feature = "lighter-fifth", not(feature = "fast-30")))]
 pub const STRETCH: [usize; GRIDS] = [92, 90, 98, 122, 138, 94, 250, 248, 244, 238, 226, 207, 187, 163];
 #[cfg(not(feature = "lighter-fifth"))]
 pub const STRETCH: [usize; GRIDS] = [92, 90, 98, 122, 166, 94, 250, 244, 240, 234, 222, 203, 183, 159];
@@ -50,7 +63,10 @@ pub const SHOWN: (usize, usize) = (480, 640);
 pub const ALL_STRETCHES: usize = { let (mut n, mut j) = (0, 0); while j < GRIDS { n += STRETCH[j]; j += 1; } n };
 
 /// Turn of every tone cell and the filtered header; made by make_tables.
+#[cfg(not(feature = "fast-30"))]
 static TABLES: &[u8] = include_bytes!("tables.bin");
+#[cfg(feature = "fast-30")]
+static TABLES: &[u8] = include_bytes!("tables30.bin");
 fn floats(from: usize, n: usize) -> Vec<f32> { TABLES[4 * from..4 * (from + n)].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect() }
 
 pub fn header() -> &'static [f32] { static H: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new(); H.get_or_init(|| floats(2 * CELLS, HEAD)) }

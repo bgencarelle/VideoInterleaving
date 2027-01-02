@@ -144,7 +144,7 @@ def export_wav(args):
     rate = int(args.rate or live.P.RATE)
     if not live.P.MIN_PLAYBACK_SPEED <= args.speed <= live.P.MAX_PLAYBACK_SPEED:
         raise ValueError('Playback speed out of range')
-    fps = live.FPS*args.speed
+    fps = encoder.fps*args.speed
     limit = args.frames or (math.ceil(args.seconds*fps) if args.seconds else 0)
     if args.frames and args.seconds:
         limit = min(limit, math.ceil(args.seconds*fps))
@@ -170,7 +170,7 @@ def export_wav(args):
                     value, aspect = encoder.frame_values(frame)
                     wire = encoder.wire_audio([value], [aspect], total+1,
                                               [live._wire_index(total+1)])
-                    samples = live.P.speed_pulse_stream(wire, args.speed, rate=rate)
+                    samples = encoder.pulse_stream(wire, args.speed, rate)
                     count = len(samples)
                     sound = np.zeros(count, np.float32)
                     if soundtrack is not None:

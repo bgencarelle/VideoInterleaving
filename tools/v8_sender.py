@@ -146,7 +146,10 @@ def build(args):
 
     return SimpleNamespace(
         frame_values=frame_values, wire_audio=wire_audio, warmup=warmup,
-        wire=wire, sent_picture=lambda counter: sent.pop(counter, None),
+        wire=wire, frame=sender.frame, fps=P.packet_fps(sender.frame),
+        pulse_stream=lambda audio, speed, rate: P.speed_pulse_stream(
+            audio, speed, rate, sender.frame),
+        sent_picture=lambda counter: sent.pop(counter, None),
         sender=sender, fit_aspect=fit_aspect, tone_controls=tone_controls,
         source_audio_mode=source_audio_mode, audio_gain=audio_gain,
         extra_audio_delay_ms=delay)

@@ -25,9 +25,10 @@ import numpy as np
 from animation_modem import transport3 as PULSE
 from animation_modem.input_kernels import (_magnitude_peak, _magnitude_percentile,
                                            _mono_gain)
-from animation_modem.wire import (EOF_MARKER_LENGTH, EOF_MARKER_OFFSET,
-                                  EOF_SEARCH_FRACTION, PULSE_FRAME, RATE,
-                                  _measure_eof_marker, pulse_frame_profile_hits,
+from animation_modem.wire import (EOF_MARKER_LENGTH, EOF_SEARCH_FRACTION,
+                                  PACKET_RATES, PULSE_FRAME, RATE,
+                                  _measure_eof_marker, eof_marker_offset,
+                                  packet_length, pulse_frame_profile_hits,
                                   pulse_sample_scale_bounds)
 
 GUARD_FRAMES = .25          # header, timing tolerance and block granularity
@@ -39,8 +40,11 @@ RATE_STALE_S = 1.0          # a rate with no event this long reads 0
 _HEADER_OVERLAP = PULSE.SYNC_LEN + 208
 # A forward packet is complete when its end marker is in.  The marker starts
 # EOF_MARKER_OFFSET after the header and the decoder looks for it within
-# _EOF_RADIUS either side of that, all in units of the packet's own scale.
-_EOF_RADIUS = max(12.0, EOF_SEARCH_FRACTION*PULSE_FRAME)
+# _eof_radius either side of that, all in units of the packet's own scale.
+def _eof_radius(frame):
+    return max(12.0, EOF_SEARCH_FRACTION*frame)
+
+
 # A forward header closer than this fraction of a packet after the last one
 # lies inside that packet (see LiveInput._inside_previous_packet).
 _PACKET_SPAN_MARGIN = .9
@@ -53,12 +57,18 @@ _STREAM_GOES_ON = 2.3
 _SAME_SPEED = .1
 # The audio by which a marker anywhere in that search must have arrived: a
 # packet with no marker found by then is handed over all the same.
-_PACKET_DEADLINE = EOF_MARKER_OFFSET + EOF_MARKER_LENGTH + _EOF_RADIUS + 1.0
+def _packet_deadline(frame):
+    return eof_marker_offset(frame) + EOF_MARKER_LENGTH + _eof_radius(frame) + 1.0
+
+
 # Samples (at the packet's scale) kept before a decoded packet's end: the
 # next packet starts there, and its header is re-measured from 8 samples
 # ahead of that. In warbling sound a header can read 2% slower than its packet
 # runs, which puts that end as far into the next packet.
-_FLUSH_LEAD = 16.0 + .02*PULSE_FRAME
+def _flush_lead(frame):
+    return 16.0 + .02*frame
+
+
 # A header this close to where the last packet ended, at this nearly the same
 # scale, continues a steady stream (see LiveInput._mid_packet).
 _STEADY_START = 8.0         # samples at the packet's scale
@@ -189,7 +199,9 @@ class LiveInput:
         self.direction = direction
         self.min_scale, self.max_scale = pulse_sample_scale_bounds(self.rate)
         # Two hits closer than half the shortest accepted frame are the same.
-        self._same_header = PULSE_FRAME*self.min_scale/2
+        self._same_header = min(PACKET_RATES)*self.min_scale/2
+        # Length of a packet of this stream: what the last readable ID said.
+        self.frame = PULSE_FRAME
         # Raw captured-sample scale: capture_rate/(48 kHz x playback speed).
         self.scale = None
         self.total = 0             # samples ever stored (absolute clock)
@@ -229,7 +241,7 @@ class LiveInput:
     # ------------------------------------------------------------ buffer
     def span(self):
         """Samples in one frame at the current speed (slowest speed if unknown)."""
-        return PULSE_FRAME*(self.scale if self.scale else self.max_scale)
+        return self.frame*(self.scale if self.scale else self.max_scale)
 
     def _scaled(self, samples):
         """A nominal (48 kHz, 1x) length at the current frame scale."""
@@ -284,7 +296,7 @@ class LiveInput:
         self._pending += self._count_complete(audio)
         if (self._headers and
                 self.total - self._headers[-1][0] >
-                2*self._scaled(PULSE_FRAME)):
+                2*self._scaled(self.frame)):
             self.scale = None                  # lost the stream: unlock
         cap = self.cap()
         if len(audio) > cap:
@@ -320,7 +332,7 @@ class LiveInput:
             self._whole = start
             self._scan_from = max(self._scan_from,
                                   int(min(self._packet_until, self._mark_end) -
-                                      _FLUSH_LEAD*scale))
+                                      _flush_lead(self.frame)*scale))
 
     def _follow_on(self):
         """Whether the packet now arriving continues a steady stream."""
@@ -331,7 +343,7 @@ class LiveInput:
         end, last_scale = self._last_end
         if (abs(start-end) <= _STEADY_START*scale and
                 abs(scale/last_scale-1) <= _STEADY_SCALE):
-            self._packet_until = start+PULSE_FRAME*scale
+            self._packet_until = start+self.frame*scale
 
     def decoded(self):
         """After a decode drop the packet that was decoded: a packet is its
@@ -344,7 +356,7 @@ class LiveInput:
             return
         audio = self._blocks[-1] if len(self._blocks) == 1 else np.concatenate(self._blocks)
         if self._flush_to is not None:
-            lead = _FLUSH_LEAD*(self.scale if self.scale else 1.0)
+            lead = _flush_lead(self.frame)*(self.scale if self.scale else 1.0)
             cut = int(self._flush_to-lead-(self.total-len(audio)))
             self._flush_to = None
             self._blocks = [audio[max(cut, 0):]]
@@ -375,8 +387,8 @@ class LiveInput:
         its headers to become detectable. Once packets are found,
         _level_from_packet sets the gain instead. A reset keeps the gain: an
         input gap does not change the input level."""
-        frame = int(self._scaled(PULSE_FRAME) if self.scale
-                    else PULSE_FRAME*self.rate/RATE)
+        frame = int(self._scaled(self.frame) if self.scale
+                    else self.frame*self.rate/PACKET_RATES[self.frame])
         if self.total-self._leveled_to < frame or len(audio) < frame:
             return
         self._leveled_to = self.total
@@ -402,9 +414,9 @@ class LiveInput:
         peak = _magnitude_peak(_mono_gain(audio[header_lo:header_hi],
                                           np.float32(1.0)))
         if marker_found:
-            eof_lo = int(np.floor(start+EOF_MARKER_OFFSET*scale))
+            eof_lo = int(np.floor(start+eof_marker_offset(self.frame)*scale))
             eof_hi = min(len(audio),
-                         int(np.ceil(start+PULSE_FRAME*scale))+1)
+                         int(np.ceil(start+self.frame*scale))+1)
             if 0 <= eof_lo < eof_hi:
                 peak = max(peak, _magnitude_peak(_mono_gain(
                     audio[eof_lo:eof_hi], np.float32(1.0))))
@@ -445,13 +457,15 @@ class LiveInput:
                                     float(_HEADER_OVERLAP))
                 if position > self.total-ready_overlap:
                     break
-            elif position+PULSE_FRAME*scale > self.total+1.0:
+            elif (position+packet_length(profile_code, self.frame)*scale >
+                  self.total+1.0):
                 # A reversed header arrives at the packet's trailing edge.
                 # Wait until its complete predicted interval is retained.
                 continue
             if (self._headers and
                     position - self._headers[-1][0] < self._same_header):
                 continue
+            self.frame = packet_length(profile_code, self.frame)
             self._headers.append((position, float(scale), float(confidence),
                                   int(direction)))
             self._profile_headers.append((position, profile_code))
@@ -478,6 +492,7 @@ class LiveInput:
         position, scale, profile_code = found
         if last is not None and position-last[0] < self._same_header:
             return
+        self.frame = packet_length(profile_code, self.frame)
         self._headers.append((position, scale, .9, 1))
         self._profile_headers.append((position, profile_code))
         self._header_walls.append(now)
@@ -494,13 +509,14 @@ class LiveInput:
         while True:
             for hit in pulse_frame_profile_hits(
                     mono[offset:], sample_rate=self.rate,
-                    direction=self.direction):
+                    direction=self.direction, frame=self.frame):
                 position = offset+hit[0]
                 stray = self._is_stray(origin+position, *hit[1:4])
                 if stray or self._inside_previous_packet(origin+position, hit[2], hit[3]):
                     # A reversed header is at the end of its packet.
                     header = position+(16 if hit[3] > 0 else
-                                       PULSE_FRAME-PULSE.SYNC_LEN//2)*hit[1]
+                                       packet_length(hit[4], self.frame) -
+                                       PULSE.SYNC_LEN//2)*hit[1]
                     offset = max(offset+1, int(header)+1)
                     break
                 yield (position, *hit[1:])
@@ -518,8 +534,8 @@ class LiveInput:
         if last_confidence < _CLEAR_HEADER:
             return False
         if direction <= 0:
-            position += PULSE_FRAME*hit_scale      # where its header is
-        return (abs(position-last) < _STREAM_GOES_ON*PULSE_FRAME*scale and
+            position += self.frame*hit_scale      # where its header is
+        return (abs(position-last) < _STREAM_GOES_ON*self.frame*scale and
                 ((direction > 0) != (last_direction > 0) or
                  abs(hit_scale/scale-1) > _SAME_SPEED))
 
@@ -536,7 +552,7 @@ class LiveInput:
         last, scale, last_confidence, last_direction = self._headers[-1]
         if last_direction <= 0:
             return False
-        inside = position-last < PULSE_FRAME*scale*_PACKET_SPAN_MARGIN
+        inside = position-last < self.frame*scale*_PACKET_SPAN_MARGIN
         return inside and confidence < min(last_confidence, _CLEAR_HEADER)
 
     def _count_complete(self, audio):
@@ -556,11 +572,11 @@ class LiveInput:
             found = (start == self._whole or
                      self._marker_in(audio, start-origin, scale))
             if (not found and len(self._awaiting) == 1 and
-                    self.total < start+_PACKET_DEADLINE*scale):
+                    self.total < start+_packet_deadline(self.frame)*scale):
                 break
             self._awaiting.popleft()
             # Only a packet whose own marker was found has a known end.
-            end = start+PULSE_FRAME*scale
+            end = start+self.frame*scale
             self._last_end = (end, scale) if found else None
             # On tape whose speed drifts, the packet can end well before its
             # header's speed says; the next one starts where it really ends.
@@ -571,19 +587,19 @@ class LiveInput:
 
     def _marker_in(self, audio, start, scale):
         """Whether the end marker of the packet at `start` in `audio` is in."""
-        first = start+(EOF_MARKER_OFFSET-_EOF_RADIUS)*scale
+        first = start+(eof_marker_offset(self.frame)-_eof_radius(self.frame))*scale
         # Too early to hold a marker, or the packet's own last samples (by
         # its header's scale) are not all in yet: the marker's final run
         # is counted from its last edge, a few samples before the packet
         # ends, and everything that reads the packet wants the whole of it.
         if (len(audio) < first+EOF_MARKER_LENGTH*scale or
-                len(audio)+1.0 < start+PULSE_FRAME*scale):
+                len(audio)+1.0 < start+self.frame*scale):
             return False
         # Only the stretch the search covers is levelled and examined.
         # From the packet's header on: the mark is judged against it.
         cut = max(0, int(start)-8)
         window = _mono_gain(audio[cut:], np.float32(self.gain))
-        mark = _measure_eof_marker(window, start-cut, scale)
+        mark = _measure_eof_marker(window, start-cut, scale, frame=self.frame)
         if mark is None:
             return False
         self._mark_end = self.total-len(audio)+cut+mark['end']

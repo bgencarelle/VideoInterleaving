@@ -32,6 +32,8 @@ const MOSTLY: f32 = 0.7;
 /// A cell with this much more noise than signal (power) did not arrive: raised from nothing, it says nothing about the
 /// channel, and would spoil what its neighbours say.
 const GONE: f32 = 2.0;
+/// Fewer blocks than this that can be heard are not enough to go by.
+const FEWEST: usize = if SY > 8 { 5 } else { 2 };
 struct Guess { good: f32, start: f64, scale: f64, warp: [f32; SY], trust: [f32; SY], energy: [f32; SY] }
 /// What is known of the channel: per tone, per block, and the timing curve.
 #[derive(Clone)]
@@ -122,7 +124,7 @@ impl Rx {
     /// Read all 13 blocks along the timing curve and take them to tones.
     fn read(&mut self, p0: f64, sc: f64, warp: &[f32; SY]) {
         // smooth curve through the block centres, zero at both ends of the packet
-        const K: usize = SY + 2; let mut kx = [0f64; K]; let mut ky = [0f64; K]; kx[0] = 16.0; kx[K - 1] = 3892.0;
+        const K: usize = SY + 2; let mut kx = [0f64; K]; let mut ky = [0f64; K]; kx[0] = 16.0; kx[K - 1] = MARK_AT;
         for s in 0..SY { kx[s + 1] = (288 + s * 272 + 16 + 128) as f64; ky[s + 1] = warp[s] as f64; }
         // a start or a speed that was a little off is a line, and goes on to the packet's ends
         if let Some((mean, slope)) = line(warp) { for i in [0, K - 1] { ky[i] = mean + slope * (kx[i] - centre(SY / 2)); } }
@@ -170,7 +172,7 @@ impl Rx {
         self.read(p0, sc, &warp);
         let mut en = [0f32; SY]; for s in 0..SY { for b in 0..NB { let k = s * NB + b; en[s] += self.zr[k] * self.zr[k] + self.zi[k] * self.zi[k]; } en[s] /= NB as f32; }
         let me = median(&en); let mut tr = [0f32; SY]; for s in 0..SY { tr[s] = if en[s] > 0.3 * me { 1.0 } else { 0.0 }; }
-        if tr.iter().sum::<f32>() < 5.0 { return None; }
+        if tr.iter().sum::<f32>() < FEWEST as f32 { return None; }
         let mut best = (f32::MIN, [0f32; SY]); let f = |b: usize| (b + B0) as f32 / N as f32;
         for dir in 0..2 {
             let mut o = [0f32; SY]; let (mut p, mut ve, mut tot) = (0f32, 0f32, 0f32);
@@ -224,7 +226,7 @@ impl Rx {
                     for s in 0..SY { turn(d[s], &mut c, &mut q);
                         let mut w = 1e-20f32; for &b in &self.pilot[s] { let (r, i) = self.even(s, b, &c, &q, &hr, &hi, g[s]); let p = hr[b] * hr[b] + hi[b] * hi[b]; e[s] += p * ((r - self.pv) * (r - self.pv) + i * i); w += 2.0 * p; } e[s] /= w; }      // by strength: a tone that is missing says nothing about the block
                     let md = median(&e).max(0.002); for s in 0..SY { tr[s] = if en[s] > 0.3 * me && e[s] < (12.0 * md).max(0.1) { 1.0 / (1.0 + e[s] / md) } else { 0.0 }; }
-                    if tr.iter().filter(|&&t| t > 0.02).count() < 5 { return None; } } }
+                    if tr.iter().filter(|&&t| t > 0.02).count() < FEWEST { return None; } } }
             if ps + 1 < self.passes { for s in 0..SY { warp[s] -= d[s]; } } }
         // noise per tone as it arrived, spread smoothly from the pilots, and per block; evening a weak tone out raises it
         // (`cliff`: where the level changes steeply between two pilots, it is less clear between them)
@@ -320,7 +322,7 @@ impl Rx {
         for (i, m) in first.iter().copied().chain(more).enumerate() {
             if i >= known && best.as_ref().map_or(false, |b| b.good > ENOUGH) { return; }
             let q = scale * m; let p = start + 16.0 * (scale - q); self.load(a, p, q, up); let c = (1.0 - 1.0 / m) as f32; let mut warp = [0f32; SY];
-            for s in 0..SY { let u = ((288 + s * 272 + 144) as f32 - 1954.0) / 1938.0; warp[s] = c * 969.0 * (u * u - 1.0); }      // the speed at the header, changing evenly to twice as far off at the end
+            for s in 0..SY { let u = ((288 + s * 272 + 144) as f32 - (MARK_AT as f32 + 16.0) / 2.0) / ((MARK_AT as f32 - 16.0) / 2.0); warp[s] = c * ((MARK_AT as f32 - 16.0) / 4.0) * (u * u - 1.0); }      // the speed at the header, changing evenly to twice as far off at the end
             if let Some(t) = self.track(p, q, warp) { if best.as_ref().map_or(true, |b| t.0 > b.good) { *best = Some(Guess { good: t.0, start: p, scale: q, warp: t.1, trust: t.2, energy: t.3 }); } if t.0 > SURE { return; } }
         }
     }
@@ -382,7 +384,7 @@ fn end_marks(a: &[f64], p0: f64, sc: f64, up: f64) -> Vec<f64> {
 }
 /// Other places near a header where the same header word is, at up to 9% another speed: the clearest three.
 fn copies(a: &[f64], p0: f64, sc: f64, up: f64) -> Vec<(f64, f64)> {
-    const EACH: usize = 4; let from = -600isize; let to = 2800isize; let n = ((to - from) as usize) / EACH; let mut all: Vec<(f64, f64, f64)> = vec![]; let h = header(); let points = HEAD / EACH;
+    const EACH: usize = 4; let from = -600isize; let to = TAIL_MARK as isize - 1088; let n = ((to - from) as usize) / EACH; let mut all: Vec<(f64, f64, f64)> = vec![]; let h = header(); let points = HEAD / EACH;
     let y: Vec<f32> = (0..n + points * 2).map(|i| { let p = p0 + (from + (i * EACH) as isize) as f64 * sc; (0..4).map(|k| at(a, p + (k as f64 - 1.5) * sc)).sum::<f64>() as f32 * up as f32 / 4.0 }).collect();
     for way in -6..=6 { let m = 1.0 + 0.015 * way as f64; let long = ((HEAD as f64 * m) as usize / EACH).min(points * 2 - 2); let t: Vec<f32> = (0..long).map(|i| { let p = (i * EACH) as f64 / m; let k = (p as usize).min(HEAD - 4); (0..4).map(|j| h[k + j]).sum::<f32>() / 4.0 }).collect(); let e = t.iter().map(|x| x * x).sum::<f32>().sqrt();
         let c: Vec<f32> = (0..n).map(|i| t.iter().zip(&y[i..]).map(|(x, y)| x * y).sum::<f32>() / e).collect();
@@ -408,7 +410,7 @@ fn straight(x: &mut [f32; SY], sure: &[f32; SY], slope: bool) {
 /// A curve over the blocks, each point as sure as `sure` says: what a smooth curve does not explain is kept only
 /// as far as it is more than the points' own noise.
 fn steady(x: &mut [f32; SY], sure: &[f32; SY]) {
-    const P: usize = 4; const DOUBT: f64 = 1.5; let base = |s: usize| { let t = (s as f64 - 6.0) / 6.0; [1.0, t, 1.5 * t * t - 0.5, 2.5 * t * t * t - 1.5 * t] };
+    const P: usize = if SY > 4 { 4 } else { 2 }; const DOUBT: f64 = 1.5; let base = |s: usize| { let half = (SY - 1) as f64 / 2.0; let t = (s as f64 - half) / half; [1.0, t, 1.5 * t * t - 0.5, 2.5 * t * t * t - 1.5 * t] };
     let mut m = [[0f64; P + 1]; P]; for s in 0..SY { let b = base(s); let w = sure[s] as f64; for i in 0..P { for j in 0..P { m[i][j] += w * b[i] * b[j]; } m[i][P] += w * b[i] * x[s] as f64; } }
     for i in 0..P { m[i][i] += 1e-6 * (m[0][0] + 1e-9); } for i in 0..P { let d = m[i][i]; for j in i..=P { m[i][j] /= d; } for k in 0..P { if k != i { let f = m[k][i]; for j in i..=P { m[k][j] -= f * m[i][j]; } } } }
     let fit: [f64; SY] = std::array::from_fn(|s| { let b = base(s); (0..P).map(|i| m[i][P] * b[i]).sum() }); let left = (0..SY).map(|s| sure[s] as f64 * (x[s] as f64 - fit[s]).powi(2)).sum::<f64>(); let all = sure.iter().map(|&w| w as f64).sum::<f64>();

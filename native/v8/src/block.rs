@@ -1,5 +1,12 @@
 //! Error correction in blocks of 39 bits, so one step works on many bits at once.
-pub const Z: usize = 39; const ZP: usize = 48;
+#[cfg(not(feature = "fast-30"))]
+pub const Z: usize = 39;
+#[cfg(not(feature = "fast-30"))]
+const ZP: usize = 48;
+#[cfg(feature = "fast-30")]
+pub const Z: usize = 13;      // a shorter packet: as many columns as the long one
+#[cfg(feature = "fast-30")]
+const ZP: usize = 16;
 /// Certainties are whole numbers, this many to one: twice as many of them fit in a step as of others.
 const UNIT: f32 = 128.0;
 /// most columns a code may have

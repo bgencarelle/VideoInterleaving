@@ -16,7 +16,8 @@ import threading
 
 import numpy as np
 
-from animation_modem.transport3 import V8_MODE  # noqa: F401  (part of this API)
+from animation_modem.transport3 import V8_FAST_MODE, V8_MODE
+from animation_modem.wire import FAST_FRAME, PULSE_FRAME
 
 PROFILE = 'v8-mono'
 FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
@@ -24,10 +25,14 @@ FOLDER = Path(__file__).resolve().parents[1]/'native'/'v8'
 _STUDY = os.environ.get('V8_PLACEMENT', '')
 _RESOLUTION = os.environ.get('V8_RESOLUTION', '')
 # Larger pictures in the same packet, and the library version of each.
-RESOLUTIONS = {'weighted-320': 23, 'weighted-480': 24, 'weighted-640': 25}
+RESOLUTIONS = {'weighted-320': 23, 'weighted-480': 24, 'weighted-640': 25,
+               'fast-30': 26}
 # The same by the size of a 4:3 picture, as people choose it.
 SIZES = {'240x180': '', '320x240': 'weighted-320', '480x360': 'weighted-480',
-         '640x480': 'weighted-640'}
+         '640x480': 'weighted-640', '320x240-30fps': 'fast-30'}
+# Samples in a packet, where it is not the usual one; and the IDs headers have.
+FRAMES = {'320x240-30fps': FAST_FRAME}
+MODES = {PULSE_FRAME: V8_MODE, FAST_FRAME: V8_FAST_MODE}
 if _STUDY not in ('', 'shuffle', 'spread', 'high', 'low', 'split', 'deep', 'stair',
                   'light-whole', 'light-split', 'light-deep', 'light-stair'):
     raise ValueError(f'Unknown V8_PLACEMENT study {_STUDY!r}')
@@ -275,8 +280,11 @@ class Source:
 class Sender:
     """Pictures in, packets out. Not for two threads at once."""
 
+    _sender = None
+
     def __init__(self, size=None):
         self.size = size or SIZE
+        self.frame = FRAMES.get(self.size, PACKET)
         self._lib = library(size=self.size)
         self._sender = self._lib.v8_sender_new()
         self.info = {}
@@ -321,7 +329,7 @@ class Sender:
             raise ValueError('the picture was made ready for another aspect')
         if source._lib is not self._lib:
             raise ValueError('the picture was made ready for another size')
-        audio, took = np.empty(PACKET, np.float32), np.zeros(1, np.float32)
+        audio, took = np.empty(self.frame, np.float32), np.zeros(1, np.float32)
         if self._lib.v8_send(self._sender, source._source, _address(meta),
                              _address(audio), _address(took)):
             self._fail()
@@ -401,23 +409,25 @@ class Receiver:
 
 
 class AnyReceiver:
-    """A Receiver for every picture size that is built here. A packet says by
-    its check which size it is. Builds nothing.
+    """A Receiver for every picture size that is built here and has packets of
+    ``frame`` samples. A packet says by its check which size it is. Builds nothing.
 
     Until a packet was read every size is tried. From then on a packet that is
     not of the last size is tried as one other, in turn: on a bad line a missed
     packet costs two tries and not four, and when the sender changes its size
     at most two pictures are missed."""
 
-    def __init__(self, looks=3):
+    def __init__(self, looks=3, frame=PULSE_FRAME):
         self._receivers, reason = [], None
         for size in sorted(SIZES, key=lambda size: size != SIZE):
+            if FRAMES.get(size, PACKET) != frame:
+                continue
             try:
                 self._receivers.append(Receiver(looks, size, may_build=False))
             except (V8Unavailable, OSError) as exc:
                 reason = reason or exc
         if not self._receivers:
-            raise reason
+            raise reason or V8Unavailable('No V8 library for these packets is built here')
         self._known = False
         self.info = {}
 

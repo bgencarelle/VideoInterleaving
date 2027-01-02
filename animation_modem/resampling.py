@@ -132,15 +132,15 @@ def speed_length(samples, rate, speed=1.0, reference=REFERENCE_RATE):
 
 @lru_cache(maxsize=32)
 def _speed_filter(up, down, dtype):
-    """resample_poly's own default filter for (up, down), designed once.
+    """The filter for (up, down), designed once.
 
-    Passing it back as `window` gives bit-identical output: resample_poly
-    copies it, scales it by `up` and pads it exactly as it does the filter it
-    would otherwise design -- a 20*max(up, down)+1-tap firwin on every packet.
+    Three times as long as resample_poly's own, which begins to fall well below
+    the highest tones between 44.1 and 48 kHz and lets their images through: of
+    V8's 14 parts only 9 to 13 arrived on a clean line, with this one all do.
     """
     max_rate = max(up, down)
-    window = np.asarray(firwin(20*max_rate + 1, 1./max_rate,
-                               window=('kaiser', 5.0)), dtype=np.dtype(dtype))
+    window = np.asarray(firwin(64*max_rate + 1, 1./max_rate,
+                               window=('kaiser', 12.0)), dtype=np.dtype(dtype))
     window.setflags(write=False)
     return window
 

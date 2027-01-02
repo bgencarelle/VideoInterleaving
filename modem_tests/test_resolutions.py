@@ -1,5 +1,6 @@
 """The larger picture sizes (V8_RESOLUTION): each is a format of its own, in a
 packet as long as the others. A process can hold one size, so each has its own."""
+import json
 import os
 import subprocess
 import sys
@@ -135,7 +136,7 @@ class ResolutionTests(unittest.TestCase):
                 self.assertEqual((receiver.size, picture.shapes[0]),
                                  (size, v8.full_size(1, size)))
         receiver = v8.AnyReceiver()             # and a sender that changes its size
-        for sound, size in zip(sounds*2, [*v8.SIZES]*2):
+        for sound, size in zip(sounds*2, [*v8.SIZES][:len(sounds)]*2):
             got = [receiver.picture(sound, 200, 1.) for _ in range(4)]
             self.assertLessEqual(sum(p is None for p in got), 2, size)
             self.assertIsNotNone(got[-1], size)
@@ -152,6 +153,55 @@ class ResolutionTests(unittest.TestCase):
             sender.send(v8.Source(chart(), 1, size='240x180'), v8.pack_details(1, 3))
         with self.assertRaises(ValueError):
             v8.Sender('800x600')
+
+    def test_the_short_packets_arrive_whole_at_every_usual_rate(self):
+        """Through the sender's WAV export and the live receiver: 30 pictures a
+        second, found by their own ID, and a stream that changes its kind."""
+        from scipy.io import wavfile
+        from animation_modem import wire
+        self.assertEqual(wire.packet_fps(v8.Sender('320x240-30fps').frame), 30)
+        for rate in (44100, 48000, 96000):
+            with self.subTest(rate=rate):
+                wav = self.folder/f'fast{rate}.wav'
+                self._export(wav, '320x240-30fps', rate)
+                _, sound = wavfile.read(wav)
+                self.assertEqual(len(sound), 12*rate//30)
+                got = self._received(wav)
+                self.assertEqual([shape for shape, _ in got], [(320, 240)]*12)
+                self.assertGreaterEqual(min(parts for _, parts in got), 13)
+        sounds = []
+        for size in ('240x180', '320x240-30fps', '480x360'):
+            self._export(self.folder/'one.wav', size, 48000)
+            sounds.append(wavfile.read(self.folder/'one.wav')[1])
+        wavfile.write(self.folder/'all.wav', 48000, np.concatenate(sounds))
+        got = self._received(self.folder/'all.wav')
+        for size in ((240, 180), (320, 240), (480, 360)):     # the test picture is upright
+            self.assertGreaterEqual(sum(shape == size for shape, _ in got), 9, size)
+
+    def _export(self, path, size, rate):
+        done = start('', 'tools/modem_live.py', 'send', '--source', 'test',
+                     '--picture-size', size, '--frames', '12', '--rate', str(rate),
+                     '--write', str(path), '--no-log')
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+
+    def _received(self, path):
+        """(rows and columns, parts) of every picture the live receiver shows."""
+        done = start('', '-c', """if True:
+            import contextlib, io, json, sys
+            from tools import modem_live, v8_receiver
+            seen, decode = [], v8_receiver.V8PacketReader.decode
+            def keep(self, *args):
+                results, info = decode(self, *args)
+                seen.extend((r.diag['display_grids'][0], r.diag['parts'])
+                            for r in results if r.diag.get('displayable'))
+                return results, info
+            v8_receiver.V8PacketReader.decode = keep
+            with contextlib.redirect_stdout(io.StringIO()):
+                modem_live.run_receive(modem_live.parser().parse_args(
+                    ['receive', '--headless', '--read', sys.argv[1]]))
+            print(json.dumps(seen))""", str(path))
+        self.assertEqual(done.returncode, 0, done.stderr[-2000:])
+        return [(tuple(shape), parts) for shape, parts in json.loads(done.stdout)]
 
     def test_an_unknown_size_is_refused(self):
         done = start('weighted-123', '-c', 'import animation_modem.v8')

@@ -450,12 +450,17 @@ def run(args):
     np.savez_compressed(out/f'part{args.part}.npz', **results)
 
 
+def _rate():
+    """Pictures a second of the format that is tested."""
+    return '30' if os.environ.get('V8_RESOLUTION') == 'fast-30' else '600/49'
+
+
 def _film(source, path):
     order = [*range(COUNT-SIDE, COUNT), *range(COUNT), *range(SIDE)]
     height, width = source.shape[1:3]
     subprocess.run(
         ['ffmpeg', '-y', '-v', 'error', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s',
-         f'{width}x{height}', '-r', '600/49', '-i', '-', '-c:v', 'ffv1',
+         f'{width}x{height}', '-r', _rate(), '-i', '-', '-c:v', 'ffv1',
          '-pix_fmt', 'gbrp', str(path)], check=True,
         input=b''.join(source[i].tobytes() for i in order))
 
@@ -673,7 +678,8 @@ def main(argv=None):
     p.add_argument('--out', required=True)
     p.add_argument('--tree', help='another checkout to test')
     p.add_argument('--resolution', metavar='NAME',
-                   help='V8 picture size: weighted-320, weighted-480 or weighted-640')
+                   help='V8 picture size: weighted-320, weighted-480, weighted-640 or '
+                        'fast-30 (320 x 240 at 30 a second)')
     p.add_argument('--only', default='', help='only damage with this in its name')
     p.add_argument('--video', action='append',
                    help='take the pictures from this video (repeat for more)')

@@ -126,6 +126,8 @@ FIELD_HELP = {
                      'device, or none.'),
     'picture_size': ('Picture size at 4:3. Larger shows finer lines and letters over '
                      'clean sound; after tape or MP3 all sizes look alike. '
+                     '30 fps moves smoothly but is softer, much softer after '
+                     'tape; set both devices to 44.1 or 48 kHz. '
                      'The receiver finds the size by itself.'),
     'aspect_layout': ('Auto sends every picture in its own shape. A fixed '
                       'shape boxes the picture into it. The receiver follows '
@@ -164,7 +166,8 @@ LIVE_GROUPS = (('Tone', LIVE_FIELDS),)
 # animation_modem/v8.py SIZES
 PICTURE_SIZE_CHOICES = (
     ('240 × 180 · standard', '240x180'), ('320 × 240', '320x240'),
-    ('480 × 360', '480x360'), ('640 × 480 · finest lines', '640x480'))
+    ('480 × 360', '480x360'), ('640 × 480 · finest lines', '640x480'),
+    ('320 × 240 · 30 fps', '320x240-30fps'))
 
 
 VIDEO_FILE_GLOB = '*.mp4 *.m4v *.mov *.mkv *.webm *.avi *.mpeg *.mpg *.wmv *.ts'

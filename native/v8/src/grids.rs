@@ -21,11 +21,11 @@ pub const REACH: [f32; GRIDS] = { let mut r = [1e9; GRIDS]; let mut j = 1; while
 /// Values in the lower tones whose bit of a fine part says once more a bit of the first part that sits in the upper ones.
 /// Where the upper tones are missing, the rest is often clear enough to read it. Where all is noisy it says nothing and
 /// changes nothing, but then nobody could have read that fine part either.
-const GUARDS: usize = 500;
+const GUARDS: usize = 500 * ALL / 2262;
 /// in tones below this one (10.5 kHz)
 const LOW: usize = 54;
 /// of so many bits in the highest tones, some are said again
-const REPEAT: usize = 900;
+const REPEAT: usize = 900 * ALL / 2262;
 /// the part they are taken from
 const GUARDED: usize = 5;
 fn guard() -> &'static [bool] {

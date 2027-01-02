@@ -27,8 +27,10 @@ use std::{panic::catch_unwind, panic::AssertUnwindSafe, slice::{from_raw_parts, 
 
 #[cfg(not(any(feature = "weighted-320", feature = "weighted-480", feature = "weighted-640")))]
 pub const VERSION: u32 = 22;
-#[cfg(feature = "weighted-320")]
+#[cfg(all(feature = "weighted-320", not(feature = "fast-30")))]
 pub const VERSION: u32 = 23;
+#[cfg(feature = "fast-30")]
+pub const VERSION: u32 = 26;
 #[cfg(feature = "weighted-480")]
 pub const VERSION: u32 = 24;
 #[cfg(feature = "weighted-640")]

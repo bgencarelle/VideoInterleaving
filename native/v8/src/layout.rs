@@ -5,7 +5,10 @@ use crate::format::*;
 const CODED: usize = 3 * (8 * META + 16 + 6);
 pub const DETAIL_CELLS: usize = CODED / 2;
 /// two in every cell that is not a pilot; those of the details come last
+#[cfg(not(feature = "fast-30"))]
 pub const ALL: usize = 2262;
+#[cfg(feature = "fast-30")]
+pub const ALL: usize = 810;
 pub const FREE: usize = ALL - CODED;
 pub struct Layout {
     pub details: Vec<u32>,           // cells of the details
@@ -15,7 +18,7 @@ pub struct Layout {
 impl Layout {
     pub fn new(f: &Format) -> Layout {
         // One in every tone and spread over the blocks: any band, and any stretch of time, may go missing.
-        let mut details: Vec<u32> = (1..NB - 1).map(|b| (0..SY).map(|i| ((5 * b + i) % SY * NB + b) as u32).find(|&k| !f.pilot[k as usize]).unwrap()).collect(); details.sort_unstable(); assert!(details.len() == DETAIL_CELLS);
+        let mut details: Vec<u32> = (0..DETAIL_CELLS).map(|i| 1 + i * (NB - 2) / DETAIL_CELLS).map(|b| (0..SY).map(|i| ((5 * b + i) % SY * NB + b) as u32).find(|&k| !f.pilot[k as usize]).unwrap()).collect(); details.sort_unstable(); assert!(details.len() == DETAIL_CELLS);
         let tone = |k: &u32| *k as usize % NB;
         let places: Vec<u32> = { let free: Vec<u32> = f.data.iter().copied().filter(|k| details.binary_search(k).is_err()).collect(); details.sort_unstable_by_key(tone); free.iter().chain(&details).flat_map(|&k| [2 * k, 2 * k + 1]).collect() }; assert!(places.len() == ALL);
         details.sort_unstable(); Layout { details, places }

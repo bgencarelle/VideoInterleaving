@@ -2,8 +2,10 @@
 pub const STATES: usize = 64;
 const TAPS: [u32; 3] = [0o133, 0o165, 0o171];
 // A different seed rejects the other picture coder's metadata before restore.
-#[cfg(feature = "weighted-320")]
+#[cfg(all(feature = "weighted-320", not(feature = "fast-30")))]
 const CRC_SEED: u16 = 0xe2f0;
+#[cfg(feature = "fast-30")]
+const CRC_SEED: u16 = 0x1d96;
 #[cfg(feature = "weighted-480")]
 const CRC_SEED: u16 = 0x4b87;
 #[cfg(feature = "weighted-640")]

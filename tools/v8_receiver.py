@@ -21,20 +21,19 @@ class HeaderlessFinder:
     LOUDER = 4.0                 # so much louder than at the last look: look now
 
     def __init__(self):
-        self._receiver = None
-        self._broken = False
+        self._receivers = {}     # by packet length
         self._heard = 0          # sample at which any input last had a header
 
     def heard(self, source, position, profile_code):
         self._heard = max(self._heard, position)
 
-    def _open(self):
-        if self._receiver is None and not self._broken:
+    def _open(self, frame):
+        if frame not in self._receivers:
             try:
-                self._receiver = v8.AnyReceiver()
+                self._receivers[frame] = v8.AnyReceiver(frame=frame)
             except (v8.V8Unavailable, OSError):
-                self._broken = True
-        return not self._broken
+                self._receivers[frame] = None
+        return self._receivers[frame]
 
     @staticmethod
     def _quietest(audio, parts=8):
@@ -45,12 +44,15 @@ class HeaderlessFinder:
 
     def seek(self, source, audio, last, scanned):
         """-> (absolute start, scale, profile code) or None."""
-        nominal = source.rate/P.RATE
+        # On an input where nothing was heard yet only the usual packets are
+        # looked for; the short ones once one of them was heard.
+        frame = source.frame
+        nominal = source.rate/P.PACKET_RATES[frame]
         code = source._profile_headers[-1][1] if last is not None else None
-        locked = (last is not None and last[3] > 0 and code == v8.V8_MODE and
-                  source.total-last[0] < 8*P.PULSE_FRAME*last[1])
+        locked = (last is not None and last[3] > 0 and code in v8.MODES.values() and
+                  source.total-last[0] < 8*frame*last[1])
         if locked:
-            packet = P.PULSE_FRAME*last[1]
+            packet = frame*last[1]
             due = last[0]+packet
             if (scanned < due+.12*packet or
                     source.total < due+self.MISSED*packet or
@@ -58,7 +60,7 @@ class HeaderlessFinder:
                 return None
             scale, begin = last[1], due-.04*packet
         else:
-            packet = P.PULSE_FRAME*nominal
+            packet = frame*nominal
             rate, since = source.rate, source.total-max(self._heard, source._sought)
             if len(audio) < self.LONG*packet or since < packet:
                 return None
@@ -73,19 +75,20 @@ class HeaderlessFinder:
             scale, begin = nominal, source.total-self.LONG*packet
             source._sought_level = level
         source._sought = source.total
-        if not self._open():
+        receiver = self._open(frame)
+        if receiver is None:
             return None
         origin = source.total-len(audio)
         cut = max(int(begin)-origin, 0)
         mono = np.asarray(audio[cut:], np.float64)
         if mono.ndim == 2:
             mono = mono.mean(axis=1)
-        found = self._receiver.find(mono, scale)
+        found = receiver.find(mono, scale)
         if found is None:
             return None
         position = origin+cut+found[0]
         self._heard = max(self._heard, position)
-        return max(position, 0.0), found[1], v8.V8_MODE
+        return max(position, 0.0), found[1], v8.MODES[frame]
 
 
 class V8PacketReader:
@@ -94,7 +97,7 @@ class V8PacketReader:
     status_mode = v8.V8_MODE
 
     def __init__(self):
-        self._receiver = None
+        self._receivers = {}         # by packet length
         self.problem = None          # why V8 cannot be read on this machine
         self.reset()
 
@@ -116,65 +119,68 @@ class V8PacketReader:
             self._frames, P.LOOP_NO_CLOCK if self._phase is None else self._phase))
         return self.loop
 
-    def _open(self):
-        if self._receiver is None and self.problem is None:
+    def _open(self, frame=P.PULSE_FRAME):
+        if frame not in self._receivers:
+            self._receivers[frame] = None
             try:
-                self._receiver = v8.AnyReceiver()
+                self._receivers[frame] = v8.AnyReceiver(frame=frame)
             except (v8.V8Unavailable, OSError) as exc:
                 self.problem = str(exc)
                 print({'status': 'v8_unavailable', 'reason': self.problem}, flush=True)
-        return self._receiver is not None
+        return self._receivers[frame]
 
     @staticmethod
-    def _reversed(audio, start, scale):
+    def _reversed(audio, start, scale, frame=P.PULSE_FRAME):
         """A packet played backwards, turned round: (samples, its start)."""
-        region = P.reverse_packet_region(audio, start, scale)
+        region = P.reverse_packet_region(audio, start, scale, frame=frame)
         if region is None:
             return None
         samples, origin = region
-        return samples, len(samples)+origin-(start+P.PULSE_FRAME*scale)
+        return samples, len(samples)+origin-(start+frame*scale)
 
-    def is_packet(self, audio, start, scale, direction):
+    def is_packet(self, audio, start, scale, direction, frame=P.PULSE_FRAME):
         """Does a V8 packet that can be read begin at this header hit?"""
-        found = (audio, start) if direction > 0 else self._reversed(audio, start, scale)
-        return (found is not None and self._open() and
-                self._receiver.is_packet(*found, scale))
+        found = ((audio, start) if direction > 0 else
+                 self._reversed(audio, start, scale, frame))
+        receiver = self._open(frame) if found is not None else None
+        return receiver is not None and receiver.is_packet(*found, scale)
 
-    def decode(self, audio, hits, chosen, sample_rate):
+    def decode(self, audio, hits, chosen, sample_rate, frame=P.PULSE_FRAME):
         """``hits``/``chosen``: LiveInput.pulse_hits tuples. -> results, info
         (a list of wire.Result, a dict of facts for the display); no results when
-        no packet is complete yet."""
+        no packet is complete yet. ``frame``: nominal samples in a packet."""
         start, scale, confidence, direction = chosen
         info = {'frames': 0, 'pulse_frames': 0, 'recovered': False,
                 'playback_direction': direction}
         if direction < 0:
-            found = self._reversed(audio, start, scale)
+            found = self._reversed(audio, start, scale, frame)
             if found is None:
                 return [], {**info, 'reverse_rejected': 'incomplete_candidate'}
             samples, start = found
         else:
             complete = [hit for hit in hits if hit[3] > 0 and
-                        hit[0]+P.PULSE_FRAME*hit[1] <= len(audio)+1.0]
+                        hit[0]+frame*hit[1] <= len(audio)+1.0]
             if not complete:
                 return [], info
             start, scale, confidence, _ = max(complete, key=lambda hit: hit[0])
             samples = audio
-        self._open()
-        if self.problem is not None:
+        receiver = self._open(frame)
+        if receiver is None:
             return [P.Result(0, 'lost', np.empty(0, np.float32), {
                 'coded_status_mode': self.status_mode, 'displayable': False,
                 'wire_profile': v8.PROFILE, 'v8_unavailable': self.problem})], info
         began = time.perf_counter()
-        picture = self._receiver.picture(samples, start, scale)
+        picture = receiver.picture(samples, start, scale)
         elapsed = (time.perf_counter()-began)*1000
-        found = self._receiver.info
+        found = receiver.info
         diag = {
             'coded_status_mode': self.status_mode, 'wire_profile': v8.PROFILE,
             'pulse_confidence': float(confidence),
             'pulse_scale': float(scale), 'frame_scale': found['scale'],
             'frame_start': found['start'],
             'playback_direction': direction,
-            'playback_speed': float(sample_rate/(P.RATE*max(found['scale'], 1e-9))),
+            'playback_speed': float(
+                sample_rate/(P.PACKET_RATES[frame]*max(found['scale'], 1e-9))),
             'timing_delta_ppm': float((found['scale']/scale-1)*1e6),
             # The channel search saw this packet's end mark before it came here.
             'eof_marker': {'confirmed_by': 'status probe'},

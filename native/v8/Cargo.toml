@@ -20,6 +20,8 @@ placement-study = []
 lighter-fifth = ["placement-study"]
 # Larger pictures in the same packet; each size is a format of its own.
 weighted-320 = ["lighter-fifth"]
+# Trial: 320 x 240 at exactly 30 pictures a second, 1,470 samples at 44.1 kHz.
+fast-30 = ["weighted-320"]
 weighted-480 = ["lighter-fifth"]
 weighted-640 = ["lighter-fifth"]
 default = ["lighter-fifth"]

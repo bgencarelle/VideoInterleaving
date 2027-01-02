@@ -11,7 +11,7 @@ const LOUD: f32 = 0.26;
 /// Peaks above this would clip somewhere on the way.
 const PEAK: f32 = 0.89;
 /// Tones right above the picture's, which nobody reads: what goes into them only lowers peaks.
-const SPARE: std::ops::Range<usize> = 97..101;
+const SPARE: std::ops::Range<usize> = NB + 2..NB + 6;
 /// Peaks may be so much higher than the loudest a packet at full level can have; the packet is then turned down.
 const QUIETER: f32 = 1.06;
 /// Take single peaks down with the spare tones, instead of turning the whole packet down. The picture's own tones
@@ -35,7 +35,10 @@ fn soften(body: &mut [f32]) {
         body[at - JOIN / 2..at + JOIN / 2].copy_from_slice(&x); }
 }
 /// Nothing is sent above this (Hz): AAC spends bits on whatever there is up to 20 kHz and more, and has fewer left for the tones.
+#[cfg(not(feature = "fast-30"))]
 const TOP: f64 = 19000.0;
+#[cfg(feature = "fast-30")]
+const TOP: f64 = 21900.0;     // of 48: 20.1 kHz at 44.1
 const TAPS: usize = 129;
 /// Each brings all but 1.6% of what is missing back.
 const ROUNDS: usize = 4;

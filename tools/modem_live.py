@@ -635,7 +635,9 @@ def _run_send_session(args):
                                       if args.source == 'camera' else
                                       (60 if args.screen_backend == 'ffmpeg' and
                                        sys.platform == 'darwin' else FPS))
-    wire_fps = FPS*args.speed
+    wire_fps = encoder.fps*args.speed
+    if not args.capture_fps:
+        capture_hz = max(capture_hz, encoder.fps)
     raw_grab = None
     playback = None
     grab = None
@@ -690,7 +692,7 @@ def _run_send_session(args):
         info = getattr(getattr(encoder, 'sender', None), 'info', None)
         if info:
             LOAD.took('encode', info['ms']/1000)
-        output = P.speed_pulse_stream(audio, args.speed, rate=output_rate)
+        output = encoder.pulse_stream(audio, args.speed, output_rate)
         stats = {'frames_encoded': len(frames)}
         if args.log and not args.no_log:
             for name, sound in (('encoded', audio), ('emitted', output)):
@@ -867,9 +869,9 @@ def _run_send_session(args):
                 raise ValueError(
                     f'--speed must be between {P.MIN_PLAYBACK_SPEED:g} and '
                     f'{P.MAX_PLAYBACK_SPEED:g} (higher speeds may lose high-frequency detail)')
-            first_packet_samples = len(P.speed_pulse_stream(
-                np.zeros(P.PULSE_FRAME, dtype=np.float32), args.speed,
-                rate=output_rate))
+            first_packet_samples = len(encoder.pulse_stream(
+                np.zeros(encoder.frame, dtype=np.float32), args.speed,
+                output_rate))
             # Keep exactly one emitted packet as startup/queue headroom at the
             # actual DAC rate and speed. Packet duration shrinks at fast speed.
             startup_buffer_seconds = first_packet_samples/output_rate
@@ -1181,12 +1183,13 @@ def capture_rate_for(device_info):
     return min(rate, MAX_CAPTURE_RATE)
 
 
-def _picture_packet(hits, length, start, scale, direction):
+def _picture_packet(hits, length, start, scale, direction,
+                    frame=P.PULSE_FRAME):
     """(start, scale) of the packet a forward decode reads: the last one that
     is whole. The newest header may belong to one that is still arriving."""
     if direction > 0:
         for hit in reversed(hits):
-            if hit[3] > 0 and hit[0]+P.PULSE_FRAME*hit[1] <= length+1.0:
+            if hit[3] > 0 and hit[0]+frame*hit[1] <= length+1.0:
                 return hit[0], hit[1]
     return start, scale
 
@@ -1223,7 +1226,8 @@ class _ChannelProbe:
             return False
         if self._v8 is None:
             self._v8 = v8_receiver.V8PacketReader()
-        return self._v8.is_packet(mono, position, scale, direction)
+        return self._v8.is_packet(mono, position, scale, direction,
+                                  P.packet_length(mode, self.input.frame))
 
     def scan(self, now):
         """One observation per distinct complete packet: its place, its size and
@@ -1243,14 +1247,17 @@ class _ChannelProbe:
             if (self.last_position is not None and
                     absolute <= self.last_position):
                 continue
+            profile = profile_by_position.get(int(round(position)))
+            frame = P.packet_length(profile, self.input.frame)
             # A header arrives before the profile chips. Leave it pending until
             # its complete packet region is in the rolling input buffer.
-            if position+P.PULSE_FRAME*scale > len(self.audio)+1.0:
+            if position+frame*scale > len(self.audio)+1.0:
                 continue
             if confidence < self.MIN_CONFIDENCE:
                 self.last_position = absolute
                 events.append({'position': absolute, 'scale': scale,
-                               'side_index': self.side_index, 'mode': None})
+                               'side_index': self.side_index, 'mode': None,
+                               'frame': frame})
                 continue
             self.last_position = absolute
             # A packet runs from its header to its end: a header with no end
@@ -1259,18 +1266,19 @@ class _ChannelProbe:
             mono = np.asarray(self.audio, np.float32)
             if mono.ndim == 2:
                 mono = mono.mean(axis=1)
-            mode = profile_by_position.get(int(round(position)))
-            if (mode != v8.V8_MODE and
+            mode = profile
+            if (mode not in v8.MODES.values() and
                     self._v8_packet(mono, position, scale, direction, mode)):
-                mode = v8.V8_MODE       # an echo smeared its ID, or a coder bent it
-            elif (P._measure_eof_marker(mono, position, scale) is None and
+                mode = v8.MODES[frame]  # an echo smeared its ID, or a coder bent it
+            elif (P._measure_eof_marker(mono, position, scale,
+                                        frame=frame) is None and
                     not self._v8_packet(mono, position, scale, direction, mode)):
                 continue
-            self._v8_heard |= mode == v8.V8_MODE
+            self._v8_heard |= mode in v8.MODES.values()
             # A whole packet (header to end marker): the audio gate cuts it.
             events.append({'position': absolute, 'scale': scale,
                            'side_index': self.side_index, 'mode': mode,
-                           'packet': True})
+                           'frame': frame, 'packet': True})
         self.input.decoded()
         return tuple(events)
 
@@ -1309,7 +1317,8 @@ class _PictureChannel:
         for event in sorted(events, key=lambda item: item['position']):
             near = next((group for group in reversed(groups) if abs(
                 event['position']-group[0]['position']) <= max(
-                    32.0, .25*P.PULSE_FRAME*min(event['scale'], group[0]['scale']))),
+                    32.0, .25*event.get('frame', P.PULSE_FRAME) *
+                    min(event['scale'], group[0]['scale']))),
                 None)
             if near is None:
                 groups.append([event])
@@ -1318,26 +1327,27 @@ class _PictureChannel:
         decisions = []
         for group in groups:
             position, scale = int(round(group[0]['position'])), float(group[0]['scale'])
+            frame = group[0].get('frame', P.PULSE_FRAME)
             if (self._seen is not None and
-                    position <= self._seen+.5*P.PULSE_FRAME*scale):
+                    position <= self._seen+.5*frame*scale):
                 continue
             self._seen = position
             modes = [None, None]
             for event in group:
                 if event['mode'] is not None:
                     modes[event['side_index']] = int(event['mode'])
-            sides = [side for side in (0, 1) if modes[side] == v8.V8_MODE]
+            sides = [side for side in (0, 1) if modes[side] in v8.MODES.values()]
             if self.input_channels > 1 and self.preferred is not None:
                 sides = [side for side in sides if side == self.preferred]
             if sides:
                 self.side = sides[-1]          # right, when both carry it
             # one alone may be a V8 packet too damaged to know
-            if v8.V8_MODE in modes:
+            if any(mode in v8.MODES.values() for mode in modes):
                 self._old = 0
             elif any(mode is not None for mode in modes):
                 self._old += 1
             decisions.append({
-                'position': position, 'scale': scale,
+                'position': position, 'scale': scale, 'frame': frame,
                 'side_index': sides[-1] if sides else None,
                 'confirmed': any(mode is not None for mode in modes),
                 'old_wire': self._old > 1,
@@ -1351,7 +1361,8 @@ class _PictureChannel:
             return False
         position = decision['position']
         if (self._claimed is not None and
-                position <= self._claimed+.5*P.PULSE_FRAME*decision['scale']):
+                position <= self._claimed+.5*decision.get('frame', P.PULSE_FRAME) *
+                decision['scale']):
             return False
         self._claimed = position
         return True
@@ -1479,8 +1490,9 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
     # packets are still known: this version cannot read them, and none of the
     # channels is played while they arrive.
     receiver_router = ReceiverChannelRouter(
-        (v8.V8_MODE,), tuple(code for code in P.PULSE.PROFILE_PREAMBLE_BITS
-                             if code != v8.V8_MODE))
+        tuple(v8.MODES.values()), tuple(
+            code for code in P.PULSE.PROFILE_PREAMBLE_BITS
+            if code not in v8.MODES.values()))
     runtime_options = getattr(args, 'runtime_options', None)
     if runtime_options is None:
         runtime_options = ReceiverRuntimeOptions(
@@ -2056,7 +2068,7 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
                     start = event['position']
                     passthrough.gate_packet(
                         event['side_index'], capture_position(start),
-                        capture_position(start+P.PULSE_FRAME*event['scale']),
+                        capture_position(start+event['frame']*event['scale']),
                         event['scale'])
         decisions = pictures.observe(events)
         for decision in decisions:
@@ -2092,16 +2104,16 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
         absolute_arrival = int(round(audio_start+packet_start))
         picture_start, picture_scale = _picture_packet(
             pulse_hits, len(decode_audio), packet_start, packet_scale,
-            packet_direction)
+            packet_direction, metered.frame)
         picture_end = capture_position(
-            int(round(audio_start+picture_start))+P.PULSE_FRAME*picture_scale)
+            int(round(audio_start+picture_start))+metered.frame*picture_scale)
         decoded_through = absolute_arrival
         auto_gain = metered.gain
         decode_times.append(time.monotonic())
         decode_cpu_start = time.thread_time()
         try:
             results, info = pictures.reader.decode(
-                decode_audio, pulse_hits, chosen, capture_rate)
+                decode_audio, pulse_hits, chosen, capture_rate, metered.frame)
         except Exception as exc:
             # Drop the damaged window and let the next packet reacquire.
             # A single bad packet must not stop the live receiver.
@@ -2142,7 +2154,8 @@ def _run_receive_session(args, pictures, user_stop=None, input_identity=None):
             speed = result.diag.get('playback_speed')
             incoming_fps = metered.incoming_fps(time.monotonic())
             meter['playback_speed'] = (
-                incoming_fps/P.PULSE_FPS if incoming_fps > 0 else speed)
+                incoming_fps/P.packet_fps(metered.frame)
+                if incoming_fps > 0 else speed)
             meter['quality'] = result.diag.get('v8_quality', '--')
             loop = result.diag.get('loop')
             if loop is not None and loop.frames > 0:
@@ -2464,7 +2477,8 @@ def parser():
     send.add_argument('--picture-size', choices=tuple(v8.SIZES), default=None,
                       help='size of a 4:3 picture as sent (default: '
                            f'{v8.SIZE}); larger shows finer lines over clean '
-                           'sound, and the receiver finds the size by itself')
+                           'sound, 320x240-30fps moves smoothly and is softer. '
+                           'The receiver finds out by itself')
     send.add_argument('--profile', choices=(v8.PROFILE,), default=v8.PROFILE,
                       help=argparse.SUPPRESS)
     send.add_argument('--camera', type=int, default=0)

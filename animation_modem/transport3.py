@@ -14,6 +14,7 @@ SYNC_LEN = 288
 HALF = 8
 PREAMBLE_BITS = (0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 1, 1, 0, 0)
 V8_MODE = 6  # the packets sent and read here (docs/V8.md)
+V8_FAST_MODE = 7  # the short ones, 30 a second
 PREAMBLE_AMPLITUDE = 0.55
 SHORT, LONG = HALF, 2 * HALF
 EDGE_HYSTERESIS = 0.2
@@ -35,6 +36,7 @@ PROFILE_PREAMBLE_BITS = {
     4: (0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 0),
     5: (0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 0, 0, 0, 0, 0),
     V8_MODE: (0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 1, 1, 0, 0, 0),
+    V8_FAST_MODE: (0, 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 0, 0, 0, 1, 0),
 }
 
 

@@ -75,6 +75,7 @@ def silent_encoder(on_picture=None, on_packet=None):
             on_packet(counter, source_indices)
         return np.zeros((len(values)*P.PULSE_FRAME, 2), np.float32)
     return SimpleNamespace(
+        frame=P.PULSE_FRAME, fps=P.PULSE_FPS, pulse_stream=P.speed_pulse_stream,
         frame_values=frame_values, wire_audio=wire_audio,
         warmup=lambda: wire_audio([None], [0], 1, [0]), wire=V8Wire(),
         sent_picture=lambda counter: None, sender=None, fit_aspect=None,

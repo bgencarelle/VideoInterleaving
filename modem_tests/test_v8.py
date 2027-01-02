@@ -570,7 +570,7 @@ class LiveToolTests(unittest.TestCase):
         for start in range(0, len(signal), PACKET):
             signal[start:start+288] = 0
         audio = np.concatenate([np.zeros(self.rate//5), signal])
-        source = SimpleNamespace(rate=self.rate, total=0, _sought=0,
+        source = SimpleNamespace(rate=self.rate, frame=PACKET, total=0, _sought=0,
                                  _sought_level=0.0, _profile_headers=[])
         finder = HeaderlessFinder()
         for source.total in range(1024, len(audio), 1024):

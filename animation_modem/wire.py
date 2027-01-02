@@ -22,11 +22,32 @@ RATE = 48000
 # at the start of its last 32 samples. 12.245 packets, so pictures, a second.
 PULSE_FRAME = 3920
 PULSE_FPS = RATE/PULSE_FRAME
+# What the header's ID says: a packet's length, and the sample rate it is made for.
+# Any other ID, or none, goes by what was heard before.
+FAST_FRAME, FAST_RATE = 1470, 44100       # exactly 30 a second
+PACKET_LENGTHS = {PULSE.V8_MODE: PULSE_FRAME, PULSE.V8_FAST_MODE: FAST_FRAME}
+PACKET_RATES = {PULSE_FRAME: RATE, FAST_FRAME: FAST_RATE}
+
+
+def packet_length(mode, otherwise=PULSE_FRAME):
+    return PACKET_LENGTHS.get(mode, otherwise)
+
+
+def packet_fps(frame=PULSE_FRAME):
+    """Packets, so pictures, a second at 1x."""
+    return PACKET_RATES[frame]/frame
+
 
 EOF_MARKER_RUNS = (4, 8, 6, 6)
 EOF_MARKER_LENGTH = sum(EOF_MARKER_RUNS)
 EOF_MARKER_PREFIX = 0           # its edges are round: the last 8 samples are their tail
-EOF_MARKER_OFFSET = PULSE_FRAME-32+EOF_MARKER_PREFIX
+
+
+def eof_marker_offset(frame=PULSE_FRAME):
+    return frame-32+EOF_MARKER_PREFIX
+
+
+EOF_MARKER_OFFSET = eof_marker_offset()
 
 EOF_MARKER_LEVELS = (1, -1, 1, -1)
 EOF_MARKER_EDGES = np.cumsum(EOF_MARKER_RUNS[:-1], dtype=float)-.5
@@ -59,14 +80,14 @@ def pulse_sample_scale_bounds(sample_rate=RATE):
     return PULSE_MIN_SCALE*factor, PULSE_MAX_SCALE*factor
 
 
-def speed_pulse_stream(audio, speed=1.0, rate=RATE):
+def speed_pulse_stream(audio, speed=1.0, rate=RATE, frame=PULSE_FRAME):
     """Speed each pulse packet independently, preserving preamble boundaries."""
     audio = np.asarray(audio, np.float32)
-    if len(audio) % PULSE_FRAME:
+    if len(audio) % frame:
         raise ValueError('pulse stream length must contain complete packets')
     return np.concatenate([
-        speed_resample(audio[start:start+PULSE_FRAME], rate, speed)
-        for start in range(0, len(audio), PULSE_FRAME)
+        speed_resample(audio[start:start+frame], rate, speed, PACKET_RATES[frame])
+        for start in range(0, len(audio), frame)
     ])
 
 # The high bit of each pair is orientation; square ignores it.
@@ -284,12 +305,14 @@ def _mono(samples):
 HEADER_SKIP = .95               # of a packet, from one header to the next search
 
 
-def pulse_frame_profile_hits(samples, sample_rate=RATE, direction='auto'):
+def pulse_frame_profile_hits(samples, sample_rate=RATE, direction='auto',
+                             frame=PULSE_FRAME):
     """Find packet starts and Schmitt-coded profile IDs in either direction.
 
     Returns ``(packet_start, scale, confidence, direction, profile_code)``.
     A missing profile code is an ambiguous/unsupported edge word, while the
     timing hit remains useful to the ordinary packet decoder.
+    ``frame``: the length of a packet whose ID does not say it.
     """
     if direction not in ('auto', 'forward', 'reverse'):
         raise ValueError(f'unknown pulse direction {direction!r}')
@@ -298,7 +321,6 @@ def pulse_frame_profile_hits(samples, sample_rate=RATE, direction='auto'):
     hits = []
     scan = 0
     minimum = len(PULSE.PREAMBLE)+16
-    reverse_offset = PULSE_FRAME-16-len(PULSE.PREAMBLE)
     while scan+minimum <= len(mono):
         hit = PULSE.measure_pulses_profile_both(
             mono[scan:], min_scale=min_scale, max_scale=max_scale,
@@ -307,6 +329,8 @@ def pulse_frame_profile_hits(samples, sample_rate=RATE, direction='auto'):
             break
         template_start, scale, confidence, way, profile_code = hit
         template_start += scan
+        length = packet_length(profile_code, frame)
+        reverse_offset = length-16-len(PULSE.PREAMBLE)
         packet_start = (template_start-16*scale if way > 0 else
                         template_start-reverse_offset*scale)
         if confidence >= .45:
@@ -316,14 +340,14 @@ def pulse_frame_profile_hits(samples, sample_rate=RATE, direction='auto'):
         # orientations have one preamble per packet, though their offsets
         # within that packet differ. In warbling sound a header can read a few
         # percent faster or slower than its packet runs.
-        scan = max(scan+1, int(packet_start+HEADER_SKIP*PULSE_FRAME*scale))
+        scan = max(scan+1, int(packet_start+HEADER_SKIP*length*scale))
     return hits
 
 REVERSE_PACKET_MARGIN = 64
 
 
 def reverse_packet_region(samples, packet_start, scale,
-                          margin=REVERSE_PACKET_MARGIN):
+                          margin=REVERSE_PACKET_MARGIN, frame=PULSE_FRAME):
     """Return a bounded candidate region reversed into forward time.
 
     The predicted packet bounds must be present in the capture. Margins may be
@@ -336,7 +360,7 @@ def reverse_packet_region(samples, packet_start, scale,
     if (audio.ndim not in (1, 2) or not np.isfinite(packet_start+scale) or
             scale <= 0 or margin < 0):
         return None
-    packet_end = packet_start+PULSE_FRAME*scale
+    packet_end = packet_start+frame*scale
     if packet_start < -1.0 or packet_end > len(audio)+1.0:
         return None
     lo = max(0, int(np.floor(packet_start-margin*scale)))
@@ -489,7 +513,8 @@ def _eof_marker_kernel(mono, lo, hi, expected_start, radius, start_scale,
             out[8] = error
 
 
-def _measure_eof_marker(samples, frame_start, start_scale, radius=None):
+def _measure_eof_marker(samples, frame_start, start_scale, radius=None,
+                        frame=PULSE_FRAME):
     """Find a packet's EOF mark with a Schmitt trigger and a run counter.
 
     The mark is a known four-run pattern at preamble level, so like the
@@ -504,10 +529,11 @@ def _measure_eof_marker(samples, frame_start, start_scale, radius=None):
             np.float32, np.float64):
         return None
     start_scale = float(start_scale)
-    expected_start = float(frame_start)+EOF_MARKER_OFFSET*start_scale
+    offset = eof_marker_offset(frame)
+    expected_start = float(frame_start)+offset*start_scale
     if radius is None:
         radius = max(12*start_scale,
-                     EOF_SEARCH_FRACTION*PULSE_FRAME*start_scale)
+                     EOF_SEARCH_FRACTION*frame*start_scale)
     lo = max(0, int(np.floor(expected_start-radius)))
     hi = min(len(mono), int(np.ceil(expected_start+
                                     EOF_MARKER_LENGTH*start_scale+radius)))
@@ -527,12 +553,12 @@ def _measure_eof_marker(samples, frame_start, start_scale, radius=None):
         return None
     marker_start, fitted_scale = float(out[1]), float(out[2])
     # the packet's end: the mark's last run, and the tail of its round edge
-    marker_end = marker_start+(PULSE_FRAME-EOF_MARKER_OFFSET)*fitted_scale
+    marker_end = marker_start+(frame-offset)*fitted_scale
     return {
         'start': marker_start,
         'end': marker_end,
         'scale': fitted_scale,
-        'packet_scale': (marker_end-float(frame_start))/PULSE_FRAME,
+        'packet_scale': (marker_end-float(frame_start))/frame,
         'confidence': float(out[3]),
         'edge_residual': float(out[4]),
         'gap_error': float(out[5]),
