@@ -1882,6 +1882,19 @@ class ReceiverGui:
             return 'Choose an input in Setup, then press Start.'
         return 'Press Start to receive.'
 
+    def _picture_too_small(self, rows, cols):
+        """Has the picture fewer pixels on the screen than it arrived with?"""
+        frame, buffer = self.current_frame, self._framebuffer_size
+        if not buffer or not all(buffer):
+            return False
+        aspect = (getattr(frame, 'ratio', None) or
+                  self.modem_live.P.ASPECT_RATIOS[frame.aspect & 7])
+        if self.image_only:
+            shown = _image_only_viewport(buffer, aspect)
+        else:
+            shown = self._picture_viewport((self.width, self.height), buffer, aspect)
+        return shown[2]*shown[3] < .97*rows*cols
+
     def _picture_size(self):
         """Columns × rows of the picture on show, and of what if part of it
         was lost: so a small picture is not taken for a poor window."""
@@ -1892,7 +1905,10 @@ class ReceiverGui:
         text = f'{cols} × {rows}'
         from animation_modem import v8
         if f'{max(rows, cols)}x{min(rows, cols)}' in v8.SIZES:
-            return text                     # all of one of the sizes sent
+            # All of one of the sizes sent.
+            if self._picture_too_small(rows, cols):
+                text += ' (enlarge the window to see all of it)'
+            return text
         full = v8.full_size(frame.aspect)
         if full is not None and full[0]*full[1] > rows*cols:
             text += f' of {full[1]} × {full[0]} (detail lost)'

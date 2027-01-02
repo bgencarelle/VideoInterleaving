@@ -521,6 +521,19 @@ class ReceiverGuiOptionTests(unittest.TestCase):
         with patch('animation_modem.v8.full_size', return_value=None):
             self.assertEqual(gui._picture_size(), '112 × 80')
 
+    def test_it_says_when_the_window_cannot_show_every_pixel(self):
+        gui = ReceiverGui(modem_live, self.root_parser, self.receive_parser, ())
+        gui.page = 'info'
+        gui.current_frame = SimpleNamespace(shapes=((480, 640),)*3, aspect=1)
+        gui.width, gui.height = 960, 720
+        gui._framebuffer_size = (960, 720)
+        self.assertEqual(gui._picture_size(), '640 × 480')
+        gui.width, gui.height = 640, 480
+        gui._framebuffer_size = (640, 480)
+        self.assertIn('enlarge the window', gui._picture_size())
+        gui._framebuffer_size = (1280, 960)             # a screen of twice the density
+        self.assertEqual(gui._picture_size(), '640 × 480')
+
     def test_what_is_not_on_the_page_still_reaches_the_receiver(self):
         gui = ReceiverGui(self, self.root_parser, self.receive_parser,
                           (('test input device', 3),))

@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 from animation_modem.enlarge import reconstruct_pixels, without_halos
-from tools.modem_gl_viewer import tv_planes
+from tools.modem_gl_viewer import tv_planes, tv_scale
 
 EDGE = np.full((80, 104), -.9, np.float32)
 EDGE[:, 50:] = .9
@@ -37,6 +37,15 @@ class EnlargeTests(unittest.TestCase):
             self.assertEqual(plane.dtype, np.float32)
             self.assertTrue(plane.flags.c_contiguous)
         np.testing.assert_allclose(shown[1], 0, atol=1e-6)
+
+    def test_a_larger_picture_is_enlarged_less(self):
+        for shape, scale in (((180, 240), 4), ((240, 320), 4), ((360, 480), 3),
+                             ((480, 360), 3), ((480, 640), 2), ((640, 480), 2)):
+            self.assertEqual(tv_scale(*shape), scale, shape)
+        plane = np.random.default_rng(1).uniform(-1, 1, (48, 64)).astype(np.float32)
+        same = reconstruct_pixels(plane, plane.shape)
+        np.testing.assert_array_equal(same, plane)
+        self.assertIsNot(same, plane)
 
     def test_a_single_bright_pixel_is_detail_and_stays(self):
         dot = np.full((80, 104), -.5, np.float32)

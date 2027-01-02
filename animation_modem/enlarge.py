@@ -113,6 +113,8 @@ def reconstruct_pixels(plane, target_shape):
     and flat parts stay flat."""
     plane = np.ascontiguousarray(plane, dtype=np.float32)
     height, width = (int(value) for value in target_shape)
+    if plane.shape == (height, width):
+        return plane.copy()
     out = np.array(Image.fromarray(plane).resize(
         (width, height), Image.Resampling.LANCZOS), dtype=np.float32, order='C')
     _hold(out, plane)

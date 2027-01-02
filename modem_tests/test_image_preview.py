@@ -36,6 +36,28 @@ class ImagePreviewTests(unittest.TestCase):
         luma = np.asarray(shown.convert('L'), int)
         self.assertLess(np.abs(luma-value.planes()[0]).max(), 3)
 
+    def test_the_largest_size_reaches_the_window_pixel_for_pixel(self):
+        rng = np.random.default_rng(2)
+        pixels = rng.integers(0, 256, (480, 640, 3), np.uint8)   # cannot be packed small
+        exact = Image.fromarray(pixels)
+        exact.info['exact'] = '1'
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as window:
+            window.bind(('127.0.0.1', 0))
+            window.settimeout(2)
+            worker = ImagePreviewWorker(window.getsockname()[1])
+            worker.start()
+            self.addCleanup(worker.close)
+            worker.submit(1, 0, pixels, exact, sent=exact)
+            joiner, got = Joiner(), {}
+            while 'sent' not in got:
+                message = joiner.feed(window.recv(65507))
+                if message is not None:
+                    _, _, _, stage, data = parse_preview_datagram(message)
+                    got[stage] = Image.open(BytesIO(data))
+        for stage in ('resized', 'sent'):
+            self.assertEqual(got[stage].info.get('exact'), '1')
+            np.testing.assert_array_equal(np.asarray(got[stage]), pixels)
+
     def test_preview_datagram_identifies_the_image_stage(self):
         message = pack_preview_datagram(
             37, 6, 123456789, 'resized', b'jpeg-data')

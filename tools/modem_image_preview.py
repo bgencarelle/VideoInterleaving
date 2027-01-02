@@ -16,10 +16,15 @@ from tools.modem_preview_protocol import pack_preview_datagram, split_message
 
 # Pictures up to this many pixels (the ones the wire carries) are shown as they
 # are, without any loss: this is where to look for what the coder does.
-_LOSSLESS_PIXELS = 256*320
+_LOSSLESS_PIXELS = 640*480
 # The source is larger than its preview needs to be.
 _SOURCE_SIZE = (720, 720)
+_EXACT_SIZE = (960, 960)       # the coder's pixels, where they are too many for that
 _SOURCE_QUALITY = 92
+
+# A socket holds about 200 KB on Linux, less than one 640 x 480 picture: so many
+# pieces at a time.
+_BURST = 8
 
 
 def _preview_bytes(frame):
@@ -34,7 +39,8 @@ def _preview_bytes(frame):
             info.add_text('exact', '1')
         image.save(output, format='PNG', compress_level=1, pnginfo=info)
         return output.getvalue()
-    scale = min(1.0, *(most/side for most, side in zip(_SOURCE_SIZE, image.size)))
+    most_shown = _EXACT_SIZE if image.info.get('exact') else _SOURCE_SIZE
+    scale = min(1.0, *(most/side for most, side in zip(most_shown, image.size)))
     if scale < 1:
         image = image.resize(tuple(max(1, round(side*scale)) for side in image.size),
                              Image.Resampling.HAMMING)     # half LANCZOS's time
@@ -61,7 +67,6 @@ class ImagePreviewWorker:
         self.jobs = queue.Queue(maxsize=1)
         self.stop = threading.Event()
         self.lock = threading.Lock()
-        self.generation = 0
         self.closed = False
         self.error_reported = False
         self.thread = threading.Thread(
@@ -79,17 +84,15 @@ class ImagePreviewWorker:
             with self.lock:
                 if self.closed:
                     return
-                self.generation += 1
-                generation = self.generation
                 try:
-                    self.jobs.put_nowait((generation, item))
+                    self.jobs.put_nowait(item)
                 except queue.Full:
                     try:
                         self.jobs.get_nowait()
                     except queue.Empty:
                         pass
                     try:
-                        self.jobs.put_nowait((generation, item))
+                        self.jobs.put_nowait(item)
                     except queue.Full:
                         pass
         except Exception:
@@ -119,7 +122,7 @@ class ImagePreviewWorker:
             publisher.settimeout(.2)
             while True:
                 try:
-                    generation, item = self.jobs.get(timeout=.1)
+                    item = self.jobs.get(timeout=.1)
                 except queue.Empty:
                     if self.stop.is_set():
                         break
@@ -127,6 +130,8 @@ class ImagePreviewWorker:
                 LOAD.mark('preview')
                 try:
                     counter, aspect, source, resized, sent, handoff_ns = item
+                    # A newer picture waits for all three: left for it, the last one
+                    # would never be shown where three take longer than a packet.
                     for stage, frame in (('source', source),
                                          ('resized', resized), ('sent', sent)):
                         if frame is None:
@@ -136,13 +141,12 @@ class ImagePreviewWorker:
                         except Exception as exc:
                             self._report_error(exc, f'rendering {stage} image')
                             continue
-                        with self.lock:
-                            if generation != self.generation:
-                                break
                         message = pack_preview_datagram(
                             counter, aspect, handoff_ns, stage, encoded)
                         try:
-                            for datagram in split_message(message):
+                            for number, datagram in enumerate(split_message(message)):
+                                if number and number % _BURST == 0:
+                                    time.sleep(.001)     # let the window read
                                 publisher.sendto(datagram, self.destination)
                         except OSError as exc:
                             self._report_error(exc, f'sending {stage} datagram')

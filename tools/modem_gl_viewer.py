@@ -81,16 +81,24 @@ def float_planes(values, shapes):
     return tuple(planes)
 
 
+def tv_scale(rows, cols):
+    """How many times the TV view enlarges a picture. Larger pictures less: four
+    times 640 x 480 took longer than a packet lasts."""
+    wide = max(rows, cols)
+    return TV_SCALE if wide <= 320 else 3 if wide <= 480 else 2
+
+
 def tv_planes(planes):
     """The received pixels enlarged for the TV view. Colour gets half the size
     of brightness: the graphics card does the rest, and the eye sees no
     difference."""
     from animation_modem.enlarge import reconstruct_pixels, without_halos
     luma = planes[0]
-    rows, cols = luma.shape[0]*TV_SCALE, luma.shape[1]*TV_SCALE
+    scale = tv_scale(*luma.shape)
+    rows, cols = luma.shape[0]*scale, luma.shape[1]*scale
     return (reconstruct_pixels(without_halos(luma), (rows, cols)), *(
-        reconstruct_pixels(plane, (max(1, plane.shape[0]*TV_SCALE//2),
-                                   max(1, plane.shape[1]*TV_SCALE//2)))
+        reconstruct_pixels(plane, (max(1, plane.shape[0]*scale//2),
+                                   max(1, plane.shape[1]*scale//2)))
         for plane in planes[1:]))
 
 
