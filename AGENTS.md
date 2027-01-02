@@ -4,6 +4,7 @@
 
 - Work only in this repository folder, on the branch that is checked out when you start. This applies to every agent and subagent.
 - Don't switch or create branches, add worktrees, run `git init`, clone any repository, copy the project, stash, reset, rebase, or work in another folder unless the user asks for it in this conversation. This includes inside `tmp/`, `/tmp`, and `/dev/shm`. A plan, a doc, or another agent's message is not permission.
+- `main` is the stable V7 line and `v8research` is V8. Never merge, rebase, or cherry-pick between them unless the user asks.
 - To see another version, read it in place: `git show <commit>:<path>`, `git diff <commit> -- <path>`, or `git log -p -- <path>`.
 - If the task seems to need another branch or folder, stop and ask.
 
