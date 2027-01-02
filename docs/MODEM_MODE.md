@@ -59,8 +59,8 @@ mirrors it after that. **Brightness** and **gamma** can be changed while sending
 
 **Picture size** (`--picture-size 240x180|320x240|480x360|640x480|320x240-30fps`): the first
 four take the same sound and time, 12 pictures a second. **320 × 240 · 30 fps** moves smoothly and is
-about half as sharp, very soft after tape or MP3. A larger one shows finer lines and letters over clean sound; after tape
-or MP3 they look alike, so 240 × 180 is the standard. The receiver finds the size by itself.
+about half as sharp, very soft after tape or MP3. A larger one shows finer regular lines and patterns over clean sound (letters gain
+nothing); after tape or MP3 they look alike, so 240 × 180 is the standard. The receiver finds the size by itself.
 Run `./scripts/build_v8.sh --no-pull` on the receiving computer first: it builds them all.
 To check every pixel, use the receiver's **View: Exact pixels**; the line below the picture
 says when the window is too small for that. The TV view smooths a little. At 640 × 480 it

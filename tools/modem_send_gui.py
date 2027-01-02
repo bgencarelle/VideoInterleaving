@@ -124,7 +124,7 @@ FIELD_HELP = {
                         'the other.'),
     'source_audio': ("Sound for the other output: the video's own, an input "
                      'device, or none.'),
-    'picture_size': ('Picture size at 4:3. Larger shows finer lines and letters over '
+    'picture_size': ('Picture size at 4:3. Larger shows finer lines and patterns over '
                      'clean sound; after tape or MP3 all sizes look alike. '
                      '30 fps moves smoothly but is softer, much softer after '
                      'tape; set both devices to 44.1 or 48 kHz. '
